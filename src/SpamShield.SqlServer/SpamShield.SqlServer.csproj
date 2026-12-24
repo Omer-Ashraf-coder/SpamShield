@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <PackageId>SpamShield.SqlServer</PackageId>
+    <Version>0.6.0-preview.1</Version>
+    <Description>Optional transactional SQL Server persistence for SpamShield verification guard and challenges.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj" />
+    <ProjectReference Include="../SpamShield.Challenges/SpamShield.Challenges.csproj" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="schema.sql" Pack="true" PackagePath="tools/" />
+  </ItemGroup>
+</Project>

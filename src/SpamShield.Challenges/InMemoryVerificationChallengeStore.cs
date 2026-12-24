@@ -8,12 +8,16 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
     private sealed class Flow
     {
         internal Flow(ChallengeReservation reservation, DateTimeOffset now)
+            : this(now + reservation.FlowLifetime, reservation.FlowLifetime, reservation.CodeLifetime,
+                reservation.MaximumFailedAttempts, reservation.MaximumIssues) { }
+
+        internal Flow(DateTimeOffset expiry, TimeSpan lifetime, TimeSpan codeLifetime, int maximumFailures, int maximumIssues)
         {
-            Expiry = now + reservation.FlowLifetime;
-            Lifetime = reservation.FlowLifetime;
-            CodeLifetime = reservation.CodeLifetime;
-            MaximumFailures = reservation.MaximumFailedAttempts;
-            MaximumIssues = reservation.MaximumIssues;
+            Expiry = expiry;
+            Lifetime = lifetime;
+            CodeLifetime = codeLifetime;
+            MaximumFailures = maximumFailures;
+            MaximumIssues = maximumIssues;
         }
         internal DateTimeOffset Expiry { get; }
         internal TimeSpan Lifetime { get; }
@@ -166,4 +170,94 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
         }
         _nextSweep = now.AddSeconds(30);
     }
+
+    internal void PruneExpired(DateTimeOffset now)
+    {
+        lock (_gate) Sweep(NormalizeTime(now), true);
+    }
+
+    internal void WriteSnapshot(BinaryWriter writer)
+    {
+        lock (_gate)
+        {
+            writer.Write(1);
+            writer.Write(_maxFlows);
+            WriteTime(writer, _lastTime);
+            WriteTime(writer, _nextSweep);
+            writer.Write(_flows.Count);
+            foreach (var pair in _flows)
+            {
+                var flow = pair.Value;
+                writer.Write(pair.Key);
+                WriteTime(writer, flow.Expiry);
+                writer.Write(flow.Lifetime.Ticks);
+                writer.Write(flow.CodeLifetime.Ticks);
+                writer.Write(flow.MaximumFailures);
+                writer.Write(flow.MaximumIssues);
+                writer.Write(flow.FailedAttempts);
+                writer.Write(flow.Issues);
+                writer.Write(flow.ChallengeId.ToByteArray());
+                writer.Write(flow.Binding);
+                WriteTime(writer, flow.CodeExpiry);
+                writer.Write(flow.Verified);
+                writer.Write(flow.Digest != null);
+                if (flow.Digest != null) writer.Write(flow.Digest);
+            }
+        }
+    }
+
+    internal static InMemoryVerificationChallengeStore ReadSnapshot(BinaryReader reader)
+    {
+        if (reader.ReadInt32() != 1) throw new InvalidDataException("Unsupported challenge snapshot.");
+        var store = new InMemoryVerificationChallengeStore(reader.ReadInt32())
+        {
+            _lastTime = ReadTime(reader),
+            _nextSweep = ReadTime(reader)
+        };
+        int count = reader.ReadInt32();
+        if (count < 0 || count > store._maxFlows) throw new InvalidDataException("Invalid flow count.");
+        for (int i = 0; i < count; i++)
+        {
+            string key = ReadFingerprint(reader);
+            var expiry = ReadTime(reader);
+            var lifetime = TimeSpan.FromTicks(reader.ReadInt64());
+            var codeLifetime = TimeSpan.FromTicks(reader.ReadInt64());
+            int maxFailures = reader.ReadInt32(), maxIssues = reader.ReadInt32();
+            if (codeLifetime < TimeSpan.FromSeconds(1) || codeLifetime > TimeSpan.FromMinutes(15) ||
+                lifetime < codeLifetime || lifetime > TimeSpan.FromHours(1) ||
+                maxFailures is < 1 or > 10 || maxIssues is < 1 or > 10)
+                throw new InvalidDataException("Invalid challenge policy.");
+            var flow = new Flow(expiry, lifetime, codeLifetime, maxFailures, maxIssues)
+            {
+                FailedAttempts = reader.ReadInt32(),
+                Issues = reader.ReadInt32(),
+                ChallengeId = new Guid(reader.ReadBytes(16)),
+                Binding = ReadFingerprint(reader),
+                CodeExpiry = ReadTime(reader),
+                Verified = reader.ReadBoolean()
+            };
+            if (reader.ReadBoolean())
+            {
+                flow.Digest = reader.ReadBytes(32);
+                if (flow.Digest.Length != 32) throw new InvalidDataException("Truncated digest.");
+            }
+            if (flow.FailedAttempts < 0 || flow.FailedAttempts > maxFailures ||
+                flow.Issues < 1 || flow.Issues > maxIssues || flow.ChallengeId == Guid.Empty ||
+                flow.CodeExpiry > expiry || ((flow.Verified || flow.FailedAttempts == maxFailures) && flow.Digest != null))
+                throw new InvalidDataException("Invalid challenge state.");
+            store._flows.Add(key, flow);
+        }
+        return store;
+    }
+
+    private static void WriteTime(BinaryWriter writer, DateTimeOffset time) => writer.Write(time.UtcDateTime.Ticks);
+    private static DateTimeOffset ReadTime(BinaryReader reader) => new DateTimeOffset(reader.ReadInt64(), TimeSpan.Zero);
+    private static string ReadFingerprint(BinaryReader reader)
+    {
+        string value = reader.ReadString();
+        if (value.Length != 44 || Convert.FromBase64String(value).Length != 32)
+            throw new InvalidDataException("Invalid fingerprint.");
+        return value;
+    }
+
 }

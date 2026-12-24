@@ -15,4 +15,7 @@
     <ProjectReference Include="../../src/SpamShield.SendGrid/SpamShield.SendGrid.csproj" />
     <ProjectReference Include="../../src/SpamShield.Challenges/SpamShield.Challenges.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SpamShield.SqlServer\SpamShield.SqlServer.csproj" />
+  </ItemGroup>
 </Project>

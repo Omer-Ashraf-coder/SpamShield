@@ -63,3 +63,14 @@ Validated on .NET SDK 10.0.100 on Linux:
 - All five version 0.5.0-preview.1 NuGet packages built. A separate consumer restored the challenge package and dependencies from the local feed, exercised issue, verification and replay on .NET 10, and compiled against .NET 6 with zero warnings/errors (compile only; no unsupported runtime execution).
 
 No actual registration endpoint, shared challenge store, mail provider, database activation transaction, or production account was exercised. Before deployment, review the host integration and independently test session binding, durable activation, endpoint throttling, shared state where required, restart behavior, concurrent resends and recovery. Remote CI must still run for this branch; no live spam reduction is claimed.
+
+## SQL Server storage preview
+
+Validated on .NET SDK 10.0.100 on Linux:
+
+- Locked restore and Release build: 0 warnings, 0 errors.
+- xUnit: 250 passed, 0 failed, 0 skipped (217 existing cases plus 33 storage cases).
+- New tests exercise an independent transactional test backend and ADO.NET test doubles: durable state round trips, shared quota, challenge redemption, bounce replay, pruning, deployment isolation, malformed/authentication failures, key changes, missing rows, simulated rollback, parameterized commands, transaction sequencing and affected-row checks.
+- All four prior offline demos completed. All six version 0.6.0-preview.1 NuGet packages built. The SQL Server package contains the schema, readme and target library. An isolated package consumer restored the adapter and dependencies from the local feed, exercised connection-failure denial and maintenance results on .NET 10, and compiled with 0 warnings/errors against .NET 6 (compile only; no unsupported runtime execution).
+
+No real SQL Server, client driver or company database was contacted. The probe source compiled with the demo, but was not executed against a database. SQL locking behavior and performance must be tested with the approved client and actual staging database. The snapshot design is bounded but rewrites state on every operation, so realistic contention, latency, storage and transaction-log growth must be measured. Shared advisory detector velocity, host dispatch/account state and production integration remain outside this milestone. Remote CI and independent review are still required.

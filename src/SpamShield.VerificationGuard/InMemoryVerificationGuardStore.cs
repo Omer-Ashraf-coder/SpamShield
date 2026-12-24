@@ -16,11 +16,15 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
     private sealed class Permit
     {
         public Permit(VerificationReservation reservation, DateTimeOffset expires)
+            : this(reservation.RecipientFingerprint, reservation.BounceBuckets, expires, reservation.SuppressionLifetime) { }
+
+        public Permit(string recipient, IReadOnlyList<VerificationBucket> bounceBuckets, DateTimeOffset expires,
+            TimeSpan suppressionLifetime)
         {
-            Recipient = reservation.RecipientFingerprint;
-            BounceBuckets = reservation.BounceBuckets;
+            Recipient = recipient;
+            BounceBuckets = bounceBuckets;
             Expires = expires;
-            SuppressionLifetime = reservation.SuppressionLifetime;
+            SuppressionLifetime = suppressionLifetime;
         }
 
         public string Recipient { get; }
@@ -211,9 +215,9 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
         }
     }
 
-    private void Sweep(DateTimeOffset now)
+    private void Sweep(DateTimeOffset now, bool force = false)
     {
-        if (now < _nextSweep) return;
+        if (!force && now < _nextSweep) return;
         foreach (var key in _counters.Keys.ToArray())
         {
             var counter = _counters[key];
@@ -226,4 +230,132 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
             _suppressed.Remove(key);
         _nextSweep = now.AddSeconds(30);
     }
+
+    internal void PruneExpired(DateTimeOffset now)
+    {
+        lock (_gate) Sweep(NormalizeTime(now), true);
+    }
+
+    // Internal versioned snapshot. Only the authenticated transactional adapter uses this format.
+    internal void WriteSnapshot(BinaryWriter writer)
+    {
+        lock (_gate)
+        {
+            writer.Write(1);
+            writer.Write(_maxBuckets);
+            writer.Write(_maxPermits);
+            writer.Write(_maxSuppressions);
+            writer.Write(_maxEvents);
+            WriteTime(writer, _lastTime);
+            WriteTime(writer, _nextSweep);
+            WriteTime(writer, _pressureUntil);
+            writer.Write(_counters.Count);
+            foreach (var pair in _counters)
+            {
+                writer.Write(pair.Key);
+                WriteQuota(writer, pair.Value.Quota);
+                writer.Write(pair.Value.Events.Count);
+                foreach (var time in pair.Value.Events) WriteTime(writer, time);
+            }
+            writer.Write(_permits.Count);
+            foreach (var pair in _permits)
+            {
+                writer.Write(pair.Key.ToByteArray());
+                var permit = pair.Value;
+                writer.Write(permit.Recipient);
+                WriteTime(writer, permit.Expires);
+                writer.Write(permit.SuppressionLifetime.Ticks);
+                writer.Write(permit.Recorded);
+                writer.Write(permit.BounceBuckets.Count);
+                foreach (var bucket in permit.BounceBuckets)
+                {
+                    writer.Write(bucket.Fingerprint);
+                    writer.Write((int)bucket.Dimension);
+                    WriteQuota(writer, bucket.Quota);
+                }
+            }
+            writer.Write(_suppressed.Count);
+            foreach (var pair in _suppressed)
+            {
+                writer.Write(pair.Key);
+                WriteTime(writer, pair.Value);
+            }
+        }
+    }
+
+    internal static InMemoryVerificationGuardStore ReadSnapshot(BinaryReader reader)
+    {
+        if (reader.ReadInt32() != 1) throw new InvalidDataException("Unsupported guard snapshot.");
+        var store = new InMemoryVerificationGuardStore(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32())
+        {
+            _lastTime = ReadTime(reader),
+            _nextSweep = ReadTime(reader),
+            _pressureUntil = ReadTime(reader)
+        };
+        for (int i = 0, count = ReadCount(reader, store._maxBuckets); i < count; i++)
+        {
+            string key = ReadFingerprint(reader);
+            var counter = new Counter(ReadQuota(reader));
+            int events = ReadCount(reader, Math.Min(counter.Quota.Limit, store._maxEvents - store._events));
+            if (events == 0) throw new InvalidDataException("Empty live counter.");
+            for (int j = 0; j < events; j++)
+            {
+                var time = ReadTime(reader);
+                if (time > store._lastTime || (counter.Events.Last != null && time < counter.Events.Last.Value))
+                    throw new InvalidDataException("Invalid event timestamp.");
+                counter.Events.AddLast(time);
+            }
+            store._events += events;
+            store._counters.Add(key, counter);
+        }
+        for (int i = 0, count = ReadCount(reader, store._maxPermits); i < count; i++)
+        {
+            var id = new Guid(reader.ReadBytes(16));
+            if (id == Guid.Empty) throw new InvalidDataException("Empty permit ID.");
+            var recipient = ReadFingerprint(reader);
+            var expiry = ReadTime(reader);
+            var lifetime = TimeSpan.FromTicks(reader.ReadInt64());
+            if (lifetime <= TimeSpan.Zero || lifetime > TimeSpan.FromDays(7))
+                throw new InvalidDataException("Invalid suppression lifetime.");
+            bool recorded = reader.ReadBoolean();
+            var buckets = new List<VerificationBucket>();
+            for (int j = 0, bucketCount = ReadCount(reader, 2); j < bucketCount; j++)
+            {
+                var key = ReadFingerprint(reader);
+                var dimension = (VerificationDimension)reader.ReadInt32();
+                if (dimension != VerificationDimension.BouncedIp && dimension != VerificationDimension.BouncedSession ||
+                    buckets.Any(b => b.Fingerprint == key || b.Dimension == dimension))
+                    throw new InvalidDataException("Invalid bounce bucket.");
+                buckets.Add(new VerificationBucket(key, dimension, ReadQuota(reader)));
+            }
+            store._permits.Add(id, new Permit(recipient, buckets.AsReadOnly(), expiry, lifetime) { Recorded = recorded });
+        }
+        for (int i = 0, count = ReadCount(reader, store._maxSuppressions); i < count; i++)
+            store._suppressed.Add(ReadFingerprint(reader), ReadTime(reader));
+        return store;
+    }
+
+    private static void WriteTime(BinaryWriter writer, DateTimeOffset time) => writer.Write(time.UtcDateTime.Ticks);
+    private static DateTimeOffset ReadTime(BinaryReader reader) => new DateTimeOffset(reader.ReadInt64(), TimeSpan.Zero);
+    private static void WriteQuota(BinaryWriter writer, VerificationQuota quota)
+    {
+        writer.Write(quota.Limit);
+        writer.Write(quota.Window.Ticks);
+    }
+    private static VerificationQuota ReadQuota(BinaryReader reader) =>
+        new VerificationQuota(reader.ReadInt32(), TimeSpan.FromTicks(reader.ReadInt64()));
+    private static int ReadCount(BinaryReader reader, int limit)
+    {
+        int count = reader.ReadInt32();
+        if (count < 0 || count > limit) throw new InvalidDataException("Snapshot count exceeds capacity.");
+        return count;
+    }
+    private static string ReadFingerprint(BinaryReader reader)
+    {
+        string value = reader.ReadString();
+        if (value.Length != 44 || Convert.FromBase64String(value).Length != 32)
+            throw new InvalidDataException("Invalid fingerprint.");
+        return value;
+    }
+
 }

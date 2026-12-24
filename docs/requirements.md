@@ -62,3 +62,12 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Resending replaces the previous code, preserves cumulative attempts and issuance budgets, and cannot extend the original flow deadline.
 - The in-memory store is bounded, expires state and denies issuance at capacity. A shared store must preserve the same atomic guarantees.
 - The host must authorize pending-registration access, expire and never reuse IDs, dispatch only once per permit, and conditionally activate the account only after fresh proof. No account creation, delivery provider calls, password reset, or MFA is implemented.
+
+## SQL Server storage milestone
+
+- Keep SQL Server persistence optional with no new mandatory database-provider dependency or automatic schema writes.
+- Use a fresh, trusted host-provided connection; provision two dedicated rows per deployment. Parameterize inputs and hold a transaction lock through each read/modify/write, returning success only after commit.
+- Preserve existing rolling quotas, permits, suppression, challenge deadlines, cumulative attempt budgets and one-time redemption across service instances without duplicating the decision algorithms.
+- Authenticate bounded, versioned snapshots with domain-separated keys, tied to deployment and state kind. Missing rows, invalid payloads, incompatible keys, transaction failures and capacity errors must fail closed.
+- Provide trusted scheduled expiration maintenance. Store no raw contact values, plaintext codes or keys in the database snapshot.
+- Test state transitions, key changes, corruption, cross-deployment isolation, simulated commit failures and ADO.NET command sequencing offline. Exercise actual SQL locking, provider behavior, process restart, deployment load and account workflow in a separate staging database before making production claims.
