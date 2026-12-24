@@ -13,7 +13,7 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.1.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.2.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
@@ -80,7 +80,7 @@ All IP-based behavioral findings alone recommend review, not rejection. A shared
 
 ## Optional domain age
 
-Pass a server-verified domain creation timestamp as RegistrationContext.DomainCreatedAt. The detector scores recent dates without independently contacting registries. A missing or unknown timestamp is not a failure. An automated RDAP provider is not included in this release.
+Pass a server-verified domain creation timestamp as RegistrationContext.DomainCreatedAt. The detector scores recent dates without independently contacting registries. A missing or unknown timestamp is not a failure. For automatic exact-domain RDAP and DNS mail-routing checks, install the optional adapter and use AnalyzeAsync. See [domain intelligence](domain-intelligence.md).
 
 ## Updating the domain data
 

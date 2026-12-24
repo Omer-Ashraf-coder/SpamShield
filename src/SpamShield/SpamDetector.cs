@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace SpamShield;
 
@@ -55,12 +57,65 @@ public sealed class SpamDetector
 
     public DetectionResult Analyze(RegistrationContext registration)
     {
+        ValidateContext(registration);
+        var now = _clock();
+        var (findings, domain) = EvaluateLocal(registration);
+        ApplyDomainEvidence(findings, domain, registration.DomainCreatedAt, MailRoutingStatus.Unknown, now);
+        return FinalizeResult(registration, findings, now);
+    }
+
+    /// <summary>Optionally enrich a registration with domain-only information. Hard local failures skip the provider.</summary>
+    public async Task<DetectionResult> AnalyzeAsync(RegistrationContext registration,
+        IDomainIntelligenceProvider provider, CancellationToken cancellationToken = default)
+    {
+        ValidateContext(registration);
+        if (provider is null) throw new ArgumentNullException(nameof(provider));
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var now = _clock();
+        var (findings, domain) = EvaluateLocal(registration);
+        var evidence = DomainIntelligenceResult.Unknown;
+        if (domain != null && !findings.Any(f => f.HardReject))
+        {
+            try
+            {
+                evidence = await provider.LookupAsync(domain, cancellationToken).ConfigureAwait(false)
+                    ?? DomainIntelligenceResult.Unknown;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                evidence = DomainIntelligenceResult.Unknown;
+            }
+            catch (TimeoutException)
+            {
+                evidence = DomainIntelligenceResult.Unknown;
+            }
+            catch (System.Net.Http.HttpRequestException)
+            {
+                evidence = DomainIntelligenceResult.Unknown;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            // Unknown information is not a negative risk signal.
+            if (evidence.MailRouting == MailRoutingStatus.Unknown && evidence.DomainCreatedAt == null)
+                findings.Add(new Finding(ReasonCode.DomainIntelligenceUnavailable, 0));
+        }
+
+        ApplyDomainEvidence(findings, domain, registration.DomainCreatedAt ?? evidence.DomainCreatedAt,
+            evidence.MailRouting, now);
+        return FinalizeResult(registration, findings, now);
+    }
+
+    private static void ValidateContext(RegistrationContext registration)
+    {
         if (registration is null) throw new ArgumentNullException(nameof(registration));
         if (string.IsNullOrWhiteSpace(registration.Scope) || registration.Scope.Length > 128)
             throw new ArgumentException("Invalid trusted scope.", nameof(registration));
-        var findings = new List<Finding>();
-        var now = _clock();
+    }
 
+    private (List<Finding> Findings, string? Domain) EvaluateLocal(RegistrationContext registration)
+    {
+        var findings = new List<Finding>();
         var (status, domain) = EmailSyntax.Check(registration.Email);
         if (status == EmailStatus.Missing && _requireEmail)
             findings.Add(new Finding(ReasonCode.RequiredEmailMissing, 100, true));
@@ -75,10 +130,6 @@ public sealed class SpamDetector
                 findings.Add(new Finding(ReasonCode.DisposableEmailDomain, 65, _rejectDisposable));
             else if (_domains.IsRelated(domain))
                 findings.Add(new Finding(ReasonCode.RelatedWatchedDomain, 35));
-
-            var created = registration.DomainCreatedAt;
-            if (created.HasValue && created.Value <= now && now - created.Value < _recentDomainAge)
-                findings.Add(new Finding(ReasonCode.RecentlyRegisteredDomain, 20));
         }
 
         var phone = PhoneRules.Check(registration.Phone);
@@ -90,6 +141,32 @@ public sealed class SpamDetector
         if (phone == PhoneStatus.NonPersonalNanp || cell == PhoneStatus.NonPersonalNanp)
             findings.Add(new Finding(ReasonCode.NonPersonalNanpNumber, 90, true));
 
+        return (findings, domain);
+    }
+
+    private void ApplyDomainEvidence(List<Finding> findings, string? domain, DateTimeOffset? created,
+        MailRoutingStatus mailRouting, DateTimeOffset now)
+    {
+        if (domain == null) return;
+        if (created.HasValue && created.Value <= now && now - created.Value < _recentDomainAge)
+            findings.Add(new Finding(ReasonCode.RecentlyRegisteredDomain, 20));
+        // DNS answers describe a domain, not a user's identity. Treat negative observations as review signals.
+        switch (mailRouting)
+        {
+            case MailRoutingStatus.NullMx:
+                findings.Add(new Finding(ReasonCode.DomainExplicitlyRejectsMail, 35));
+                break;
+            case MailRoutingStatus.DomainNotFound:
+                findings.Add(new Finding(ReasonCode.DomainNotFound, 35));
+                break;
+            case MailRoutingStatus.NoMailRoute:
+                findings.Add(new Finding(ReasonCode.DomainHasNoMailRoute, 35));
+                break;
+        }
+    }
+
+    private DetectionResult FinalizeResult(RegistrationContext registration, List<Finding> findings, DateTimeOffset now)
+    {
         var ip = registration.TrustedClientIp;
         if (ip != null) ip = CanonicalIp(ip);
         if (ip == null || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))

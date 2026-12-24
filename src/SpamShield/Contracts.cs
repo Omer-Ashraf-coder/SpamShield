@@ -21,7 +21,11 @@ public enum ReasonCode
     RegistrationVelocity,
     WatchedIpAddress,
     HistoryCapacityReached,
-    MissingTrustedIp
+    MissingTrustedIp,
+    DomainExplicitlyRejectsMail,
+    DomainNotFound,
+    DomainHasNoMailRoute,
+    DomainIntelligenceUnavailable
 }
 
 public sealed class Finding

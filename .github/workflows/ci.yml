@@ -21,4 +21,5 @@ jobs:
       - run: dotnet build -c Release --no-restore
       - run: dotnet test -c Release --no-build --no-restore
       - run: dotnet pack src/SpamShield/SpamShield.csproj -c Release --no-build --no-restore -o artifacts
+      - run: dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore
