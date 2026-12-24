@@ -17,7 +17,7 @@ dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release -o art
 In the host application, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.SendGrid --version 0.5.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SendGrid --version 0.6.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 ## 1. Correlate the outgoing verification message
@@ -109,7 +109,7 @@ This intentionally misses ambiguous and some legitimate invalid-recipient report
 
 The default guard store is still process-local. Production use across workers, deployments or restarts requires an appropriate shared implementation of IVerificationGuardStore and trusted dispatch storage with retention covering the intended feedback period, stable protected fingerprint keys, atomic admission and idempotency. Monitor unknown/expired permits and storage saturation. Never treat a feedback error as permission to send.
 
-Account activation, CAPTCHA, distributed storage, and production configuration remain host responsibilities. The optional [verification challenges](verification-challenges.md) package now supplies code issuance and redemption; the host still owns secure dispatch and the account workflow. No production effectiveness has been established.
+Account activation, CAPTCHA, deployment storage configuration, and production integration remain host responsibilities. The optional [verification challenges](verification-challenges.md) package now supplies code issuance and redemption; the host still owns secure dispatch and the account workflow. No production effectiveness has been established.
 
 ## Offline demonstration
 

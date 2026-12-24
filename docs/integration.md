@@ -13,7 +13,7 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.5.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.6.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
@@ -95,6 +95,10 @@ Use the [SendGrid adapter](sendgrid-feedback.md) if the application already uses
 ## Optional secure registration challenges
 
 The [verification challenge service](verification-challenges.md) issues short-lived single-use codes after acquiring a send permit. Use it when replacing an existing insecure code workflow. The host must keep the pending-registration identity and recipient in trusted state, send the code only through its delivery service, bind redemption to the same authorized session, and activate the account conditionally only after proof. It is not a drop-in identity provider, and must not be used for password reset or MFA.
+
+## Optional SQL Server persistence
+
+For applications that already use SQL Server, [SpamShield.SqlServer](sqlserver-storage.md) offers a separate, provider-neutral shared verification-state adapter. Provision its own table and deployment rows with a migration account; use the returned singleton guard and challenge services with stable keys. The existing detector, account transaction, mail dispatch and signed feedback records remain independently integrated. Do not switch to the database adapter before real-database and host staging tests pass.
 
 ## Updating the domain data
 

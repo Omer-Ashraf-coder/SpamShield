@@ -15,7 +15,7 @@ dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release -o
 From a modern .NET host:
 
 ```sh
-dotnet add package SpamShield.Challenges --version 0.5.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.Challenges --version 0.6.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET 6 for compatibility. Use a supported runtime in production. No provider API or additional third-party package is required.
@@ -78,7 +78,7 @@ Use a short-lived pending-session credential with appropriate CSRF protection an
 
 ## State, keys and endpoint protection
 
-- The built-in stores are process-local and lose state on restart. Do not use separate per-worker instances as a distributed defense. A production shared adapter must atomically reserve/replace challenges, preserve absolute flow expiration and cumulative budgets, compare code digests in fixed time and consume a matching code once. Test its contention and failure behavior. Protect even pseudonymous fingerprints as sensitive data.
+- The built-in stores are process-local and lose state on restart. Do not use separate per-worker instances as a distributed defense. The optional [SQL Server adapter](sqlserver-storage.md) persists this state using a transaction and requires actual database staging validation. A production shared adapter must atomically reserve/replace challenges, preserve absolute flow expiration and cumulative budgets, compare code digests in fixed time and consume a matching code once. Test its contention and failure behavior. Protect even pseudonymous fingerprints as sensitive data.
 - An explicit challenge store requires an independently generated stable random secret of at least 32 bytes. Keep it in protected server configuration, share it only across authorized instances, and coordinate rotation with pending-state expiry. Do not put keys or digests into source control or logs. Use consistent policy and synchronized UTC clocks.
 - Do not allow callers to create unlimited pending records to obtain fresh guessing budgets. Maintain independent request limits for registration, issue, redeem and resend, including invalid challenge identifiers. Protect those endpoints with a suitable bot challenge or risk-based step-up.
 - Keep the full result and code on the backend, even though normal JSON serialization omits the code and permit. Never expose them through custom serialization, debugging, tracing, user-readable settings or a response. The delivery service necessarily handles plaintext briefly; avoid persisting it.

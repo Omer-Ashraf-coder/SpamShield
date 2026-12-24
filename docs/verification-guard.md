@@ -14,7 +14,7 @@ dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj
 In the host project, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.VerificationGuard --version 0.5.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.VerificationGuard --version 0.6.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET Standard 2.1. The host must use a supported compatible runtime; older .NET Framework applications cannot consume this target directly.
@@ -92,7 +92,7 @@ The supplied in-memory store uses bounded, atomic rolling state. Capacity exhaus
 
 State and the default random fingerprint secret are process-local and lost on restart. Scaling to multiple workers requires a shared implementation of IVerificationGuardStore with a stable cryptographically random secret supplied through protected configuration, consistent quotas, expiry, atomic reservation of all budgets, and idempotent feedback, including across simultaneous requests. Do not claim global throttling if each replica has independent state. Coordinate secret rotation with state migration or expiry. Do not log or expose fingerprint keys or stored digests.
 
-No external shared store implementation, CAPTCHA, SMS verification or live application integration is included. The optional SendGrid adapter is a separate package. The optional [verification challenges](verification-challenges.md) service invokes the guard internally before generating a code; do not acquire a second permit for the same send.
+The optional [SQL Server persistence adapter](sqlserver-storage.md) offers a shared store for guard and challenge state, subject to real-database staging validation and measured capacity. No CAPTCHA, SMS verification or live application integration is included. The optional SendGrid adapter is a separate package. The optional [verification challenges](verification-challenges.md) service invokes the guard internally before generating a code; do not acquire a second permit for the same send.
 
 ## Offline demonstration
 

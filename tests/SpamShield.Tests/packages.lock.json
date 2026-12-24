@@ -99,25 +99,32 @@
       "spamshield.challenges": {
         "type": "Project",
         "dependencies": {
-          "SpamShield.VerificationGuard": "[0.5.0-preview.1, )"
+          "SpamShield.VerificationGuard": "[0.6.0-preview.1, )"
         }
       },
       "spamshield.domainintelligence": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.5.0-preview.1, )"
+          "SpamShield": "[0.6.0-preview.1, )"
         }
       },
       "spamshield.sendgrid": {
         "type": "Project",
         "dependencies": {
-          "SpamShield.VerificationGuard": "[0.5.0-preview.1, )"
+          "SpamShield.VerificationGuard": "[0.6.0-preview.1, )"
+        }
+      },
+      "spamshield.sqlserver": {
+        "type": "Project",
+        "dependencies": {
+          "SpamShield.Challenges": "[0.6.0-preview.1, )",
+          "SpamShield.VerificationGuard": "[0.6.0-preview.1, )"
         }
       },
       "spamshield.verificationguard": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.5.0-preview.1, )"
+          "SpamShield": "[0.6.0-preview.1, )"
         }
       }
     }

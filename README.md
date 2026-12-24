@@ -72,7 +72,13 @@ The host sends one verification message per admitted permit, attaches its opaque
 
 See [verification challenges](docs/verification-challenges.md) for the integration contract and deployment limitations.
 
-The core and guard packages support .NET Standard 2.1 consumers. The SendGrid and challenge adapters target .NET 6 for framework compatibility, using built-in cryptographic and JSON APIs. Deploy on a supported runtime; .NET 6 is no longer supported. The tests and demo use .NET 10.
+## Optional SQL Server storage
+
+**SpamShield.SqlServer** can persist the guard's send quotas, bounce suppression, permits and the challenge service's redemption state in a shared SQL Server database. It uses an application's approved SQL Server ADO.NET provider, stable protected keys and transactionally locked, size-bounded authenticated snapshots. It does not persist the core detector's advisory IP velocity state or the host's accounts or dispatch records.
+
+The adapter is a preview designed for modest measured traffic. No live SQL Server deployment has been validated by the offline tests. See [SQL Server storage](docs/sqlserver-storage.md) for required provisioning, performance and security limitations, a real-database staging probe and release gates.
+
+The core and guard packages support .NET Standard 2.1 consumers. The SendGrid, challenge and SQL Server adapters target .NET 6 for framework compatibility, using built-in cryptographic and JSON APIs. Deploy on a supported runtime; .NET 6 is no longer supported. The tests and demo use .NET 10.
 
 ## What it does
 
@@ -97,6 +103,7 @@ dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.cspr
 dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj -c Release -o artifacts
 dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release -o artifacts
 dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release -o artifacts
+dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o artifacts
 dotnet run --project examples/RegistrationDemo -c Release -- --verification-challenge
 dotnet run --project examples/RegistrationDemo -c Release -- --sendgrid-feedback
 dotnet run --project examples/RegistrationDemo -c Release -- --verification-guard
@@ -110,10 +117,11 @@ No package is automatically published.
 - [Verification guard and delivery feedback](docs/verification-guard.md)
 - [SendGrid event feedback](docs/sendgrid-feedback.md)
 - [Secure verification challenges](docs/verification-challenges.md)
+- [SQL Server storage and staging probe](docs/sqlserver-storage.md)
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [Security and privacy](SECURITY.md)
 - [Public dataset provenance](src/SpamShield/Data/PROVENANCE.md)
 
 ## Limitations
 
-Contact analysis alone cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent reputation database, distributed counter, dashboard, or CAPTCHA provider in this preview. The optional guard limits verification sends, not all registration or authentication endpoints. Its built-in storage is process-local. The optional challenge service provides registration email proof only when securely integrated with actual host delivery and authorized account activation. The host must implement authenticated provider feedback and additional endpoint protection. Do not estimate production accuracy from synthetic tests.
+Contact analysis alone cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent domain/phone reputation database, distributed detector velocity counter, dashboard, or CAPTCHA provider in this preview. The optional SQL Server adapter persists guard and challenge state only; it requires staging validation. The optional guard limits verification sends, not all registration or authentication endpoints. Its built-in storage is process-local. The optional challenge service provides registration email proof only when securely integrated with actual host delivery and authorized account activation. The host must implement authenticated provider feedback and additional endpoint protection. Do not estimate production accuracy from synthetic tests.
