@@ -13,7 +13,7 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.2.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.3.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
@@ -81,6 +81,12 @@ All IP-based behavioral findings alone recommend review, not rejection. A shared
 ## Optional domain age
 
 Pass a server-verified domain creation timestamp as RegistrationContext.DomainCreatedAt. The detector scores recent dates without independently contacting registries. A missing or unknown timestamp is not a failure. For automatic exact-domain RDAP and DNS mail-routing checks, install the optional adapter and use AnalyzeAsync. See [domain intelligence](domain-intelligence.md).
+
+## Optional verification send guard
+
+Before calling an email provider, including from resend routes and background jobs, use the separate VerificationGuard package. It is independent of the detector's risk scores and protects the outbound email budget even when syntactically valid but nonexistent mailboxes pass domain checks.
+
+See [verification guard](verification-guard.md) for installation, trusted source handling, authenticated feedback, rollout, storage and failure policies. Successful admission is not successful account verification.
 
 ## Updating the domain data
 

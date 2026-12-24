@@ -1,12 +1,38 @@
 using System.Net;
 using SpamShield;
 using SpamShield.DomainIntelligence;
+using SpamShield.Verification;
+
+if (args.Length == 1 && args[0] == "--verification-guard")
+{
+    // Synthetic, offline example. No actual verification emails are sent.
+    var guard = new VerificationGuard(new VerificationGuardOptions
+    {
+        IpQuota = new VerificationQuota(3, TimeSpan.FromMinutes(5))
+    });
+    var source = IPAddress.Parse("192.0.2.10");
+    for (int i = 1; i <= 4; i++)
+    {
+        var admission = guard.TryAcquire(new VerificationRequest($"signup{i}@example.org", source));
+        Console.WriteLine($"Attempt {i}: {admission.Decision}");
+    }
+
+    var otherSource = IPAddress.Parse("192.0.2.11");
+    var permit = guard.TryAcquire(new VerificationRequest("unreachable@example.org", otherSource));
+    if (!permit.CanSend || permit.PermitId is not Guid id)
+        throw new InvalidOperationException("Expected a send permit.");
+    // Simulated authenticated feedback, never call this from a public form.
+    Console.WriteLine("Feedback: " + guard.RecordDelivery(id, "unreachable@example.org", "default",
+        VerificationDeliveryOutcome.PermanentRecipientNotFound));
+    Console.WriteLine("Retry: " + guard.TryAcquire(new VerificationRequest("unreachable@example.org", otherSource)).Decision);
+    return;
+}
 
 if (args.Length > 0)
 {
     if (args.Length != 2 || args[0] != "--domain-check" || DomainNames.Normalize(args[1]) is not string domain)
     {
-        Console.Error.WriteLine("Usage: --domain-check example.org (optional live HTTPS requests; public domains only)");
+        Console.Error.WriteLine("Usage: --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
         Environment.ExitCode = 1;
         return;
     }

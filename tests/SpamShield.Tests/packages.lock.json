@@ -99,7 +99,13 @@
       "spamshield.domainintelligence": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.2.0-preview.1, )"
+          "SpamShield": "[0.3.0-preview.1, )"
+        }
+      },
+      "spamshield.verificationguard": {
+        "type": "Project",
+        "dependencies": {
+          "SpamShield": "[0.3.0-preview.1, )"
         }
       }
     }

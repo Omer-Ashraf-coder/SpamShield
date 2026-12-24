@@ -31,3 +31,14 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Null MX, absent routing and nonexistent DNS names are review signals, not proof of identity fraud.
 - External lookups have bounded concurrency, cache capacity, request budget and response sizes; cancellation is propagated.
 - Protocol tests use synthetic mocked responses rather than depending on live service availability.
+
+## Verification guard milestone
+
+- As a developer, I can reserve a send permit before each verification email, independently of the mail provider.
+- As an operator, I can configure recipient, source IP, server-session, scope and application-wide rolling budgets. Related addresses may share an explicitly configured family budget.
+- Concurrent requests must not exceed the configured permit budget; a denied request must consume no send permit or partial budget.
+- A confirmed, authenticated permanent recipient-not-found event must match the original permit and exact normalized recipient in its scope. Duplicate events cannot extend suppression or increment counters.
+- Transient failures and other provider failures must not suppress recipients.
+- The built-in store must bound memory, expire state, and decline new admissions when required capacity is unavailable.
+- Feedback and rate state use keyed fingerprints instead of raw recipients, addresses or session identifiers.
+- The host remains responsible for authenticating provider events, enforcing at-most-one send per permit, preventing account activation before verification, and selecting shared storage and appropriate thresholds before a production rollout.

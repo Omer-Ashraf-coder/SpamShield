@@ -1,0 +1,103 @@
+# Verification guard
+
+An optional, provider-independent control for registration and verification-email abuse. Unlike DNS or RDAP lookup, the guard does not try to prove that a mailbox exists. It limits outgoing attempts and can act on confirmed delivery feedback. Nothing here contacts a mail provider or sends messages.
+
+## Install
+
+Build the core and optional package from the repository root:
+
+```sh
+dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
+dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj -c Release -o artifacts
+```
+
+In the host project, use the local or approved private feed:
+
+```sh
+dotnet add package SpamShield.VerificationGuard --version 0.3.0-preview.1 --source /absolute/path/to/artifacts
+```
+
+The package targets .NET Standard 2.1. The host must use a supported compatible runtime; older .NET Framework applications cannot consume this target directly.
+
+## Integrate before sending
+
+Register a singleton in ASP.NET Core:
+
+```csharp
+using SpamShield.Verification;
+
+builder.Services.AddSingleton(_ => new VerificationGuard(
+    new VerificationGuardOptions()));
+```
+
+Call the guard at the final send boundary. Include initial sends, resend routes, scheduled work and any other pathways for these verification emails. The following pseudocode illustrates the host-owned operations; these methods are not provided by the library.
+
+```csharp
+var permit = guard.TryAcquire(new VerificationRequest(
+    request.Email,
+    HttpContext.Connection.RemoteIpAddress,
+    serverSessionId,
+    serverSelectedTenantId));
+
+if (!permit.CanSend)
+{
+    // Record only internal decision counters. Return an appropriate generic
+    // response that does not disclose account or recipient existence.
+    return GenericVerificationResponse();
+}
+
+// Existing host logic must perform at most one provider send for this permit.
+// Persist the opaque correlation ID alongside the verification message.
+await SendVerificationEmailOnceAsync(request.Email, permit.PermitId!.Value);
+return GenericVerificationResponse();
+```
+
+Use trusted proxy configuration when deriving the IP. Obtain session and tenant identifiers from validated, server-controlled context; never directly trust client-supplied values. The address passed to the guard must also be the actual recipient used by the mail sender. Keep permit identifiers internal. A permit is not a verification code and does not prove identity or delivery. Do not create an active account until actual verification succeeds.
+
+The reservation consumes the budget immediately. Do not automatically refund it when a send fails, or reuse a permit for another send. An ambiguous mail-provider timeout may already have delivered the email; the host needs its own idempotent dispatch strategy. Exceptions or unavailable storage must not result in sending without a permit.
+
+## Configure and measure
+
+The guard checks rolling budgets across multiple dimensions. All must allow a request before a permit is issued:
+
+- Recipient and server session within the selected scope.
+- Source IP across the application, so changing addresses or tenants does not reset that source's budget.
+- Scope and application-wide budget.
+- Optional explicitly configured email local-part prefix families within a domain and scope. These are rate limits, not evidence that any one address is fake.
+
+The defaults are illustrative and not inferred from any production environment. Choose thresholds with representative legitimate traffic in staging; pay special attention to shared networks, multi-tenant deployments, legitimate bursts and the application-wide budget. The detector's Monitor mode does not turn off the guard. The guard itself consumes permits and enforces quotas whenever invoked; use a shadow decision path with a separate store during evaluation.
+
+For a new protection layer, monitor counts by internal decision and delivery outcome, false positives, successful verifications, provider sends, hard-bounce rate, latency, and store saturation. Configure a deliberate rollback and maintain a support path. Keep an independent server-side request limiter and bot challenge where appropriate. This package cannot stop direct requests to unguarded routes.
+
+## Delivery feedback
+
+A host-specific email provider adapter may call RecordDelivery after verifying the authenticity of a delivery event and correlating it with a verification email that the host actually sent.
+
+```csharp
+// Only after provider authentication and message correlation:
+var result = guard.RecordDelivery(
+    originalPermitId, actualRecipient, originalScope,
+    VerificationDeliveryOutcome.PermanentRecipientNotFound);
+```
+
+Only a confirmed permanent recipient-not-found outcome changes state, such as an authenticated SMTP enhanced status 5.1.1 identifying a nonexistent mailbox. Do not interpret every SMTP 550, provider block, timeout, or temporary delivery failure as a nonexistent recipient. Other outcomes can be ignored by the guard.
+
+For providers with signed event webhooks, verify signatures against the raw request data, enforce replay controls, and validate the provider message and its opaque permit correlation before passing feedback to the guard. Never accept this outcome from a registration request or an unsigned public endpoint. Handle duplicate events and transient storage errors appropriately. This repository does not implement any provider webhook, signature verification, network call or API-key management.
+
+Feedback is correlated by permit ID and exact normalized recipient within its original scope. A confirmed invalid recipient is temporarily suppressed; multiple distinct invalid-recipient events can temporarily cool down the original source. A duplicate, mismatched, expired, or unissued permit does not add invalid-recipient counts. The store retains no raw email, IP or session identifier. Suppression does not establish that an address will remain invalid forever.
+
+## State, capacity and deployment
+
+The supplied in-memory store uses bounded, atomic rolling state. Capacity exhaustion declines new admissions rather than evicting valid rate history to accept a new send. Monitor StoreUnavailable and plan capacity for legitimate peak traffic and retained permits. Pressure while recording feedback can conservatively pause new sends until capacity is available.
+
+State and the default random fingerprint secret are process-local and lost on restart. Scaling to multiple workers requires a shared implementation of IVerificationGuardStore with a stable cryptographically random secret supplied through protected configuration, consistent quotas, expiry, atomic reservation of all budgets, and idempotent feedback, including across simultaneous requests. Do not claim global throttling if each replica has independent state. Coordinate secret rotation with state migration or expiry. Do not log or expose fingerprint keys or stored digests.
+
+No external store implementation, provider adapter, CAPTCHA, SMS verification or live application integration is included in this milestone.
+
+## Offline demonstration
+
+```sh
+dotnet run --project examples/RegistrationDemo -c Release -- --verification-guard
+```
+
+The demonstration uses reserved addresses, consumes a sample source budget, then simulates authenticated invalid-recipient feedback. It makes no network calls.
