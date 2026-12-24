@@ -1,0 +1,250 @@
+using System.Net;
+using SpamShield;
+using Xunit;
+
+namespace SpamShield.Tests;
+
+public sealed class DetectorTests
+{
+    private static readonly DateTimeOffset Now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly IPAddress TestIp = IPAddress.Parse("192.0.2.20");
+
+    private static SpamDetector Detector(ShieldOptions? options = null) =>
+        new SpamDetector(options ?? new ShieldOptions { Mode = ShieldMode.Enforce }, clock: () => Now);
+
+    [Theory]
+    [InlineData("person@example.com")]
+    [InlineData("first.last+registration@example.org")]
+    [InlineData("  PERSON@EXAMPLE.NET  ")]
+    [InlineData("user@my-business.example")]
+    [InlineData("user@bücher.example")]
+    public void NormalAddressesAreAllowed(string email)
+    {
+        var result = Detector().Analyze(new RegistrationContext(email));
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+        Assert.Equal(0, result.RiskScore);
+    }
+
+    [Theory]
+    [InlineData("nobody")]
+    [InlineData("test@example")]
+    [InlineData("a..b@example.org")]
+    [InlineData("a.@example.org")]
+    [InlineData(".a@example.org")]
+    [InlineData("a@@example.org")]
+    [InlineData("a@-example.org")]
+    [InlineData("a@example..org")]
+    [InlineData("a@192.0.2.9")]
+    [InlineData("a@example.org\r\nBcc:test@example.org")]
+    [InlineData("Test Name <test@example.org>")]
+    [InlineData("test@example.org\r\n")]
+    public void MalformedAddressesAreRejected(string email)
+    {
+        var result = Detector().Analyze(new RegistrationContext(email));
+        Assert.Equal(SpamDecision.Reject, result.Decision);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.InvalidEmailFormat);
+    }
+
+    [Fact]
+    public void OversizedContactFieldsAreRejected()
+    {
+        var detector = Detector();
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext(new string('a', 1024))).Decision);
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("u@example.org", new string('1', 100))).Decision);
+    }
+
+    [Fact]
+    public void MissingEmailCanBeOptional()
+    {
+        Assert.Equal(SpamDecision.Reject, Detector().Analyze(new RegistrationContext(null)).Decision);
+        var options = new ShieldOptions { Mode = ShieldMode.Enforce, RequireEmail = false };
+        Assert.Equal(SpamDecision.Allow, Detector(options).Analyze(new RegistrationContext(null)).Decision);
+    }
+
+    [Theory]
+    [InlineData("someone@mailinator.com")]
+    [InlineData("someone@MAILINATOR.COM")]
+    [InlineData("someone@sub.mailinator.com")]
+    public void BundledDisposableDomainsAreDetected(string email)
+    {
+        var result = Detector().Analyze(new RegistrationContext(email));
+        Assert.Equal(SpamDecision.Reject, result.Decision);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.DisposableEmailDomain);
+    }
+
+    [Fact]
+    public void DomainSuffixRequiresLabelBoundary()
+    {
+        var detector = Detector(new ShieldOptions
+        {
+            Mode = ShieldMode.Enforce,
+            AdditionalDisposableDomains = new[] { "throwaway.example" }
+        });
+        var result = detector.Analyze(new RegistrationContext("test@notthrowaway.example"));
+        Assert.DoesNotContain(result.Findings, f => f.Code == ReasonCode.DisposableEmailDomain);
+    }
+
+    [Fact]
+    public void ExactExceptionDoesNotOverrideInvalidPhoneOrSiblingDomain()
+    {
+        var options = new ShieldOptions
+        {
+            Mode = ShieldMode.Enforce,
+            AdditionalDisposableDomains = new[] { "throwaway.example" },
+            AllowedDisposableDomains = new[] { "ok.throwaway.example" }
+        };
+        var detector = Detector(options);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext("u@ok.throwaway.example")).Decision);
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("u@bad.throwaway.example")).Decision);
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("u@ok.throwaway.example", "000")).Decision);
+    }
+
+    [Fact]
+    public void DisposablePolicyCanReviewInsteadOfReject()
+    {
+        var result = Detector(new ShieldOptions
+        {
+            Mode = ShieldMode.Enforce,
+            RejectKnownDisposableDomains = false
+        }).Analyze(new RegistrationContext("test@mailinator.com"));
+        Assert.Equal(SpamDecision.Review, result.Decision);
+    }
+
+    [Fact]
+    public void WatchFamilyIsOptInAndOnlyRecommendsReview()
+    {
+        var detector = Detector(new ShieldOptions
+        {
+            Mode = ShieldMode.Enforce,
+            WatchDomainFamilies = new[] { "testfamily.example" }
+        });
+        var suspicious = detector.Analyze(new RegistrationContext("u@testfamily42.example"));
+        Assert.Equal(SpamDecision.Review, suspicious.Decision);
+        Assert.Contains(suspicious.Findings, f => f.Code == ReasonCode.RelatedWatchedDomain);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext("u@legitimate42.example")).Decision);
+    }
+
+    [Fact]
+    public void MonitorNeverEnforcesRejection()
+    {
+        var result = new SpamDetector().Analyze(new RegistrationContext("invalid"));
+        Assert.Equal(SpamDecision.Reject, result.Recommendation);
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("2025550100")]
+    [InlineData("+1 (202) 555-0123")]
+    [InlineData("202.555.8000")]
+    [InlineData("2025551212")]
+    public void NonPersonalNanpNumbersAreRejected(string phone)
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
+        Assert.Equal(SpamDecision.Reject, result.Decision);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.NonPersonalNanpNumber);
+    }
+
+    [Theory]
+    [InlineData("2022345678")]
+    [InlineData("(202) 234-5678")]
+    [InlineData("+1 202 234 5678")]
+    [InlineData("12022345678")]
+    [InlineData("+44 20 7946 0958")]
+    public void ValidLookingPhoneFormatsAreNotRejected(string phone)
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", phone, phone));
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+    }
+
+    [Theory]
+    [InlineData("123")]
+    [InlineData("202-234-ABCD")]
+    [InlineData("+1 202 234 567")]
+    [InlineData("+0000000000")]
+    [InlineData("2021234567")]
+    public void InvalidPhoneFormatsAreRejected(string phone)
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
+        Assert.Equal(SpamDecision.Reject, result.Decision);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.InvalidPhoneFormat);
+    }
+
+    [Fact]
+    public void RequiredPhoneCanBeSuppliedInEitherField()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, RequirePhone = true });
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("u@example.org")).Decision);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext("u@example.org", cell: "2022345678")).Decision);
+    }
+
+    [Fact]
+    public void BadCellCannotBeHiddenByValidPhone()
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", "2022345678", "2025550199"));
+        Assert.Equal(SpamDecision.Reject, result.Decision);
+    }
+
+    [Fact]
+    public void NewDomainAloneDoesNotBlock()
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", domainCreatedAt: Now.AddDays(-1)));
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+        Assert.Equal(20, result.RiskScore);
+    }
+
+    [Fact]
+    public void DomainAgeBoundaryAndUnknownAgeAreNotFlagged()
+    {
+        var detector = Detector();
+        foreach (DateTimeOffset? date in new DateTimeOffset?[] { null, Now.AddDays(-14), Now.AddDays(1) })
+            Assert.DoesNotContain(detector.Analyze(new RegistrationContext("u@example.org", domainCreatedAt: date)).Findings,
+                f => f.Code == ReasonCode.RecentlyRegisteredDomain);
+    }
+
+    [Fact]
+    public void RateThresholdIsInclusiveAndReviewOnly()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, RegistrationsPerWindow = 3 });
+        var context = new RegistrationContext("u@example.org", trustedClientIp: TestIp);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(context).Decision);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(context).Decision);
+        Assert.Equal(SpamDecision.Review, detector.Analyze(context).Decision);
+        for (int i = 0; i < 20; i++) Assert.Equal(SpamDecision.Review, detector.Analyze(context).Decision);
+    }
+
+    [Fact]
+    public void ScopeAndAddressAreIsolated()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, RegistrationsPerWindow = 2 });
+        var a = new RegistrationContext("u@example.org", trustedClientIp: TestIp, scope: "scope-a");
+        var b = new RegistrationContext("u@example.org", trustedClientIp: TestIp, scope: "scope-b");
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(a).Decision);
+        Assert.Equal(SpamDecision.Review, detector.Analyze(a).Decision);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(b).Decision);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("192.0.2.21"), scope: "scope-a")).Decision);
+    }
+
+    [Fact]
+    public void RecommendationsCapScoreAndDoNotLeakContactData()
+    {
+        var result = Detector().Analyze(new RegistrationContext("private@example.org", "invalid", "2025550100"));
+        Assert.Equal(100, result.RiskScore);
+        Assert.DoesNotContain(result.Findings, f => f.ToString()!.Contains("private@example.org"));
+    }
+
+    [Fact]
+    public void ConfigurationIsSnapshottedAtConstruction()
+    {
+        var options = new ShieldOptions { Mode = ShieldMode.Monitor };
+        var detector = Detector(options);
+        options.Mode = ShieldMode.Enforce;
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext("invalid")).Decision);
+    }
+
+    [Fact]
+    public void InvalidConfigurationFailsAtStartup()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SpamDetector(new ShieldOptions { ReviewThreshold = 0 }));
+        Assert.Throws<ArgumentException>(() => new SpamDetector(new ShieldOptions { AdditionalDisposableDomains = new[] { "com" } }));
+    }
+}
