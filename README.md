@@ -25,6 +25,22 @@ if (result.Decision == SpamDecision.Reject)
 // Route Review to the application's verification or pending-review flow.
 ```
 
+## Optional live domain intelligence
+
+The separately installable **SpamShield.DomainIntelligence** package adds public RDAP registration dates and DNS mail-routing checks. It is disabled unless you create the provider and call the async detector.
+
+```csharp
+using SpamShield.DomainIntelligence;
+
+// Reuse this provider for the lifetime of your application.
+using var provider = new PublicDomainIntelligence();
+var result = await detector.AnalyzeAsync(
+    new RegistrationContext(email, phone, cell, trustedClientIp: serverDerivedIp),
+    provider);
+```
+
+Only the normalized domain is sent to the lookup services. Timeouts, rate limits, caching, and cancellation are built in. Learn about data sharing and configuration in [domain intelligence](docs/domain-intelligence.md).
+
 The core package supports .NET Standard 2.1 consumers, including .NET 6+; use a supported runtime for production. The tests and demo use .NET 10.
 
 ## What it does
@@ -46,6 +62,7 @@ dotnet restore
 dotnet test -c Release
 dotnet run --project examples/RegistrationDemo -c Release
 dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
+dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj -c Release -o artifacts
 ```
 
 No package is automatically published.
@@ -59,4 +76,4 @@ No package is automatically published.
 
 ## Limitations
 
-SpamShield cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. There is no live RDAP or DNS lookup, persistent reputation database, distributed counter, dashboard, or CAPTCHA provider in this preview. The host must implement actual verification and robust rate limits as appropriate. Do not estimate production accuracy from synthetic tests.
+SpamShield cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent reputation database, distributed counter, dashboard, or CAPTCHA provider in this preview. The host must implement actual verification and robust rate limits as appropriate. Do not estimate production accuracy from synthetic tests.

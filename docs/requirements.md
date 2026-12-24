@@ -23,3 +23,11 @@
 ## Out of scope for the initial version
 
 Live inbox/phone ownership verification, carrier data, live domain registration lookups, automated challenges, persistent distributed rate limiting, user-facing dashboards, and production deployment. The host application owns account verification, retention, and final enforcement.
+
+## Domain intelligence milestone
+
+- Online lookups are an explicit opt-in and transmit only the normalized domain.
+- DNS errors or unknown registration dates do not produce rejection or positive risk.
+- Null MX, absent routing and nonexistent DNS names are review signals, not proof of identity fraud.
+- External lookups have bounded concurrency, cache capacity, request budget and response sizes; cancellation is propagated.
+- Protocol tests use synthetic mocked responses rather than depending on live service availability.

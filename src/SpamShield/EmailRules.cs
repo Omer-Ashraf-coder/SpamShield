@@ -7,7 +7,7 @@ using System.Reflection;
 
 namespace SpamShield;
 
-internal static class DomainNames
+public static class DomainNames
 {
     public static string? Normalize(string? value)
     {

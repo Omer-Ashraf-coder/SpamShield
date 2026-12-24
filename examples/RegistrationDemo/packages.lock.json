@@ -4,6 +4,12 @@
     "net10.0": {
       "spamshield": {
         "type": "Project"
+      },
+      "spamshield.domainintelligence": {
+        "type": "Project",
+        "dependencies": {
+          "SpamShield": "[0.2.0-preview.1, )"
+        }
       }
     }
   }

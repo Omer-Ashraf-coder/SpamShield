@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <PackageId>SpamShield.DomainIntelligence</PackageId>
+    <Version>0.2.0-preview.1</Version>
+    <Description>Opt-in, bounded public RDAP and DNS domain intelligence for SpamShield.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SpamShield/SpamShield.csproj" />
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <InternalsVisibleTo Include="SpamShield.Tests" />
+  </ItemGroup>
+</Project>
