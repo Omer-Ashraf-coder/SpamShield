@@ -13,7 +13,7 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.3.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.4.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
@@ -87,6 +87,10 @@ Pass a server-verified domain creation timestamp as RegistrationContext.DomainCr
 Before calling an email provider, including from resend routes and background jobs, use the separate VerificationGuard package. It is independent of the detector's risk scores and protects the outbound email budget even when syntactically valid but nonexistent mailboxes pass domain checks.
 
 See [verification guard](verification-guard.md) for installation, trusted source handling, authenticated feedback, rollout, storage and failure policies. Successful admission is not successful account verification.
+
+## Optional signed SendGrid feedback
+
+Use the [SendGrid adapter](sendgrid-feedback.md) if the application already uses SendGrid. Authenticate the original webhook body and resolve opaque permit IDs from trusted dispatch records. Do not accept delivery feedback from unauthenticated callers.
 
 ## Updating the domain data
 

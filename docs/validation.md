@@ -39,3 +39,15 @@ Validated on .NET SDK 10.0.100 on Linux:
 - Guard tests cover exact rolling-window boundaries, concurrent admission, capacity, normalization, scope isolation, feedback correlation and duplicate events, and storage failure behavior.
 
 The tests do not establish live abuse prevention rates, provider cost savings, production throughput, or false-positive rates. The built-in store is process-local. No mail provider, production account workflow, CAPTCHA, shared store or actual registration application was connected. Remote CI must still run for this branch.
+
+## SendGrid feedback preview
+
+Validated with .NET SDK 10.0.100 on Linux:
+
+- Locked restore and Release build: 0 warnings, 0 errors.
+- xUnit: 185 passed, 0 failed, 0 skipped (133 existing cases and 52 new SendGrid cases).
+- Tests use synthetic signed payloads and public verification keys, including a signature independently produced with OpenSSL. They cover invalid signatures, timestamps, malformed batches, wrong and unknown recipients/permits, replay, concurrency, source cooldown, and retryable storage failures.
+- Offline demos passed; the provider demo rejected an invalid signature, recorded one authentic hard bounce, deduplicated the replay, and temporarily suppressed the recipient.
+- All four version 0.4.0-preview.1 NuGet packages built. An isolated consumer restored the adapter, guard, and core from the local feed and executed the signed feedback flow on .NET 10. The same consumer compiled against the .NET 6 target with 0 warnings/errors (compile only; no unsupported runtime execution).
+
+The host must still wire the outgoing verification sends, trusted dispatch records, raw HTTP webhook endpoint, signing public keys, and shared storage as needed. No live provider account, production application or actual provider event was used. No claims about production detection accuracy or volume reduction follow from synthetic tests. Remote CI must still run for this branch.

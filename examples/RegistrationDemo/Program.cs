@@ -1,7 +1,53 @@
 using System.Net;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using SpamShield;
 using SpamShield.DomainIntelligence;
 using SpamShield.Verification;
+using SpamShield.SendGrid;
+
+if (args.Length == 1 && args[0] == "--sendgrid-feedback")
+{
+    // Synthetic signing key and event only. No network calls or real messages.
+    using var signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var guard = new VerificationGuard();
+    const string recipient = "unreachable@example.org";
+    var request = new VerificationRequest(recipient, IPAddress.Parse("192.0.2.10"));
+    var permit = guard.TryAcquire(request);
+    if (!permit.CanSend || permit.PermitId is not Guid permitId)
+        throw new InvalidOperationException("Expected a send permit.");
+    var metadata = SendGridVerificationMetadata.Create(permit);
+    var processor = new SendGridFeedbackProcessor(guard,
+        new[] { Convert.ToBase64String(signingKey.ExportSubjectPublicKeyInfo()) },
+        id => id == permitId ? "default" : null);
+    var body = JsonSerializer.SerializeToUtf8Bytes(new[]
+    {
+        new Dictionary<string, string>
+        {
+            ["event"] = "bounce", ["type"] = "bounce", ["status"] = "5.1.1",
+            ["email"] = recipient,
+            [SendGridVerificationMetadata.PermitArgument] = metadata[SendGridVerificationMetadata.PermitArgument]
+        }
+    });
+    var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+    var signature = Convert.ToBase64String(signingKey.SignData(
+        Encoding.ASCII.GetBytes(timestamp).Concat(body).ToArray(), HashAlgorithmName.SHA256,
+        DSASignatureFormat.Rfc3279DerSequence));
+    var forged = processor.Process(body, timestamp, "invalid");
+    var accepted = processor.Process(body, timestamp, signature);
+    var duplicate = processor.Process(body, timestamp, signature);
+    var retry = guard.TryAcquire(request);
+    Console.WriteLine("Invalid signature: " + forged.Decision);
+    Console.WriteLine("Authenticated feedback recorded: " + accepted.Recorded);
+    Console.WriteLine("Duplicate feedback: " + duplicate.Duplicates);
+    Console.WriteLine("Retry: " + retry.Decision);
+    if (forged.Decision != SendGridFeedbackDecision.Unauthorized || accepted.Recorded != 1 ||
+        duplicate.Duplicates != 1 || retry.Decision != VerificationDecision.RecipientSuppressed)
+        throw new InvalidOperationException("Unexpected feedback behavior.");
+    return;
+}
 
 if (args.Length == 1 && args[0] == "--verification-guard")
 {
@@ -32,7 +78,7 @@ if (args.Length > 0)
 {
     if (args.Length != 2 || args[0] != "--domain-check" || DomainNames.Normalize(args[1]) is not string domain)
     {
-        Console.Error.WriteLine("Usage: --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
+        Console.Error.WriteLine("Usage: --sendgrid-feedback, --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
         Environment.ExitCode = 1;
         return;
     }

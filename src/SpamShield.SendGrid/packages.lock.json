@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net6.0": {
+      "spamshield": {
+        "type": "Project"
+      },
+      "spamshield.verificationguard": {
+        "type": "Project",
+        "dependencies": {
+          "SpamShield": "[0.4.0-preview.1, )"
+        }
+      }
+    }
+  }
+}

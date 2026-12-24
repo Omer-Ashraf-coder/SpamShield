@@ -42,3 +42,13 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - The built-in store must bound memory, expire state, and decline new admissions when required capacity is unavailable.
 - Feedback and rate state use keyed fingerprints instead of raw recipients, addresses or session identifiers.
 - The host remains responsible for authenticating provider events, enforcing at-most-one send per permit, preventing account activation before verification, and selecting shared storage and appropriate thresholds before a production rollout.
+
+## SendGrid feedback milestone
+
+- Verify the original request bytes with configured trusted ECDSA signing keys before parsing events or invoking storage.
+- Enforce bounded request size, event count, JSON depth, signature age, and clock skew.
+- Only an authenticated hard bounce with enhanced status 5.1.1 and a known verification dispatch may affect recipient suppression.
+- Use an opaque permit ID as provider metadata; derive the original scope from trusted host records rather than event metadata.
+- Ignore uncorrelated, mismatched, ambiguous, or transient events; ensure retries and replay cannot duplicate feedback.
+- Return aggregate internal results without recipient addresses or raw provider payloads. Partial store failures must remain retryable.
+- Test with synthetic keys/events and no live mail-provider or application access.

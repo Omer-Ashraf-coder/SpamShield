@@ -14,7 +14,7 @@ dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj
 In the host project, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.VerificationGuard --version 0.3.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.VerificationGuard --version 0.4.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET Standard 2.1. The host must use a supported compatible runtime; older .NET Framework applications cannot consume this target directly.
@@ -82,7 +82,7 @@ var result = guard.RecordDelivery(
 
 Only a confirmed permanent recipient-not-found outcome changes state, such as an authenticated SMTP enhanced status 5.1.1 identifying a nonexistent mailbox. Do not interpret every SMTP 550, provider block, timeout, or temporary delivery failure as a nonexistent recipient. Other outcomes can be ignored by the guard.
 
-For providers with signed event webhooks, verify signatures against the raw request data, enforce replay controls, and validate the provider message and its opaque permit correlation before passing feedback to the guard. Never accept this outcome from a registration request or an unsigned public endpoint. Handle duplicate events and transient storage errors appropriately. This repository does not implement any provider webhook, signature verification, network call or API-key management.
+For providers with signed event webhooks, verify signatures against the raw request data, enforce replay controls, and validate the provider message and its opaque permit correlation before passing feedback to the guard. Never accept this outcome from a registration request or an unsigned public endpoint. Handle duplicate events and transient storage errors appropriately. The optional [SendGrid adapter](sendgrid-feedback.md) implements signed-request verification and correlated feedback. The host must provide the HTTP endpoint, dispatch records, and provider configuration.
 
 Feedback is correlated by permit ID and exact normalized recipient within its original scope. A confirmed invalid recipient is temporarily suppressed; multiple distinct invalid-recipient events can temporarily cool down the original source. A duplicate, mismatched, expired, or unissued permit does not add invalid-recipient counts. The store retains no raw email, IP or session identifier. Suppression does not establish that an address will remain invalid forever.
 
@@ -92,7 +92,7 @@ The supplied in-memory store uses bounded, atomic rolling state. Capacity exhaus
 
 State and the default random fingerprint secret are process-local and lost on restart. Scaling to multiple workers requires a shared implementation of IVerificationGuardStore with a stable cryptographically random secret supplied through protected configuration, consistent quotas, expiry, atomic reservation of all budgets, and idempotent feedback, including across simultaneous requests. Do not claim global throttling if each replica has independent state. Coordinate secret rotation with state migration or expiry. Do not log or expose fingerprint keys or stored digests.
 
-No external store implementation, provider adapter, CAPTCHA, SMS verification or live application integration is included in this milestone.
+No external shared store implementation, CAPTCHA, SMS verification or live application integration is included. The optional SendGrid adapter is a separate package.
 
 ## Offline demonstration
 
