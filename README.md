@@ -2,7 +2,7 @@
 
 Local, explainable registration-abuse detection for .NET applications. No mandatory paid APIs, separate server, or hosted telemetry.
 
-> Preview release. This is a decision-support tool, not identity verification or a guarantee against spam. Deploy in monitor mode before enabling rejection.
+> Preview release, not approved for production enforcement. This is a decision-support tool, not identity verification or a guarantee against spam. Test in staging and monitor mode before enabling rejection. See [release validation](docs/validation.md).
 
 ## Quick start
 
@@ -43,7 +43,7 @@ Only the normalized domain is sent to the lookup services. Timeouts, rate limits
 
 ## Optional verification send protection
 
-**SpamShield.VerificationGuard** provides a separate admission control layer immediately before the host sends a verification email. It checks and consumes multiple rolling budgets atomically. Changing a recipient does not reset source or application-wide budgets. Authenticated, correlated recipient-not-found feedback can temporarily suppress retries and cool down abusive sources.
+**SpamShield.VerificationGuard** provides a separate admission control layer immediately before the host sends a verification email. It checks and consumes multiple rolling budgets atomically. Changing a recipient does not reset source or application-wide budgets. Consumer Gmail aliases share a recipient budget, IPv6 sources share a configurable prefix budget, and a sustained application-wide budget bounds retained permit volume. The detector recommends review if velocity storage fills; Monitor mode still does not block. Authenticated, correlated recipient-not-found feedback can temporarily suppress retries and cool down abusive sources.
 
 ```csharp
 using SpamShield.Verification;

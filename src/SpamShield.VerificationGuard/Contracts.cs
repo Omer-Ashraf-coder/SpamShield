@@ -22,7 +22,8 @@ public enum VerificationDimension
     Application,
     EmailFamily,
     BouncedIp,
-    BouncedSession
+    BouncedSession,
+    SustainedApplication
 }
 
 public enum VerificationDeliveryOutcome
@@ -76,6 +77,27 @@ public sealed class VerificationEmailFamily
     public VerificationQuota Quota { get; }
 }
 
+/// <summary>Bounds for the built-in stores. Custom stores enforce their own capacity policy.</summary>
+public sealed class VerificationStoreCapacity
+{
+    public VerificationStoreCapacity(int maxBuckets = 32_000, int maxPermits = 20_000,
+        int maxSuppressions = 20_000, int maxEvents = 100_000)
+    {
+        MaxBuckets = Validate(maxBuckets, nameof(maxBuckets));
+        MaxPermits = Validate(maxPermits, nameof(maxPermits));
+        MaxSuppressions = Validate(maxSuppressions, nameof(maxSuppressions));
+        MaxEvents = Validate(maxEvents, nameof(maxEvents));
+    }
+
+    public int MaxBuckets { get; }
+    public int MaxPermits { get; }
+    public int MaxSuppressions { get; }
+    public int MaxEvents { get; }
+
+    private static int Validate(int value, string name) =>
+        value >= 1 && value <= 1_000_000 ? value : throw new ArgumentOutOfRangeException(name);
+}
+
 public sealed class VerificationGuardOptions
 {
     public VerificationQuota RecipientQuota { get; set; } = new VerificationQuota(3, TimeSpan.FromMinutes(15));
@@ -83,6 +105,16 @@ public sealed class VerificationGuardOptions
     public VerificationQuota SessionQuota { get; set; } = new VerificationQuota(5, TimeSpan.FromMinutes(5));
     public VerificationQuota ScopeQuota { get; set; } = new VerificationQuota(30, TimeSpan.FromMinutes(1));
     public VerificationQuota ApplicationQuota { get; set; } = new VerificationQuota(120, TimeSpan.FromMinutes(1));
+    /// <summary>Application-wide sustained budget in addition to the burst quota.</summary>
+    public VerificationQuota SustainedApplicationQuota { get; set; } = new VerificationQuota(8_000, TimeSpan.FromDays(1));
+    public VerificationStoreCapacity StoreCapacity { get; set; } = new VerificationStoreCapacity();
+    /// <summary>Network grouping for IPv6 source throttling. IPv4 remains per address.</summary>
+    public int Ipv6PrefixLength { get; set; } = 64;
+    /// <summary>Additional domains with verified plus-address semantics. No domain-wide dot folding.</summary>
+    public IEnumerable<string> PlusAliasDomains { get; set; } = Array.Empty<string>();
+    public bool GroupGmailAliases { get; set; } = true;
+    /// <summary>Explicit opt-in for deployments without a trusted client IP; rotating sessions weaken enforcement.</summary>
+    public bool AllowSessionOnlySource { get; set; }
     public VerificationQuota InvalidRecipientSourceQuota { get; set; } = new VerificationQuota(3, TimeSpan.FromMinutes(15));
     public TimeSpan RecipientSuppressionLifetime { get; set; } = TimeSpan.FromHours(24);
     public TimeSpan PermitFeedbackLifetime { get; set; } = TimeSpan.FromHours(24);

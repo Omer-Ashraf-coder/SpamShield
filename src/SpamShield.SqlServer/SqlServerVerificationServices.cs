@@ -33,7 +33,14 @@ public sealed class SqlServerVerificationServices
             throw new ArgumentException("Guard and challenge keys must be independently generated.", nameof(challengeKey));
         // The service constructors copy the keys and the envelopes derive separate authentication keys.
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
-        _guardStore = new GuardStore(store, deploymentId, guardKey);
+        guardOptions ??= new VerificationGuardOptions();
+        var capacity = VerificationGuard.ValidateStorePolicy(guardOptions);
+        // Conservative bound for the current binary snapshot encoding, including the envelope.
+        long maxBytes = 256L + 64L * capacity.MaxBuckets + 208L * capacity.MaxPermits +
+            56L * capacity.MaxSuppressions + 8L * capacity.MaxEvents;
+        if (maxBytes > SqlServerAtomicSnapshotStore.MaxPayloadBytes)
+            throw new ArgumentException("Guard capacity exceeds SQL snapshot size budget.", nameof(guardOptions));
+        _guardStore = new GuardStore(store, deploymentId, guardKey, capacity);
         _challengeStore = new ChallengeStore(store, deploymentId, challengeKey);
         Guard = new VerificationGuard(guardOptions, _guardStore, guardKey, _clock);
         Challenges = new VerificationChallengeService(Guard, challengeOptions, _challengeStore, challengeKey, _clock);
@@ -64,11 +71,13 @@ public sealed class SqlServerVerificationServices
         private readonly IAtomicSnapshotStore _store;
         private readonly string _deployment;
         private readonly AuthenticatedSnapshot _snapshot;
-        internal GuardStore(IAtomicSnapshotStore store, string deployment, byte[] key)
+        private readonly VerificationStoreCapacity _capacity;
+        internal GuardStore(IAtomicSnapshotStore store, string deployment, byte[] key, VerificationStoreCapacity capacity)
         {
             _store = store;
             _deployment = deployment;
             _snapshot = new AuthenticatedSnapshot(deployment, 1, key);
+            _capacity = capacity;
         }
 
         private T Apply<T>(Func<InMemoryVerificationGuardStore, T> operation, T unavailable)
@@ -77,8 +86,10 @@ public sealed class SqlServerVerificationServices
             {
                 return _store.Update(_deployment, 1, previous =>
                 {
-                    var state = _snapshot.Read(previous, () => new InMemoryVerificationGuardStore(),
+                    var state = _snapshot.Read(previous, () => new InMemoryVerificationGuardStore(_capacity),
                         InMemoryVerificationGuardStore.ReadSnapshot);
+                    if (!state.MatchesCapacity(_capacity))
+                        throw new InvalidDataException("Guard capacity differs from persisted state. Coordinate a migration.");
                     var result = operation(state);
                     return (result, _snapshot.Write(state, (s, w) => s.WriteSnapshot(w)));
                 });

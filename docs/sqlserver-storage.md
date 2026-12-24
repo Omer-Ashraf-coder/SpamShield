@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o a
 From the host project:
 
 ```sh
-dotnet add package SpamShield.SqlServer --version 0.7.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SqlServer --version 0.8.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 Use an approved, supported SQL Server ADO.NET client compatible with the host (for example Microsoft.Data.SqlClient). The library itself has no dependency on a specific client package. Deploy on a supported .NET runtime; the package targets .NET 6 for compilation compatibility only.
@@ -71,6 +71,7 @@ Any StoreUnavailable result is a safe temporary denial, never a reason to send u
 ## Implementation and operating limits
 
 - Each deployment has a guard row and a challenge row. The adapter uses parameterized SQL and reads a preprovisioned row with UPDLOCK and HOLDLOCK, then restores the state, applies the existing transition, writes the authenticated updated snapshot and commits before returning a successful decision. See [Microsoft's SQL Server table hint documentation](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table).
+- Guard StoreCapacity is configurable in VerificationGuardOptions for a newly provisioned state. The SQL adapter checks conservative worst-case serialized size against the 16 MiB ceiling at construction and rejects persisted capacity mismatches. This is not a live capacity migration. Do not reseed or silently discard existing protection state. The new sustained quota and grouping rules require a coordinated upgrade of all workers; this preview expects a fresh staging deployment.
 - The 16 MiB payload maximum and existing bounded counter/flow capacities prevent unbounded persistent state. Every request reads and rewrites the corresponding full snapshot under a transaction, even if it is denied. This deliberately trades efficiency for a small and auditable transaction boundary. A busy or large deployment may experience lock contention, increased transaction-log writes, synchronous thread blocking, or capacity denial. Measure at realistic peak abuse and legitimate traffic before choosing this adapter. For high-throughput systems, use a separately validated normalized relational or atomic distributed implementation.
 - The snapshots contain pseudonymous keyed fingerprints, code digests and internal quota/permit/challenge metadata. They do not contain plaintext contact data, verification codes or secret keys. HMAC authentication detects malformed or modified nonempty state and mismatched keys; it is not encryption and cannot prevent an administrator with write access from resetting a row or replaying an earlier authentic snapshot. Trust and protect database write access, prevent accidental reseeding and protect backups/logs.
 - Empty rows are for first provisioning only. Never reinsert or zero a live payload, create a new deployment ID to silently reset enforcement, or restore an older snapshot while continuing existing pending sessions. Coordinate migration, backup restore and key rotation offline with operators; invalidate affected pending registrations and use independent protection during recovery. Format version changes are fail-closed, not automatically migrated.

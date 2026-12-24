@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <PackageId>SpamShield.SqlServer</PackageId>
-    <Version>0.7.0-preview.1</Version>
+    <Version>0.8.0-preview.1</Version>
     <Description>Optional transactional SQL Server persistence for SpamShield verification guard and challenges.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>

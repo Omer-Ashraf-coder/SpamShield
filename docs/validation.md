@@ -86,3 +86,17 @@ Validated on .NET SDK 10.0.100 on Linux:
 - All seven version 0.7.0-preview.1 packages built. The Turnstile package contains its readme, replay schema and target library. A separate consumer restored the package and core from the local feed and exercised failure-mode denial before provider access on .NET 10. It compiled against .NET 6 with zero warnings/errors (compile only; no unsupported runtime execution).
 
 No real widget, Cloudflare account/key, browser interaction, Siteverify request, mail provider or SQL Server connection was used. Real browser/host/session integration, real provider validation, the compiled SQL replay probe and performance/failure tests remain staging release gates. Passing offline tests do not establish actual bot detection effectiveness or user experience. The CAPTCHA feature is independent of the prior preview's external review; review the new changes before merging.
+
+## Admission hardening preview
+
+Validated on .NET SDK 10.0.100 on Linux after an independent review of the earlier 0.6 preview:
+
+- Locked restore and Release build completed with zero warnings and errors.
+- Official xUnit runner: 350 passed, 0 failed, 0 skipped (337 existing cases, including updated expectations, plus 13 new cases).
+- Simulated 25 hours at the default burst rate across four scopes: admissions reached the explicit sustained quota, then resumed at the rolling boundary without an unexpected store-capacity denial. Delayed feedback for two admission windows also fit the default store.
+- Regression cases cover incompatible retention/capacity configuration, configured SQL snapshot capacity, provider-specific alias budgets without changing exact delivery identity, IPv6 prefix boundaries, source-required defaults, velocity saturation and cancelled enrichment.
+- All seven 0.8.0-preview.1 packages built, and all five offline demos completed. The NuGet vulnerability listing (including transitive dependencies) completed and reported no known vulnerable packages from its configured source at the time of the check; this is not a comprehensive security audit.
+
+This is a partial response to review findings, not a release approval. The sustained quota intentionally denies otherwise admissible sends at its configured threshold; it does not prevent adversaries from consuming that budget. Large custom quotas require validated counter and event capacity and appropriate storage. The snapshot adapter remains experimental. SQL tests model transactional behavior only; no real database or external provider was contacted. Existing persisted capacity and new budget keys require a coordinated migration before use; no migration is provided.
+
+Remaining release gates include authoritative shared time and policy upgrades, durable SQL design and real-database concurrency/latency tests, SendGrid retry semantics and authenticated feedback under real provider retries, secret rotation, input-validation review, host-side dispatch/activation integration, real Turnstile validation, private representative traffic tests, and another independent code review on the current revision. Do not enable production enforcement until these gates and the organization's deployment review have passed.

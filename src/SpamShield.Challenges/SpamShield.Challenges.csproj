@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <PackageId>SpamShield.Challenges</PackageId>
-    <Version>0.7.0-preview.1</Version>
+    <Version>0.8.0-preview.1</Version>
     <Description>Single-use, bounded email registration verification challenges for SpamShield.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>

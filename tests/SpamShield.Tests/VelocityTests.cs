@@ -48,12 +48,13 @@ public sealed class VelocityTests
     }
 
     [Fact]
-    public void CapacityDoesNotFabricateAbuse()
+    public void CapacityRequiresReviewWithoutFabricatingAbuse()
     {
         var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, MaxTrackedIps = 1 });
         detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: Ip));
         var result = detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("192.0.2.11")));
-        Assert.Equal(SpamDecision.Allow, result.Decision);
+        Assert.Equal(SpamDecision.Review, result.Decision);
+        Assert.Equal(0, result.RiskScore);
         Assert.Contains(result.Findings, f => f.Code == ReasonCode.HistoryCapacityReached);
     }
 }

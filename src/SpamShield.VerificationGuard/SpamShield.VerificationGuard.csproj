@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <PackageId>SpamShield.VerificationGuard</PackageId>
-    <Version>0.7.0-preview.1</Version>
+    <Version>0.8.0-preview.1</Version>
     <Description>Atomic verification-email send admission and authenticated delivery feedback for SpamShield.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>

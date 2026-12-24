@@ -71,7 +71,11 @@ public sealed class VerificationGuardTests
         var guard = Guard();
         Assert.Equal(VerificationDecision.MissingTrustedSource, guard.TryAcquire(new VerificationRequest("u@example.org")).Decision);
         Assert.Equal(VerificationDecision.MissingTrustedSource, guard.TryAcquire(new VerificationRequest("u@example.org", IPAddress.Any)).Decision);
-        Assert.True(guard.TryAcquire(new VerificationRequest("u@example.org", serverSessionId: "opaque-server-session")).CanSend);
+        Assert.Equal(VerificationDecision.MissingTrustedSource,
+            guard.TryAcquire(new VerificationRequest("u@example.org", serverSessionId: "opaque-server-session")).Decision);
+        var options = Options();
+        options.AllowSessionOnlySource = true;
+        Assert.True(Guard(options).TryAcquire(new VerificationRequest("u@example.org", serverSessionId: "opaque-server-session")).CanSend);
     }
 
     [Fact]
