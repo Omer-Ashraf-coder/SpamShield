@@ -26,7 +26,9 @@ jobs:
       - run: dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release --no-build --no-restore -o artifacts
+      - run: dotnet pack src/SpamShield.Turnstile/SpamShield.Turnstile.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --verification-guard
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --sendgrid-feedback
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --verification-challenge
+      - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --turnstile

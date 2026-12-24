@@ -13,7 +13,7 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.6.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.7.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
@@ -99,6 +99,10 @@ The [verification challenge service](verification-challenges.md) issues short-li
 ## Optional SQL Server persistence
 
 For applications that already use SQL Server, [SpamShield.SqlServer](sqlserver-storage.md) offers a separate, provider-neutral shared verification-state adapter. Provision its own table and deployment rows with a migration account; use the returned singleton guard and challenge services with stable keys. The existing detector, account transaction, mail dispatch and signed feedback records remain independently integrated. Do not switch to the database adapter before real-database and host staging tests pass.
+
+## Optional bot challenge before registration or mail dispatch
+
+[SpamShield.Turnstile](turnstile.md) is a separate server-side CAPTCHA adapter. Rate-limit public requests first, use cheap local validation, then require a fresh token matching the configured website, action and server-resolved session context before any protected side effect. Do not treat a missing token or unavailable provider/store as permission to proceed. Protect resend endpoints independently; verify only once for the intended action.
 
 ## Updating the domain data
 

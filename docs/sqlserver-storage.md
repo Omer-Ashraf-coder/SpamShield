@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o a
 From the host project:
 
 ```sh
-dotnet add package SpamShield.SqlServer --version 0.6.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SqlServer --version 0.7.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 Use an approved, supported SQL Server ADO.NET client compatible with the host (for example Microsoft.Data.SqlClient). The library itself has no dependency on a specific client package. Deploy on a supported .NET runtime; the package targets .NET 6 for compilation compatibility only.

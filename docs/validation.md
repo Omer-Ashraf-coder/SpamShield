@@ -74,3 +74,15 @@ Validated on .NET SDK 10.0.100 on Linux:
 - All four prior offline demos completed. All six version 0.6.0-preview.1 NuGet packages built. The SQL Server package contains the schema, readme and target library. An isolated package consumer restored the adapter and dependencies from the local feed, exercised connection-failure denial and maintenance results on .NET 10, and compiled with 0 warnings/errors against .NET 6 (compile only; no unsupported runtime execution).
 
 No real SQL Server, client driver or company database was contacted. The probe source compiled with the demo, but was not executed against a database. SQL locking behavior and performance must be tested with the approved client and actual staging database. The snapshot design is bounded but rewrites state on every operation, so realistic contention, latency, storage and transaction-log growth must be measured. Shared advisory detector velocity, host dispatch/account state and production integration remain outside this milestone. Remote CI and independent review are still required.
+
+## Turnstile preview
+
+Validated on .NET SDK 10.0.100 on Linux:
+
+- Locked restore and Release build: 0 warnings, 0 errors.
+- xUnit: 337 passed, 0 failed, 0 skipped (250 existing cases plus 87 new Turnstile cases).
+- Tests use mocked Siteverify responses and ADO.NET test doubles. They cover fixed POST endpoint and form encoding, optional IP forwarding, token/context boundaries, precise hostname/action/context and timestamps, malformed/duplicate JSON, response size, timeout/cancellation, provider failures, local concurrency and rolling budgets, shared preclaims, replay storage capacity and expiration, SQL parameters, transaction sequencing and simulated rollback.
+- All five offline demos completed. The new mock-provider demo returned Verified for a synthetic token, Replay for its reuse and ContextMismatch for another session context.
+- All seven version 0.7.0-preview.1 packages built. The Turnstile package contains its readme, replay schema and target library. A separate consumer restored the package and core from the local feed and exercised failure-mode denial before provider access on .NET 10. It compiled against .NET 6 with zero warnings/errors (compile only; no unsupported runtime execution).
+
+No real widget, Cloudflare account/key, browser interaction, Siteverify request, mail provider or SQL Server connection was used. Real browser/host/session integration, real provider validation, the compiled SQL replay probe and performance/failure tests remain staging release gates. Passing offline tests do not establish actual bot detection effectiveness or user experience. The CAPTCHA feature is independent of the prior preview's external review; review the new changes before merging.
