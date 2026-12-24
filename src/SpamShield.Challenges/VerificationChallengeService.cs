@@ -39,7 +39,7 @@ public sealed class VerificationChallengeService
             throw new ArgumentException("Use a cryptographically random secret of 32–128 bytes.", nameof(fingerprintKey));
         _key = fingerprintKey == null ? RandomNumberGenerator.GetBytes(32) : (byte[])fingerprintKey.Clone();
         _store = store ?? new InMemoryVerificationChallengeStore();
-        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _clock = clock ?? StableProcessClock.Now;
         _codeLifetime = options.CodeLifetime;
         _flowLifetime = options.FlowLifetime;
         _maxFailures = options.MaximumFailedAttempts;
@@ -78,7 +78,7 @@ public sealed class VerificationChallengeService
                 return new ChallengeIssueResult(ChallengeIssueStatus.StoreUnavailable);
             if (issued.Status != ChallengeIssueStatus.Issued)
                 return new ChallengeIssueResult(issued.Status);
-            if (issued.ChallengeId != id || !issued.ExpiresAt.HasValue || issued.ExpiresAt.Value <= now)
+            if (issued.ChallengeId != id || !issued.ExpiresAt.HasValue || issued.ExpiresAt.Value <= (issued.IssuedAt ?? now))
                 return new ChallengeIssueResult(ChallengeIssueStatus.StoreUnavailable);
             return new ChallengeIssueResult(ChallengeIssueStatus.Issued, id, issued.ExpiresAt,
                 permit, code);
@@ -111,6 +111,15 @@ public sealed class VerificationChallengeService
         catch (TimeoutException) { return ChallengeVerificationStatus.StoreUnavailable; }
         catch (IOException) { return ChallengeVerificationStatus.StoreUnavailable; }
     }
+
+    internal string PolicyStamp() => Fingerprint("challenge-policy-v2",
+        _codeLifetime.Ticks.ToString(CultureInfo.InvariantCulture),
+        _flowLifetime.Ticks.ToString(CultureInfo.InvariantCulture),
+        _maxFailures.ToString(CultureInfo.InvariantCulture),
+        _maxIssues.ToString(CultureInfo.InvariantCulture));
+
+    internal VerificationChallengeService PriorPolicy(ChallengeOptions options) =>
+        new VerificationChallengeService(_guard, options, fingerprintKey: _key);
 
     private static bool ValidId(string? value) => !string.IsNullOrWhiteSpace(value) &&
         value!.Length <= 128 && !value.Any(char.IsControl);

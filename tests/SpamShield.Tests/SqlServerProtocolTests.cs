@@ -19,6 +19,7 @@ public sealed class SqlServerProtocolTests
         internal int UpdateCount = 1;
         internal readonly List<string> Calls = new();
         internal int CommandTimeout;
+        internal object Clock = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
         internal DbConnection CreateConnection() => new Connection(this);
     }
 
@@ -89,7 +90,15 @@ public sealed class SqlServerProtocolTests
         protected override DbParameter CreateDbParameter() => new Parameter();
         public override void Cancel() => throw new NotSupportedException();
         public override void Prepare() => throw new NotSupportedException();
-        public override object ExecuteScalar() => throw new NotSupportedException();
+        public override object ExecuteScalar()
+        {
+            Assert.IsType<Transaction>(DbTransaction);
+            Assert.Equal("SELECT SYSUTCDATETIME();", CommandText);
+            Assert.Contains("read", _database.Calls);
+            Assert.DoesNotContain("update", _database.Calls);
+            _database.Calls.Add("clock");
+            return _database.Clock;
+        }
 
         private Transaction CheckParameters()
         {
@@ -173,15 +182,16 @@ public sealed class SqlServerProtocolTests
     {
         var db = new Database { Payload = new byte[] { 4, 2 } };
         var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 4);
-        int result = adapter.Update("unit-test", 1, previous =>
+        int result = adapter.Update("unit-test", 1, (previous, now) =>
         {
+            Assert.Equal(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), now);
             Assert.Equal(new byte[] { 4, 2 }, previous);
-            Assert.Equal(new[] { "open", "begin", "read" }, db.Calls);
+            Assert.Equal(new[] { "open", "begin", "read", "clock" }, db.Calls);
             return (17, new byte[] { 8, 9 });
         });
         Assert.Equal(17, result);
         Assert.Equal(new byte[] { 8, 9 }, db.Payload);
-        Assert.Equal(new[] { "open", "begin", "read", "update", "commit", "close" }, db.Calls);
+        Assert.Equal(new[] { "open", "begin", "read", "clock", "update", "commit", "close" }, db.Calls);
         Assert.Equal(4, db.CommandTimeout);
     }
 
@@ -191,8 +201,19 @@ public sealed class SqlServerProtocolTests
         var db = new Database { Missing = true };
         var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
         Assert.Throws<InvalidDataException>(() => adapter.Update<int>("unit-test", 1,
-            _ => throw new InvalidOperationException("Transition must not run.")));
+            (_, _) => throw new InvalidOperationException("Transition must not run.")));
         Assert.Equal(new[] { "open", "begin", "read", "rollback", "close" }, db.Calls);
+    }
+
+    [Fact]
+    public void InvalidDatabaseTimeRollsBackWithoutRunningTransition()
+    {
+        var db = new Database { Clock = DBNull.Value };
+        var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
+        Assert.Throws<InvalidDataException>(() => adapter.Update<int>("unit-test", 1,
+            (_, _) => throw new InvalidOperationException("Transition must not run.")));
+        Assert.DoesNotContain("update", db.Calls);
+        Assert.Contains("rollback", db.Calls);
     }
 
     [Fact]
@@ -200,7 +221,7 @@ public sealed class SqlServerProtocolTests
     {
         var db = new Database { UpdateCount = 0 };
         var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
-        Assert.Throws<InvalidDataException>(() => adapter.Update("unit-test", 1, _ => (1, new byte[] { 2 })));
+        Assert.Throws<InvalidDataException>(() => adapter.Update("unit-test", 1, (_, _) => (1, new byte[] { 2 })));
         Assert.Empty(db.Payload);
         Assert.DoesNotContain("commit", db.Calls);
         Assert.Contains("rollback", db.Calls);
@@ -211,7 +232,7 @@ public sealed class SqlServerProtocolTests
     {
         var db = new Database { FailCommit = true };
         var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
-        Assert.Throws<IOException>(() => adapter.Update("unit-test", 1, _ => (1, new byte[] { 2 })));
+        Assert.Throws<IOException>(() => adapter.Update("unit-test", 1, (_, _) => (1, new byte[] { 2 })));
         Assert.Empty(db.Payload);
         Assert.Contains("rollback", db.Calls);
     }
@@ -221,7 +242,7 @@ public sealed class SqlServerProtocolTests
     {
         var db = new Database();
         var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
-        Assert.Throws<InvalidDataException>(() => adapter.Update("unit-test", 1, _ => (1, Array.Empty<byte>())));
+        Assert.Throws<InvalidDataException>(() => adapter.Update("unit-test", 1, (_, _) => (1, Array.Empty<byte>())));
         Assert.DoesNotContain("update", db.Calls);
     }
 }

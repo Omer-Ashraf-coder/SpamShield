@@ -73,7 +73,7 @@ public sealed class VerificationGuard
             rng.GetBytes(_key);
         }
         _store = store ?? new InMemoryVerificationGuardStore(ValidateStorePolicy(options));
-        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _clock = clock ?? StableProcessClock.Now;
     }
 
     public VerificationAdmission TryAcquire(VerificationRequest request)
@@ -156,6 +156,43 @@ public sealed class VerificationGuard
         catch (TimeoutException) { return VerificationFeedbackStatus.StoreUnavailable; }
         catch (IOException) { return VerificationFeedbackStatus.StoreUnavailable; }
     }
+
+    // A policy stamp binds the actual captured settings, not mutable options or enumeration order.
+    // The compatibility stamp omits quota counts only; windows and identity grouping must not change.
+    internal string PolicyStamp(bool limits = true)
+    {
+        var fields = new List<string> { "guard-policy-v2", limits ? "full" : "shape" };
+        void Add(long value) => fields.Add(value.ToString(CultureInfo.InvariantCulture));
+        void AddQuota(VerificationQuota quota)
+        {
+            Add(quota.Window.Ticks);
+            if (limits) Add(quota.Limit);
+        }
+        foreach (var quota in new[] { _recipient, _ip, _session, _scope, _application, _sustained, _bounceSource })
+            AddQuota(quota);
+        Add(_ipv6PrefixLength);
+        Add(_suppressionLifetime.Ticks);
+        Add(_feedbackLifetime.Ticks);
+        Add(_requireSource ? 1 : 0);
+        Add(_allowSessionOnly ? 1 : 0);
+        Add(_groupGmailAliases ? 1 : 0);
+        Add(_plusDomains.Count);
+        fields.AddRange(_plusDomains.OrderBy(d => d, StringComparer.Ordinal));
+        Add(_families.Length);
+        foreach (var family in _families.OrderBy(f => f.Domain, StringComparer.Ordinal)
+            .ThenBy(f => f.LocalPartPrefix, StringComparer.Ordinal))
+        {
+            fields.Add(family.Domain);
+            fields.Add(family.LocalPartPrefix);
+            AddQuota(family.Quota);
+        }
+        return Fingerprint(fields.ToArray());
+    }
+
+    internal VerificationGuard PriorPolicy(VerificationGuardOptions options) =>
+        new VerificationGuard(options, fingerprintKey: _key);
+
+    internal VerificationQuota BounceQuota => _bounceSource;
 
     private string MailboxBudgetKey(string email)
     {

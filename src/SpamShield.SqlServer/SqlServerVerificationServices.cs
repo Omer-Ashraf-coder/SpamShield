@@ -13,7 +13,6 @@ public sealed class SqlServerVerificationServices
 {
     private readonly GuardStore _guardStore;
     private readonly ChallengeStore _challengeStore;
-    private readonly Func<DateTimeOffset> _clock;
     public SqlServerVerificationServices(Func<DbConnection> connectionFactory, string deploymentId,
         byte[] guardKey, byte[] challengeKey, VerificationGuardOptions? guardOptions = null,
         ChallengeOptions? challengeOptions = null, int commandTimeoutSeconds = 3)
@@ -32,7 +31,8 @@ public sealed class SqlServerVerificationServices
         if (CryptographicOperations.FixedTimeEquals(guardKey, challengeKey))
             throw new ArgumentException("Guard and challenge keys must be independently generated.", nameof(challengeKey));
         // The service constructors copy the keys and the envelopes derive separate authentication keys.
-        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        // Worker time is only a hint to the public service contracts. The shared adapters
+        // replace it with time read inside the locked SQL transaction, including issuance.
         guardOptions ??= new VerificationGuardOptions();
         var capacity = VerificationGuard.ValidateStorePolicy(guardOptions);
         // Conservative bound for the current binary snapshot encoding, including the envelope.
@@ -42,18 +42,42 @@ public sealed class SqlServerVerificationServices
             throw new ArgumentException("Guard capacity exceeds SQL snapshot size budget.", nameof(guardOptions));
         _guardStore = new GuardStore(store, deploymentId, guardKey, capacity);
         _challengeStore = new ChallengeStore(store, deploymentId, challengeKey);
-        Guard = new VerificationGuard(guardOptions, _guardStore, guardKey, _clock);
-        Challenges = new VerificationChallengeService(Guard, challengeOptions, _challengeStore, challengeKey, _clock);
+        Guard = new VerificationGuard(guardOptions, _guardStore, guardKey, clock);
+        Challenges = new VerificationChallengeService(Guard, challengeOptions, _challengeStore, challengeKey, clock);
+        _guardStore.Configure(Guard);
+        _challengeStore.Configure(Challenges);
     }
 
     public VerificationGuard Guard { get; }
     public VerificationChallengeService Challenges { get; }
 
     /// <summary>Trusted scheduled maintenance, not a public route. Both rows are attempted independently.</summary>
-    public (bool GuardPruned, bool ChallengesPruned) PruneExpired()
+    public (bool GuardPruned, bool ChallengesPruned) PruneExpired() =>
+        (_guardStore.Prune(), _challengeStore.Prune());
+
+    /// <summary>
+    /// Explicit administrative compare-and-swap of guard quota counts. Windows, identity rules,
+    /// retention and capacities must remain unchanged. Stop/drain old workers before cutover.
+    /// Never expose this method through a registration route.
+    /// </summary>
+    public bool TryUpdateGuardLimits(VerificationGuardOptions previousOptions)
     {
-        var now = _clock();
-        return (_guardStore.Prune(now), _challengeStore.Prune(now));
+        if (previousOptions == null) throw new ArgumentNullException(nameof(previousOptions));
+        var previous = Guard.PriorPolicy(previousOptions);
+        if (previous.PolicyStamp(limits: false) != Guard.PolicyStamp(limits: false) ||
+            !_guardStore.MatchesCapacity(previousOptions.StoreCapacity))
+            throw new ArgumentException("Only quota counts can be migrated in place; windows, capacity, retention and identity policy must match.", nameof(previousOptions));
+        return _guardStore.Migrate(previous.PolicyStamp());
+    }
+
+    /// <summary>
+    /// Explicit administrative compare-and-swap of challenge defaults. Existing flows retain their
+    /// original attempt, resend and expiry rules; new flows use the updated defaults.
+    /// </summary>
+    public bool TryUpdateChallengePolicy(ChallengeOptions previousOptions)
+    {
+        if (previousOptions == null) throw new ArgumentNullException(nameof(previousOptions));
+        return _challengeStore.Migrate(Challenges.PriorPolicy(previousOptions).PolicyStamp());
     }
 
     private static void ValidateKey(byte[] key, string name)
@@ -70,40 +94,63 @@ public sealed class SqlServerVerificationServices
     {
         private readonly IAtomicSnapshotStore _store;
         private readonly string _deployment;
-        private readonly AuthenticatedSnapshot _snapshot;
+        private readonly PolicyBoundSnapshot<InMemoryVerificationGuardStore> _snapshot;
         private readonly VerificationStoreCapacity _capacity;
+        private string _policy = null!;
+        private VerificationQuota _bounceQuota = null!;
+
         internal GuardStore(IAtomicSnapshotStore store, string deployment, byte[] key, VerificationStoreCapacity capacity)
         {
             _store = store;
             _deployment = deployment;
-            _snapshot = new AuthenticatedSnapshot(deployment, 1, key);
             _capacity = capacity;
+            _snapshot = new(deployment, 1, key, () => new InMemoryVerificationGuardStore(_capacity),
+                InMemoryVerificationGuardStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w));
         }
 
-        private T Apply<T>(Func<InMemoryVerificationGuardStore, T> operation, T unavailable)
+        internal void Configure(VerificationGuard guard)
+        {
+            _policy = guard.PolicyStamp();
+            _bounceQuota = guard.BounceQuota;
+        }
+
+        internal bool MatchesCapacity(VerificationStoreCapacity capacity) =>
+            capacity.MaxBuckets == _capacity.MaxBuckets && capacity.MaxPermits == _capacity.MaxPermits &&
+            capacity.MaxSuppressions == _capacity.MaxSuppressions && capacity.MaxEvents == _capacity.MaxEvents;
+
+        private T Apply<T>(Func<InMemoryVerificationGuardStore, DateTimeOffset, T> operation, T unavailable,
+            string? previousPolicy = null)
         {
             try
             {
-                return _store.Update(_deployment, 1, previous =>
+                return _store.Update(_deployment, 1, (previous, now) =>
                 {
-                    var state = _snapshot.Read(previous, () => new InMemoryVerificationGuardStore(_capacity),
-                        InMemoryVerificationGuardStore.ReadSnapshot);
+                    var (policy, state) = _snapshot.Read(previous, _policy, previousPolicy == null);
                     if (!state.MatchesCapacity(_capacity))
-                        throw new InvalidDataException("Guard capacity differs from persisted state. Coordinate a migration.");
-                    var result = operation(state);
-                    return (result, _snapshot.Write(state, (s, w) => s.WriteSnapshot(w)));
+                        throw new InvalidDataException("Guard capacity differs from persisted state.");
+                    if (policy != _policy && policy != previousPolicy)
+                        throw new InvalidDataException("Guard policy mismatch. Explicit migration required.");
+                    state.UseDatabaseClock(now, _bounceQuota);
+                    var result = operation(state, now);
+                    return (result, _snapshot.Write(state, _policy));
                 });
             }
             catch (Exception ex) when (StorageError(ex)) { return unavailable; }
         }
 
-        internal bool Prune(DateTimeOffset now) => Apply(state => { state.PruneExpired(now); return true; }, false);
+        internal bool Migrate(string previousPolicy) =>
+            Apply((state, now) => { state.PruneExpired(now); return true; }, false, previousPolicy);
+
+        internal bool Prune() => Apply((state, now) => { state.PruneExpired(now); return true; }, false);
 
         public VerificationAdmission TryReserve(VerificationReservation reservation) =>
-            Apply(state => state.TryReserve(reservation), new VerificationAdmission(VerificationDecision.StoreUnavailable));
+            Apply((state, now) => state.TryReserve(new VerificationReservation(reservation.PermitId,
+                reservation.RecipientFingerprint, reservation.SendBuckets, reservation.BounceBuckets,
+                now, reservation.FeedbackLifetime, reservation.SuppressionLifetime)),
+                new VerificationAdmission(VerificationDecision.StoreUnavailable));
 
         public VerificationFeedbackStatus RecordInvalidRecipient(Guid permitId, string recipientFingerprint, DateTimeOffset now) =>
-            Apply(state => state.RecordInvalidRecipient(permitId, recipientFingerprint, now),
+            Apply((state, databaseNow) => state.RecordInvalidRecipient(permitId, recipientFingerprint, databaseNow),
                 VerificationFeedbackStatus.StoreUnavailable);
     }
 
@@ -111,35 +158,50 @@ public sealed class SqlServerVerificationServices
     {
         private readonly IAtomicSnapshotStore _store;
         private readonly string _deployment;
-        private readonly AuthenticatedSnapshot _snapshot;
+        private readonly PolicyBoundSnapshot<InMemoryVerificationChallengeStore> _snapshot;
+        private string _policy = null!;
+
         internal ChallengeStore(IAtomicSnapshotStore store, string deployment, byte[] key)
         {
             _store = store;
             _deployment = deployment;
-            _snapshot = new AuthenticatedSnapshot(deployment, 2, key);
+            _snapshot = new(deployment, 2, key, () => new InMemoryVerificationChallengeStore(),
+                InMemoryVerificationChallengeStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w));
         }
 
-        private T Apply<T>(Func<InMemoryVerificationChallengeStore, T> operation, T unavailable)
+        internal void Configure(VerificationChallengeService service) => _policy = service.PolicyStamp();
+
+        private T Apply<T>(Func<InMemoryVerificationChallengeStore, DateTimeOffset, T> operation, T unavailable,
+            string? previousPolicy = null)
         {
             try
             {
-                return _store.Update(_deployment, 2, previous =>
+                return _store.Update(_deployment, 2, (previous, now) =>
                 {
-                    var state = _snapshot.Read(previous, () => new InMemoryVerificationChallengeStore(),
-                        InMemoryVerificationChallengeStore.ReadSnapshot);
-                    var result = operation(state);
-                    return (result, _snapshot.Write(state, (s, w) => s.WriteSnapshot(w)));
+                    var (policy, state) = _snapshot.Read(previous, _policy, previousPolicy == null);
+                    if (policy != _policy && policy != previousPolicy)
+                        throw new InvalidDataException("Challenge policy mismatch. Explicit migration required.");
+                    state.UseDatabaseClock(now);
+                    var result = operation(state, now);
+                    return (result, _snapshot.Write(state, _policy));
                 });
             }
             catch (Exception ex) when (StorageError(ex)) { return unavailable; }
         }
 
-        internal bool Prune(DateTimeOffset now) => Apply(state => { state.PruneExpired(now); return true; }, false);
+        internal bool Migrate(string previousPolicy) =>
+            Apply((state, now) => { state.PruneExpired(now); return true; }, false, previousPolicy);
+
+        internal bool Prune() => Apply((state, now) => { state.PruneExpired(now); return true; }, false);
 
         public ChallengeStoreIssueResult TryIssue(ChallengeReservation reservation) =>
-            Apply(state => state.TryIssue(reservation), new ChallengeStoreIssueResult(ChallengeIssueStatus.StoreUnavailable));
+            Apply((state, now) => state.TryIssue(new ChallengeReservation(reservation.ChallengeId,
+                reservation.FlowFingerprint, reservation.BindingFingerprint, reservation.CodeDigest.ToArray(),
+                now, reservation.CodeLifetime, reservation.FlowLifetime, reservation.MaximumFailedAttempts,
+                reservation.MaximumIssues)), new ChallengeStoreIssueResult(ChallengeIssueStatus.StoreUnavailable));
 
         public ChallengeVerificationStatus TryVerify(ChallengeAttempt attempt) =>
-            Apply(state => state.TryVerify(attempt), ChallengeVerificationStatus.StoreUnavailable);
+            Apply((state, now) => state.TryVerify(new ChallengeAttempt(attempt.ChallengeId, attempt.FlowFingerprint,
+                attempt.BindingFingerprint, attempt.CodeDigest.ToArray(), now)), ChallengeVerificationStatus.StoreUnavailable);
     }
 }

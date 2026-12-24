@@ -279,6 +279,18 @@ public sealed class VerificationChallengeTests
         f.Now = Start.AddMinutes(6);
         Assert.Equal(ChallengeVerificationStatus.Expired, f.Verify(first.Id, first.Code));
         f.Now = Start.AddMinutes(1);
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable, f.Verify(first.Id, first.Code));
+    }
+
+    [Fact]
+    public void RegressedInjectedClockDoesNotAcceptAnOtherwiseLiveCode()
+    {
+        var f = new Fixture();
+        f.Now = Start.AddDays(1);
+        var first = Code(f.Issue());
+        f.Now = Start.AddHours(6);
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable, f.Verify(first.Id, first.Code));
+        f.Now = Start.AddDays(1).AddMinutes(5);
         Assert.Equal(ChallengeVerificationStatus.Expired, f.Verify(first.Id, first.Code));
     }
 

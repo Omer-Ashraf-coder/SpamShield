@@ -100,3 +100,15 @@ Validated on .NET SDK 10.0.100 on Linux after an independent review of the earli
 This is a partial response to review findings, not a release approval. The sustained quota intentionally denies otherwise admissible sends at its configured threshold; it does not prevent adversaries from consuming that budget. Large custom quotas require validated counter and event capacity and appropriate storage. The snapshot adapter remains experimental. SQL tests model transactional behavior only; no real database or external provider was contacted. Existing persisted capacity and new budget keys require a coordinated migration before use; no migration is provided.
 
 Remaining release gates include authoritative shared time and policy upgrades, durable SQL design and real-database concurrency/latency tests, SendGrid retry semantics and authenticated feedback under real provider retries, secret rotation, input-validation review, host-side dispatch/activation integration, real Turnstile validation, private representative traffic tests, and another independent code review on the current revision. Do not enable production enforcement until these gates and the organization's deployment review have passed.
+
+## Shared state consistency preview
+
+Validated the 0.9.0-preview.1 revision on .NET SDK 10.0.100:
+
+- Locked restore and Release build succeeded with zero warnings and errors.
+- Official xUnit runner: 367 passed, 0 failed, 0 skipped (350 previous cases including updated clock expectations, plus 17 new regression cases).
+- Tests exercise worker clock skew, database timestamp acquisition after row locking, unavailable or regressed database time, injected local clock rollback, quota-count migration across all send dimensions, current-policy processing of older permits, reduced-limit retry timing, stale workers, failed migration rollback, legacy snapshot rejection, and existing-flow challenge policy preservation.
+- All seven packages built and all five offline demos ran. The staging SQL probe compiles and now includes policy migration checks; it was not executed against a real database.
+- NuGet vulnerability listing including transitive dependencies completed and reported no known vulnerable packages from the configured source at the time of the check.
+
+This addresses the worker-clock and policy-drift review findings within the built-in guard and challenge adapters. A database forward clock jump remains a time-source risk, and other modules (including Turnstile replay and provider timestamps) have separate time behavior. The SQL policy snapshot format intentionally rejects prior preview snapshots. Guard count-only migrations require matching windows, retention, identity and capacity; other changes need a separate reviewed migration. Existing challenge flows keep their original rules until expiration. These choices prevent unintentional loss of live protection but require coordinated deployment. All database tests use test doubles. Real database correctness, contention, snapshot performance, provider feedback and host integration remain release gates. This is not production approval.

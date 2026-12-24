@@ -43,6 +43,7 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
     private readonly Dictionary<string, Flow> _flows = new(StringComparer.Ordinal);
     private readonly int _maxFlows;
     private DateTimeOffset _lastTime = DateTimeOffset.MinValue;
+    private bool _keepExistingFlowPolicy;
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
 
     public InMemoryVerificationChallengeStore(int maxFlows = 20_000)
@@ -78,9 +79,9 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
             }
 
             if (flow.Verified) return new ChallengeStoreIssueResult(ChallengeIssueStatus.AlreadyVerified);
-            if (flow.MaximumFailures != reservation.MaximumFailedAttempts ||
+            if (!_keepExistingFlowPolicy && (flow.MaximumFailures != reservation.MaximumFailedAttempts ||
                 flow.MaximumIssues != reservation.MaximumIssues || flow.Lifetime != reservation.FlowLifetime ||
-                flow.CodeLifetime != reservation.CodeLifetime)
+                flow.CodeLifetime != reservation.CodeLifetime))
                 return new ChallengeStoreIssueResult(ChallengeIssueStatus.StoreUnavailable);
             if (flow.FailedAttempts >= flow.MaximumFailures)
                 return new ChallengeStoreIssueResult(ChallengeIssueStatus.AttemptsExhausted);
@@ -93,10 +94,10 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
             flow.Binding = reservation.BindingFingerprint;
             flow.ChallengeId = reservation.ChallengeId;
             flow.Digest = reservation.CodeDigest.ToArray();
-            var requestedExpiry = now + reservation.CodeLifetime;
+            var requestedExpiry = now + flow.CodeLifetime;
             flow.CodeExpiry = requestedExpiry < flow.Expiry ? requestedExpiry : flow.Expiry;
             flow.Issues++;
-            return new ChallengeStoreIssueResult(ChallengeIssueStatus.Issued, flow.ChallengeId, flow.CodeExpiry);
+            return new ChallengeStoreIssueResult(ChallengeIssueStatus.Issued, flow.ChallengeId, flow.CodeExpiry, now);
         }
     }
 
@@ -150,8 +151,17 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
 
     private DateTimeOffset NormalizeTime(DateTimeOffset now)
     {
+        if (now < _lastTime && _lastTime - now > TimeSpan.FromSeconds(1))
+            throw new IOException("Challenge clock moved backwards.");
         if (now > _lastTime) _lastTime = now;
         return _lastTime;
+    }
+
+    internal void UseDatabaseClock(DateTimeOffset now)
+    {
+        // Called under the SQL row lock, after reading the authenticated snapshot.
+        if (now < _lastTime) throw new InvalidDataException("Database clock moved backwards.");
+        _keepExistingFlowPolicy = true;
     }
 
     private void Remove(string key, Flow flow)
