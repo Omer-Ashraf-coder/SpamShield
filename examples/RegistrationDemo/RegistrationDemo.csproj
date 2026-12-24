@@ -9,5 +9,6 @@
     <ProjectReference Include="../../src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj" />
     <ProjectReference Include="../../src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj" />
     <ProjectReference Include="../../src/SpamShield.SendGrid/SpamShield.SendGrid.csproj" />
+    <ProjectReference Include="../../src/SpamShield.Challenges/SpamShield.Challenges.csproj" />
   </ItemGroup>
 </Project>

@@ -7,6 +7,33 @@ using SpamShield;
 using SpamShield.DomainIntelligence;
 using SpamShield.Verification;
 using SpamShield.SendGrid;
+using SpamShield.Challenges;
+
+if (args.Length == 1 && args[0] == "--verification-challenge")
+{
+    // Offline example. The code is handled only by synthetic server-side delivery.
+    var guard = new VerificationGuard();
+    var challenges = new VerificationChallengeService(guard);
+    const string pendingId = "synthetic-pending-registration";
+    const string recipient = "member@example.org";
+    var request = new VerificationRequest(recipient, IPAddress.Parse("192.0.2.10"));
+    var issued = challenges.TryIssue(pendingId, request);
+    if (issued.Status != ChallengeIssueStatus.Issued || issued.ChallengeId is not Guid id ||
+        issued.TakeDeliveryCode() is not string code)
+        throw new InvalidOperationException("Expected a challenge.");
+    var invalid = challenges.TryVerify(pendingId, "default", recipient, id,
+        code == "00000000" ? "11111111" : "00000000");
+    var verified = challenges.TryVerify(pendingId, "default", recipient, id, code);
+    var replay = challenges.TryVerify(pendingId, "default", recipient, id, code);
+    Console.WriteLine("Incorrect code: " + invalid);
+    Console.WriteLine("Correct code: " + verified);
+    Console.WriteLine("Replay: " + replay);
+    if (invalid != ChallengeVerificationStatus.Invalid ||
+        verified != ChallengeVerificationStatus.Verified ||
+        replay != ChallengeVerificationStatus.AlreadyVerified)
+        throw new InvalidOperationException("Unexpected verification behavior.");
+    return;
+}
 
 if (args.Length == 1 && args[0] == "--sendgrid-feedback")
 {
@@ -78,7 +105,7 @@ if (args.Length > 0)
 {
     if (args.Length != 2 || args[0] != "--domain-check" || DomainNames.Normalize(args[1]) is not string domain)
     {
-        Console.Error.WriteLine("Usage: --sendgrid-feedback, --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
+        Console.Error.WriteLine("Usage: --verification-challenge, --sendgrid-feedback, --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
         Environment.ExitCode = 1;
         return;
     }

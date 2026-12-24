@@ -52,3 +52,13 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Ignore uncorrelated, mismatched, ambiguous, or transient events; ensure retries and replay cannot duplicate feedback.
 - Return aggregate internal results without recipient addresses or raw provider payloads. Partial store failures must remain retryable.
 - Test with synthetic keys/events and no live mail-provider or application access.
+
+## Verification challenge milestone
+
+- Reserve a guard permit before issuing an email delivery code. Never refund an acquired permit on a failed challenge write.
+- Generate an unbiased cryptographically random eight-digit code. No plaintext code or permit may appear as a public JSON property on the issuance result.
+- Bind the code to the server-resolved pending registration, exact normalized recipient, scope and unique challenge identifier.
+- Store only keyed digests and fingerprints; compare digests in fixed time. Atomic redemption succeeds at most once.
+- Resending replaces the previous code, preserves cumulative attempts and issuance budgets, and cannot extend the original flow deadline.
+- The in-memory store is bounded, expires state and denies issuance at capacity. A shared store must preserve the same atomic guarantees.
+- The host must authorize pending-registration access, expire and never reuse IDs, dispatch only once per permit, and conditionally activate the account only after fresh proof. No account creation, delivery provider calls, password reset, or MFA is implemented.
