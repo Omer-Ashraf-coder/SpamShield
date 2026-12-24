@@ -22,7 +22,11 @@ internal sealed class SqlServerAtomicSnapshotStore : IAtomicSnapshotStore
         _commandTimeout = commandTimeoutSeconds;
     }
 
-    public T Update<T>(string deployment, byte kind, Func<byte[], DateTimeOffset, (T Result, byte[] Payload)> transition)
+    public T Update<T>(string deployment, byte kind, Func<byte[], DateTimeOffset, (T Result, byte[] Payload)> transition) =>
+        UpdateWithConnection(deployment, kind, (_, _, previous, now) => transition(previous, now));
+
+    internal T UpdateWithConnection<T>(string deployment, byte kind,
+        Func<DbConnection, DbTransaction, byte[], DateTimeOffset, (T Result, byte[] Payload)> transition)
     {
         using var connection = _connectionFactory() ?? throw new InvalidOperationException("Missing database connection.");
         if (connection.State != ConnectionState.Closed)
@@ -61,7 +65,7 @@ internal sealed class SqlServerAtomicSnapshotStore : IAtomicSnapshotStore
                 throw new InvalidDataException("Invalid database UTC clock response.");
             now = new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc));
         }
-        var next = transition(previous, now);
+        var next = transition(connection, transaction, previous, now);
         if (next.Payload == null || next.Payload.Length == 0 || next.Payload.Length > MaxPayloadBytes)
             throw new InvalidDataException("Invalid updated snapshot length.");
         using (var write = CreateCommand(connection, transaction, deployment, kind,
@@ -86,11 +90,12 @@ internal sealed class SqlServerAtomicSnapshotStore : IAtomicSnapshotStore
         return command;
     }
 
-    private static void AddParameter(DbCommand command, string name, DbType type, object value, int? size = null)
+    internal static void AddParameter(DbCommand command, string name, DbType type, object value, int? size = null)
     {
         var parameter = command.CreateParameter();
         parameter.ParameterName = name;
         parameter.DbType = type;
+        if (type == DbType.DateTime2) parameter.Scale = 7;
         if (size.HasValue) parameter.Size = size.Value;
         parameter.Value = value;
         command.Parameters.Add(parameter);

@@ -2,7 +2,7 @@
 
 The optional **SpamShield.SqlServer** package persists verification send limits, permit correlation, invalid-recipient suppression and registration challenge state across application instances using one shared SQL Server database. It reuses the existing guard and challenge algorithms rather than implementing a second set of security rules.
 
-This is a low-to-moderate registration-traffic preview, not a general high-throughput distributed cache. The offline tests exercise the transition algorithms and ADO.NET command sequence; they do not establish real SQL Server lock behavior, provider compatibility, throughput or fault tolerance. No company's database is accessed by the library until the host deliberately configures it.
+This is a low-to-moderate registration-traffic preview, not a general high-throughput distributed cache. The offline tests exercise the transition algorithms and ADO.NET command sequence; they do not establish real SQL Server lock behavior, provider compatibility, throughput or fault tolerance. No company's database is accessed by the library until the host deliberately configures it. The indexed option below is experimental and opt-in.
 
 ## Install and provision
 
@@ -18,14 +18,14 @@ dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o a
 From the host project:
 
 ```sh
-dotnet add package SpamShield.SqlServer --version 0.9.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SqlServer --version 0.10.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 Use an approved, supported SQL Server ADO.NET client compatible with the host (for example Microsoft.Data.SqlClient). The library itself has no dependency on a specific client package. Deploy on a supported .NET runtime; the package targets .NET 6 for compilation compatibility only.
 
 An authorized database administrator must:
 
-1. Review [schema.sql](../src/SpamShield.SqlServer/schema.sql) and apply it first to a separate disposable staging database, not a production database. It creates a dedicated table and changes no registration/business tables. If it already exists, verify the table definition manually.
+1. Review [schema.sql](../src/SpamShield.SqlServer/schema.sql) and apply it first to a separate disposable staging database, not a production database. It creates dedicated state tables and changes no registration/business tables. If it already exists, verify the table definition manually.
 2. Provision two initially empty rows once per deployment. Use one distinct stable deployment ID such as `test-example` in staging. The command below is for a newly provisioned staging namespace only; it must not reset, truncate or overwrite live state.
 
 ```sql
@@ -97,12 +97,28 @@ Guard and challenge SQL transactions use the database's [SYSUTCDATETIME()](https
 
 - Each deployment has a guard row and a challenge row. The adapter uses parameterized SQL and reads a preprovisioned row with UPDLOCK and HOLDLOCK, then reads SYSUTCDATETIME() in a separate command in the same transaction after acquiring the row lock, restores the state, applies the existing transition using that database time, writes the authenticated updated snapshot and commits before returning a successful decision. See [Microsoft's SQL Server table hint documentation](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table).
 - Guard StoreCapacity is configurable in VerificationGuardOptions for a newly provisioned state. The SQL adapter checks conservative worst-case serialized size against the 16 MiB ceiling at construction and rejects persisted capacity mismatches. This is not a live capacity migration. Do not reseed or silently discard existing protection state. The authenticated policy snapshot format in 0.9 is incompatible with every previous preview. This version expects a freshly provisioned staging deployment only; legacy rows are denied, not adopted or automatically reset.
-- The 16 MiB payload maximum and existing bounded counter/flow capacities prevent unbounded persistent state. Every request reads and rewrites the corresponding full snapshot under a transaction, even if it is denied. This deliberately trades efficiency for a small and auditable transaction boundary. A busy or large deployment may experience lock contention, increased transaction-log writes, synchronous thread blocking, or capacity denial. Measure at realistic peak abuse and legitimate traffic before choosing this adapter. For high-throughput systems, use a separately validated normalized relational or atomic distributed implementation.
+- The 16 MiB payload maximum and existing bounded counter/flow capacities prevent unbounded persistent state. In the original snapshot mode, every request reads and rewrites the corresponding full snapshot under a transaction, even if it is denied. This deliberately trades efficiency for a small and auditable transaction boundary. A busy or large deployment may experience lock contention, increased transaction-log writes, synchronous thread blocking, or capacity denial. Measure at realistic peak abuse and legitimate traffic before choosing this adapter. For high-throughput systems, use a separately validated normalized relational or atomic distributed implementation.
 - The snapshots contain pseudonymous keyed fingerprints, code digests and internal quota/permit/challenge metadata. They do not contain plaintext contact data, verification codes or secret keys. HMAC authentication detects malformed or modified nonempty state and mismatched keys; it is not encryption and cannot prevent an administrator with write access from resetting a row or replaying an earlier authentic snapshot. Trust and protect database write access, prevent accidental reseeding and protect backups/logs.
 - Empty rows are for first provisioning only. Never reinsert or zero a live payload, create a new deployment ID to silently reset enforcement, or restore an older snapshot while continuing existing pending sessions. Coordinate migration, backup restore and key rotation offline with operators; invalidate affected pending registrations and use independent protection during recovery. Format version changes are fail-closed, not automatically migrated.
 - The core detector's advisory IP velocity observations remain process-local; this adapter shares the enforcement guard and challenge state, not every risk signal. The host still needs independent endpoint request budgets and bot challenges. This package does not prevent traffic that bypasses host integration.
 - Schedule maintenance from one trusted backend worker, including during quiet periods. The service's normal requests sweep expired state periodically. A supervised periodic call to `services.PruneExpired()` forces cleanup of both stores and returns separate boolean results; alert on either failure. Do not expose maintenance as a public endpoint. Deleted or expired data can still exist in database backups and logs; enforce a retention policy there.
 - Configure short database command and connection timeouts; the caller must supply an appropriate connection string and monitor connection pool availability. No connection retry loop or fallback is supplied. Keep the database clock and all trusted application clocks synchronized.
+
+## Experimental indexed admission store (new staging IDs only)
+
+The optional `SqlServerVerificationServices.CreateIndexedGuard` factory uses the same public services, options and guard algorithm, but separates counters, permits and suppression records into rows in `dbo.SpamShieldGuardRecord`. It authenticates each fetched record (including its expiry and event count), binds the guard header to the policy, checks the database clock and commits all affected rows under the existing deployment header lock. No plaintext contact data is persisted. The challenge state remains a full snapshot.
+
+Use a **new, empty staging deployment** after applying the updated schema. The original constructor still uses snapshots. The two formats deliberately reject each other; there is no live format migration and no automatic fallback. Do not change an initialized deployment's storage format by resetting it or creating a fresh ID. Plan a supervised migration and protection continuity separately.
+
+```csharp
+var indexed = SqlServerVerificationServices.CreateIndexedGuard(
+    () => new SqlConnection(protectedConnectionString),
+    freshStagingDeploymentId, stableGuardKey, stableChallengeKey);
+```
+
+In addition to the existing header permissions, grant the dedicated runtime identity SELECT, INSERT, UPDATE and DELETE on the record table for its own security boundary. Do not grant DDL. The transaction selects only the relevant opaque keys, purges fully expired rows via the expiry index and writes only changed records. Global capacity is checked using indexed metadata counts, rather than loading unrelated payloads. Unrelated counters with partially expired windows remain conservatively counted until all their events expire or the counter is touched. This can cause early capacity denial, not extra admissions. Counter payloads still contain their live timestamps and can grow with the busiest quota. Header serialization, metadata aggregation, synchronous I/O, challenge snapshots and individual hot counters remain scalability constraints. No production throughput or p99 target has been demonstrated. As with snapshot storage, privileged database write access can delete records, modify expiry metadata, or replay authentic earlier rows; the HMAC is not a defense against a malicious database administrator. Restrict writes and protect backups.
+
+The CI job `sqlserver-integration` starts a disposable local SQL Server Developer Edition container and runs the same staging probe on both formats with actual ADO.NET. It also verifies lock timeout and rollback after a synthetic server-side abort, and prints a 100-admission sequential p99 baseline. It uses only synthetic data, a generated ephemeral password and a new disposable database. Production databases are not a supported target for the integration harness. Review the CI results; passing the baseline is not evidence of at-capacity throughput or a guaranteed latency bound. A real staging load test with the intended runtime, client, policy, workload and database architecture remains a release gate.
 
 ## Database staging probe (explicit opt-in)
 

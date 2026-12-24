@@ -86,3 +86,10 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Obtain authoritative database UTC after locking the persisted SQL guard/challenge row. Do not use worker clocks to issue or validate persisted challenges or quota events. Deny on database clock regression without writing state.
 - Bind initialized SQL state to the effective policy. A mismatched worker cannot modify it. Permit only explicitly authorized, compare-and-swap quota count changes with identical windows, identity grouping, retention, and capacity. Preserve live send and bounce history. Old retained permits use the current bounce count.
 - Preserve absolute expiration and cumulative limits of existing challenge flows across explicitly migrated defaults. Apply new defaults only to new flows. Deny legacy snapshot formats without clearing them.
+
+### Experimental indexed guard persistence
+
+- The opt-in format shall persist only relevant counter, permit and suppression rows per operation, with all updates atomic under the deployment header lock.
+- The same quota rules and global capacity bounds shall apply even when unrelated rows are not hydrated. Policy, capacity, clock and format mismatch shall fail closed.
+- A failed database write or commit shall never authorize a send. Existing snapshot deployments shall not silently initialize the indexed format or vice versa.
+- A real SQL Server CI gate shall exercise both storage formats using synthetic data; production-scale latency and the host's database/provider compatibility remain separate acceptance gates.
