@@ -1,0 +1,95 @@
+# Integrating SpamShield
+
+The core targets .NET Standard 2.1 (including .NET 6+ and modern .NET). Use a supported runtime in production; .NET Framework is not compatible. The demo and test suite target .NET 10.
+
+## 1. Install the private or local package
+
+Build from the repository root:
+
+```sh
+dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
+```
+
+From the consuming application's project directory:
+
+```sh
+dotnet add package SpamShield --version 0.1.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+```
+
+Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
+
+## 2. Register one detector instance (ASP.NET Core)
+
+```csharp
+using SpamShield;
+
+builder.Services.AddSingleton(_ => new SpamDetector(new ShieldOptions
+{
+    Mode = ShieldMode.Monitor
+}));
+```
+
+Keep the instance alive for the process lifetime. Do not instantiate a new detector per registration, or in-memory history will reset.
+
+Configure WatchedIpAddresses for privately confirmed suspicious sources; these recommend review rather than permanent rejection. Remove stale entries regularly. Load deployment-specific settings from protected configuration rather than committing any incident details. For a multi-instance application, implement IVelocityStore using a shared store with atomic counters, an expiry policy, and scope isolation. CapacityReached means the optional check is unavailable; use separate host throttling.
+
+## 3. Analyze before writing to the database
+
+In your existing controller or handler, inject the singleton SpamDetector. Use the client IP derived from trusted server infrastructure, NOT a request-body field:
+
+```csharp
+var result = detector.Analyze(new RegistrationContext(
+    email: request.Email,
+    phone: request.Phone,
+    cell: request.Cell,
+    trustedClientIp: HttpContext.Connection.RemoteIpAddress,
+    scope: authenticatedOrServerSelectedTenantId));
+
+// Internal telemetry only: no raw contact values and no risk details to the visitor.
+logger.LogInformation("Registration recommended={Recommendation}, effective={Decision}, reasons={Reasons}",
+    result.Recommendation, result.Decision,
+    string.Join(",", result.Findings.Select(f => f.Code)));
+
+if (result.Decision == SpamDecision.Reject)
+    return BadRequest("Please verify your registration details.");
+
+if (result.Decision == SpamDecision.Review)
+{
+    // Start the application's actual verification flow or store as pending.
+    // Do not create an active account just by returning an HTTP status.
+    return await StartVerificationAsync(request);
+}
+
+// Continue through existing server-side model validation, account verification,
+// and registration persistence.
+return await CompleteRegistrationAsync(request);
+```
+
+The methods in the example represent the host's own existing workflows, not methods implemented by this library.
+
+If a reverse proxy sits in front of the application, configure forwarded-header middleware only for trusted proxy addresses/networks before relying on the remote address. Never allow arbitrary forwarded IPs from the internet. Scope and domain registration timestamps must also be derived from trusted server context.
+
+## 4. Monitor, measure, enforce
+
+1. Start with Monitor mode. The actual decision is always Allow while recommendations are collected. Existing validation and verification must remain enabled.
+2. Review labeled legitimate and abusive registrations privately. Evaluate precision, recall and false positives on a holdout set. Do not add private samples to this repository.
+3. Configure appropriate overrides and use Review to trigger a real verification challenge.
+4. Enable Enforce only after a staged integration test. Provide a rollback setting and a support path for affected users.
+
+All IP-based behavioral findings alone recommend review, not rejection. A shared IP can represent multiple real users. Contact checks establish syntax or policy risk, not ownership. Actual verification must be implemented by the host.
+
+## Optional domain age
+
+Pass a server-verified domain creation timestamp as RegistrationContext.DomainCreatedAt. The detector scores recent dates without independently contacting registries. A missing or unknown timestamp is not a failure. An automated RDAP provider is not included in this release.
+
+## Updating the domain data
+
+The list is bundled at build time so runtime evaluation is network-free. Update to a reviewed upstream commit with the included script:
+
+```sh
+python3 scripts/update-domain-list.py <40-character-upstream-commit-sha>
+git diff --stat
+dotnet test -c Release
+```
+
+Review changes; check for false positives before releasing a new package. The public source and its license are included in the package.

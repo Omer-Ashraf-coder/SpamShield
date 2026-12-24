@@ -15,3 +15,5 @@ artifacts/
 *.key
 appsettings.Local.json
 private/
+__pycache__/
+*.pyc

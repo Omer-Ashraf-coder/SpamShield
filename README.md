@@ -1,16 +1,62 @@
 # SpamShield
 
-A lightweight, self-hosted registration-abuse detection library for .NET applications. No mandatory paid services, hosted API, or customer data collection.
+Local, explainable registration-abuse detection for .NET applications. No mandatory paid APIs, separate server, or hosted telemetry.
 
-## Status
+> Preview release. This is a decision-support tool, not identity verification or a guarantee against spam. Deploy in monitor mode before enabling rejection.
 
-Initial development. The detector is advisory by default; enforcement is explicitly enabled in the host application after evaluating legitimate and abusive traffic.
+## Quick start
 
-## Goals
+```csharp
+using SpamShield;
 
-- Detect invalid contact fields and known disposable email domains.
-- Capture behavioral signals without assuming that a shared IP or a new email proves abuse.
-- Produce explainable decisions for the host application.
-- Offer a small, stable integration interface with testable, replaceable components.
+// Reuse the instance through dependency injection.
+var detector = new SpamDetector(new ShieldOptions
+{
+    Mode = ShieldMode.Monitor
+});
 
-See [requirements](docs/requirements.md) and [security](SECURITY.md).
+var result = detector.Analyze(new RegistrationContext(email, phone, cell,
+    trustedClientIp: serverDerivedIp));
+
+// Recommendation is the assessment; Decision is the effective action.
+if (result.Decision == SpamDecision.Reject)
+    return BadRequest("Please verify your registration details.");
+
+// Route Review to the application's verification or pending-review flow.
+```
+
+The core package supports .NET Standard 2.1 consumers, including .NET 6+; use a supported runtime for production. The tests and demo use .NET 10.
+
+## What it does
+
+- Validates email field structure and recognizes known disposable domains using a bundled, pinned CC0 dataset.
+- Supports custom domain policies and exact exceptions, plus optional related-domain signals.
+- Validates phone format and detects non-personal NANP 555 numbers. International checks are format-only.
+- Flags recent domain registration dates when supplied from trusted server-side data.
+- Supports operator-managed private IP watchlists (review only) and tracks IP submission frequency with bounded, thread-safe, process-local state and tenant scope isolation.
+- Supplies machine-readable reason codes, a risk score and a decision. Weak signals cannot trigger a hard rejection on their own.
+- Runs without network requests or mandatory external services. No offensive techniques, live customer data or production configuration are included.
+
+## Build and verify
+
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), then:
+
+```sh
+dotnet restore
+dotnet test -c Release
+dotnet run --project examples/RegistrationDemo -c Release
+dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
+```
+
+No package is automatically published.
+
+## Documentation
+
+- [Installation and integration](docs/integration.md)
+- [Requirements and acceptance criteria](docs/requirements.md)
+- [Security and privacy](SECURITY.md)
+- [Public dataset provenance](src/SpamShield/Data/PROVENANCE.md)
+
+## Limitations
+
+SpamShield cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. There is no live RDAP or DNS lookup, persistent reputation database, distributed counter, dashboard, or CAPTCHA provider in this preview. The host must implement actual verification and robust rate limits as appropriate. Do not estimate production accuracy from synthetic tests.
