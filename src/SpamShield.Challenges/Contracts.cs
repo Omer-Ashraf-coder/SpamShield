@@ -111,15 +111,22 @@ public sealed class ChallengeAttempt
 public sealed class ChallengeStoreIssueResult
 {
     public ChallengeStoreIssueResult(ChallengeIssueStatus status, Guid? challengeId = null, DateTimeOffset? expiresAt = null)
+        : this(status, challengeId, expiresAt, null) { }
+
+    public ChallengeStoreIssueResult(ChallengeIssueStatus status, Guid? challengeId, DateTimeOffset? expiresAt,
+        DateTimeOffset? issuedAt)
     {
         Status = status;
         ChallengeId = challengeId;
         ExpiresAt = expiresAt;
+        IssuedAt = issuedAt;
     }
 
     public ChallengeIssueStatus Status { get; }
     public Guid? ChallengeId { get; }
     public DateTimeOffset? ExpiresAt { get; }
+    /// <summary>Trusted store time when issuance was committed, when available.</summary>
+    public DateTimeOffset? IssuedAt { get; }
 }
 
 /// <summary>

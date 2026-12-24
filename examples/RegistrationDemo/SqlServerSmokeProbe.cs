@@ -77,7 +77,34 @@ public static class SqlServerSmokeProbe
         Require(wrongKey.Guard.TryAcquire(request).Decision == VerificationDecision.StoreUnavailable,
             "Changed key silently reset live state.");
         Require(Worker().PruneExpired() == (true, true), "Maintenance failed.");
-        Console.WriteLine("SQL Server staging probe passed: shared quota, bounce replay, suppression, resend, atomic redemption and wrong-key rejection.");
+        // Coordinated, explicit policy changes on the disposable deployment only.
+        var migrationSource = IPAddress.Parse("192.0.2.23");
+        for (int i = 0; i < 3; i++)
+            Require(Worker().Guard.TryAcquire(new VerificationRequest($"migration{i}@example.org", migrationSource)).CanSend,
+                "Could not prepare shared quota before migration.");
+        var newGuardOptions = new VerificationGuardOptions
+        {
+            IpQuota = new VerificationQuota(4, TimeSpan.FromMinutes(5)),
+            ApplicationQuota = new VerificationQuota(100, TimeSpan.FromMinutes(1))
+        };
+        var newChallengeOptions = new ChallengeOptions { MaximumIssues = 2 };
+        var next = new SqlServerVerificationServices(createConnection, freshTestDeploymentId, guardKey, challengeKey,
+            newGuardOptions, newChallengeOptions, commandTimeoutSeconds: 10);
+        var migratedRequest = new VerificationRequest("migration-new@example.org", migrationSource);
+        Require(next.Guard.TryAcquire(migratedRequest).Decision == VerificationDecision.StoreUnavailable,
+            "Mismatched policy was silently accepted.");
+        Require(next.TryUpdateGuardLimits(options), "Guard policy migration failed.");
+        Require(Worker().Guard.TryAcquire(migratedRequest).Decision == VerificationDecision.StoreUnavailable,
+            "Old policy worker was not fenced.");
+        Require(next.Guard.TryAcquire(migratedRequest).CanSend &&
+            next.Guard.TryAcquire(new VerificationRequest("migration-extra@example.org", migrationSource)).Decision
+                == VerificationDecision.RateLimited, "Guard migration lost existing quota history.");
+        Require(next.TryUpdateChallengePolicy(new ChallengeOptions()), "Challenge policy migration failed.");
+        Require(next.Challenges.TryVerify(pending, "default", recipient, secondId, secondCode) ==
+            ChallengeVerificationStatus.AlreadyVerified, "Challenge migration lost redemption state.");
+        Require(Worker().Challenges.TryVerify(pending, "default", recipient, secondId, secondCode) ==
+            ChallengeVerificationStatus.StoreUnavailable, "Old challenge policy worker was not fenced.");
+        Console.WriteLine("SQL Server staging probe passed: shared quota, bounce replay, suppression, resend, atomic redemption, wrong-key rejection and policy migration.");
     }
 
     private static void Require(bool condition, string failure)

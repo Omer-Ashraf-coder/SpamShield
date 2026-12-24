@@ -227,7 +227,7 @@ public sealed class VerificationGuardTests
         var guard = Guard(options, clock: () => now);
         Permit(guard.TryAcquire(Request()));
         now = Start.AddHours(-1);
-        Assert.Equal(VerificationDecision.RateLimited, guard.TryAcquire(Request()).Decision);
+        Assert.Equal(VerificationDecision.StoreUnavailable, guard.TryAcquire(Request()).Decision);
         now = Start.AddMinutes(1);
         Permit(guard.TryAcquire(Request()));
     }

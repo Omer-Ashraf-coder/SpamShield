@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o a
 From the host project:
 
 ```sh
-dotnet add package SpamShield.SqlServer --version 0.8.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SqlServer --version 0.9.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 Use an approved, supported SQL Server ADO.NET client compatible with the host (for example Microsoft.Data.SqlClient). The library itself has no dependency on a specific client package. Deploy on a supported .NET runtime; the package targets .NET 6 for compilation compatibility only.
@@ -35,7 +35,7 @@ VALUES ('test-example', 1, 0x), ('test-example', 2, 0x);
 
 3. Give the runtime database identity only the required SELECT and UPDATE access to its own verification-state data; do not give it DDL, INSERT or DELETE permissions for this table. Isolate different security trust boundaries in separate databases or enforce appropriate database-level access control. The deployment field alone is logical isolation, not a SQL authorization boundary.
 4. Configure encrypted transport, authenticated server certificates, protected credentials, database encryption/backup protection and restricted access to logs. Use a dedicated fresh connection on every operation, outside unrelated ambient transactions. Do not add triggers to the state table. Normal affected-row reporting must be available.
-5. Generate and protect two independently generated random keys (32–128 bytes) for guard and challenge services. All workers in the same deployment need identical keys and policy, consistent UTC clocks, and the same database and deployment ID. Do not generate new keys each time an app starts.
+5. Generate and protect two independently generated random keys (32–128 bytes) for guard and challenge services. All workers in the same deployment need identical keys and effective policy, and the same database and deployment ID. The guard and challenge operations use the database UTC clock; the host and external provider integrations still require synchronized clocks. Do not generate new keys each time an app starts.
 
 ## Use the services
 
@@ -68,10 +68,35 @@ Route every actual verification send through the guard or through the challenge 
 
 Any StoreUnavailable result is a safe temporary denial, never a reason to send unguarded or activate an account. Avoid automatic fallback to local state. A commit failure can have an uncertain outcome; this may conservatively consume quota or a challenge without granting permission to send/activate. Use the existing safe recovery workflow, not an automatic retry that assumes an uncommitted operation.
 
+## Coordinated policy changes
+
+Each initialized row binds its state to a keyed digest of the effective configuration. On a fresh blank staging row, the first successful transaction establishes the initial policy; initialize it with the intended policy before starting unrelated workers. Workers with different options cannot change the stored policy merely by making a request. They receive StoreUnavailable; unchanged matching workers can continue normally. The administrative methods below are **not registration endpoints**.
+
+For a quota-count-only change, prepare and validate a new worker using the desired settings, with identical keys and deployment ID. Stop/drain old request and feedback workers, retain the previous trusted options, take a protected backup, and call:
+
+```csharp
+// nextServices is constructed with the new, validated options.
+bool updated = nextServices.TryUpdateGuardLimits(previousGuardOptions);
+```
+
+The transaction authenticates the existing policy, verifies the old policy matches (or the new policy is already current), and commits the changed policy without deleting live counters or permits. All quota counts, including bounce and configured email-family counts, may change. The windows, capacity, identity grouping, family definitions and retention periods may **not** change in place: history outside the original windows was not retained, so applying a longer window would undercount. Schedule a separately reviewed controlled migration for those changes. No API silently clears a row. Retained bounce timestamps are no longer trimmed to the old threshold, and old-permit feedback uses the new bounce count with the existing window.
+
+For challenge defaults, call:
+
+```csharp
+bool updated = nextServices.TryUpdateChallengePolicy(previousChallengeOptions);
+```
+
+Existing unexpired flows preserve their original expiration, failure and issue limits, including on resends; new flows use the new defaults. Emergency revocation of existing flows is a separate host operation. The two rows are independent, so coordinate both changes while traffic is drained. If either operation returns false, verify the stored policy and resolve the fault before resuming traffic; do not reset rows. Repeating an already committed migration is safe. Restart only matching workers. Old workers cannot mutate a mismatched row, but a stale challenge worker may still consume a guard permit before challenge-state denial if guard policy itself is unchanged.
+
+## Time authority
+
+Guard and challenge SQL transactions use the database's [SYSUTCDATETIME()](https://learn.microsoft.com/en-us/sql/t-sql/functions/sysutcdatetime-transact-sql) timestamp, not the clock of the worker that initiated the request. A database time regression is treated as unavailable storage, and the transaction is rolled back without accepting a code or advancing state. This requires synchronized, monitored database time. A large forward database-clock jump cannot reliably be distinguished from an idle interval using these snapshots alone; it can expire state early. Alert on clock drift and unexpected StoreUnavailable counts, and pause affected verification sends and account activation until the time source and state have been checked; do not bypass verification. Do not reset existing snapshots to recover from clock faults. Turnstile replay and provider timestamp behavior are separate modules and not modified by this change.
+
 ## Implementation and operating limits
 
-- Each deployment has a guard row and a challenge row. The adapter uses parameterized SQL and reads a preprovisioned row with UPDLOCK and HOLDLOCK, then restores the state, applies the existing transition, writes the authenticated updated snapshot and commits before returning a successful decision. See [Microsoft's SQL Server table hint documentation](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table).
-- Guard StoreCapacity is configurable in VerificationGuardOptions for a newly provisioned state. The SQL adapter checks conservative worst-case serialized size against the 16 MiB ceiling at construction and rejects persisted capacity mismatches. This is not a live capacity migration. Do not reseed or silently discard existing protection state. The new sustained quota and grouping rules require a coordinated upgrade of all workers; this preview expects a fresh staging deployment.
+- Each deployment has a guard row and a challenge row. The adapter uses parameterized SQL and reads a preprovisioned row with UPDLOCK and HOLDLOCK, then reads SYSUTCDATETIME() in a separate command in the same transaction after acquiring the row lock, restores the state, applies the existing transition using that database time, writes the authenticated updated snapshot and commits before returning a successful decision. See [Microsoft's SQL Server table hint documentation](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table).
+- Guard StoreCapacity is configurable in VerificationGuardOptions for a newly provisioned state. The SQL adapter checks conservative worst-case serialized size against the 16 MiB ceiling at construction and rejects persisted capacity mismatches. This is not a live capacity migration. Do not reseed or silently discard existing protection state. The authenticated policy snapshot format in 0.9 is incompatible with every previous preview. This version expects a freshly provisioned staging deployment only; legacy rows are denied, not adopted or automatically reset.
 - The 16 MiB payload maximum and existing bounded counter/flow capacities prevent unbounded persistent state. Every request reads and rewrites the corresponding full snapshot under a transaction, even if it is denied. This deliberately trades efficiency for a small and auditable transaction boundary. A busy or large deployment may experience lock contention, increased transaction-log writes, synchronous thread blocking, or capacity denial. Measure at realistic peak abuse and legitimate traffic before choosing this adapter. For high-throughput systems, use a separately validated normalized relational or atomic distributed implementation.
 - The snapshots contain pseudonymous keyed fingerprints, code digests and internal quota/permit/challenge metadata. They do not contain plaintext contact data, verification codes or secret keys. HMAC authentication detects malformed or modified nonempty state and mismatched keys; it is not encryption and cannot prevent an administrator with write access from resetting a row or replaying an earlier authentic snapshot. Trust and protect database write access, prevent accidental reseeding and protect backups/logs.
 - Empty rows are for first provisioning only. Never reinsert or zero a live payload, create a new deployment ID to silently reset enforcement, or restore an older snapshot while continuing existing pending sessions. Coordinate migration, backup restore and key rotation offline with operators; invalidate affected pending registrations and use independent protection during recovery. Format version changes are fail-closed, not automatically migrated.
@@ -94,14 +119,14 @@ string deployment = Environment.GetEnvironmentVariable("SPAMSHIELD_SQL_TEST_DEPL
 await SqlServerSmokeProbe.RunAsync(() => new SqlConnection(connection), deployment);
 ```
 
-The connection must point only to an explicitly authorized separate staging database. The deployment ID must begin with `test-` and refer to two fresh, empty rows, unique per test run. The probe generates temporary keys, consumes synthetic permits, records synthetic bounces, issues synthetic codes, checks concurrent admission/redemption from separate connections, verifies wrong-key denial, and never sends an email. After review, the test database or unused test rows may be cleaned up by its administrator; never reset live rows. The probe recreates service objects but is not a substitute for testing a full process/server restart.
+The connection must point only to an explicitly authorized separate staging database. The deployment ID must begin with `test-` and refer to two fresh, empty rows, unique per test run. The probe generates temporary keys, consumes synthetic permits, records synthetic bounces, issues synthetic codes, checks concurrent admission/redemption from separate connections, verifies wrong-key denial and explicit guard/challenge policy migrations with preservation of live state, and never sends an email. After review, the test database or unused test rows may be cleaned up by its administrator; never reset live rows. The probe recreates service objects but is not a substitute for testing a full process/server restart.
 
 ## Release acceptance
 
 Before production rollout:
 
 - Run the real SQL probe against the actual supported client and SQL Server version, with the staging runtime permissions and encrypted connection.
-- Verify shared budgets, bounce/replay state and code lockout survive an actual application restart and a second process. Test slow/missing DB, lock timeout and interruption in a disposable environment; ensure no send or activation on uncertainty.
+- Verify shared budgets, bounce/replay state and code lockout survive an actual application restart and a second process. Exercise worker clock skew, database time monitoring, and the coordinated policy migration/rollback procedure in staging. Test slow/missing DB, lock timeout and interruption in a disposable environment; ensure no send or activation on uncertainty.
 - Benchmark realistic worst-case abuse and regular customer traffic, including database transaction-log growth, snapshot size and p50/p95/p99 latency. Confirm reasonable availability; do not increase quotas simply to make a load test pass.
 - Exercise pending record authorization, conditional durable account activation, authenticated provider feedback correlation, retention, monitoring, monitoring-to-enforcement rollout and operational recovery with independent review. Keep private business data and secrets outside the generic repository.
 

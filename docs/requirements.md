@@ -80,3 +80,9 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Atomically preclaim token digests before sending to the provider. Preserve replay claims across all relevant host actions/instances, expire them after at least ten minutes, and decline at capacity, on failure, or on replay without sending another request.
 - Bound concurrent calls, local rolling attempt budget, HTTP deadline and response size. Propagate caller cancellation; never retry or refund an uncertain token automatically. Send trusted client IP only when explicitly configured.
 - Unit tests use synthetic responses and storage; no live Cloudflare account, real user token or production SQL Server is contacted. Staging must verify actual widget execution, server context, replay protection, client reset behavior, failure recovery and integration before enforcement.
+
+## Shared clock and policy consistency
+
+- Obtain authoritative database UTC after locking the persisted SQL guard/challenge row. Do not use worker clocks to issue or validate persisted challenges or quota events. Deny on database clock regression without writing state.
+- Bind initialized SQL state to the effective policy. A mismatched worker cannot modify it. Permit only explicitly authorized, compare-and-swap quota count changes with identical windows, identity grouping, retention, and capacity. Preserve live send and bounce history. Old retained permits use the current bounce count.
+- Preserve absolute expiration and cumulative limits of existing challenge flows across explicitly migrated defaults. Apply new defaults only to new flows. Deny legacy snapshot formats without clearing them.

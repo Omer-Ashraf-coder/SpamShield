@@ -9,7 +9,7 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
     private sealed class Counter
     {
         public Counter(VerificationQuota quota) { Quota = quota; }
-        public VerificationQuota Quota { get; }
+        public VerificationQuota Quota { get; set; }
         public LinkedList<DateTimeOffset> Events { get; } = new LinkedList<DateTimeOffset>();
     }
 
@@ -43,6 +43,7 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
     private readonly int _maxSuppressions;
     private readonly int _maxEvents;
     private int _events;
+    private VerificationQuota? _currentBounceQuota;
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
     private DateTimeOffset _lastTime = DateTimeOffset.MinValue;
     private DateTimeOffset _pressureUntil = DateTimeOffset.MinValue;
@@ -136,15 +137,15 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
 
             int missing = 0;
             int additionalEvents = 0;
-            foreach (var bucket in permit.BounceBuckets)
+            foreach (var bucket in FeedbackBuckets(permit))
             {
                 if (!TryGetActive(bucket, now, out var counter))
                 {
-                    MarkPressure(now);
+                    // Policy drift is not a capacity failure and must not pause unrelated users.
                     return VerificationFeedbackStatus.StoreUnavailable;
                 }
                 if (counter == null) missing++;
-                if (counter == null || counter.Events.Count < bucket.Quota.Limit) additionalEvents++;
+                additionalEvents++;
             }
             if ((!_suppressed.ContainsKey(permit.Recipient) && _suppressed.Count >= _maxSuppressions) ||
                 _counters.Count + missing > _maxBuckets || _events + additionalEvents > _maxEvents)
@@ -155,15 +156,10 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
             }
 
             _suppressed[permit.Recipient] = now + permit.SuppressionLifetime;
-            foreach (var bucket in permit.BounceBuckets)
+            foreach (var bucket in FeedbackBuckets(permit))
             {
                 var counter = GetOrCreate(bucket);
-                // Retain the latest threshold events; older excess events cannot change the current cooldown.
-                if (counter.Events.Count >= bucket.Quota.Limit)
-                {
-                    counter.Events.RemoveFirst();
-                    _events--;
-                }
+                // Retain all live feedback timestamps so an authorized limit change cannot erase history.
                 counter.Events.AddLast(now);
                 _events++;
             }
@@ -176,10 +172,24 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
 
     private DateTimeOffset NormalizeTime(DateTimeOffset now)
     {
-        // A backwards wall clock cannot prematurely reset rolling limits or reorder stored events.
+        // Small out-of-order process-local calls can arise from thread scheduling. A substantial
+        // regression is a clock fault, not a frozen clock on which new admissions may be issued.
+        if (now < _lastTime && _lastTime - now > TimeSpan.FromSeconds(1))
+            throw new IOException("Verification guard clock moved backwards.");
         if (now > _lastTime) _lastTime = now;
         return _lastTime;
     }
+
+    internal void UseDatabaseClock(DateTimeOffset now, VerificationQuota currentBounceQuota)
+    {
+        if (now < _lastTime) throw new InvalidDataException("Database clock moved backwards.");
+        // The SQL adapter has authenticated and matched the current policy stamp.
+        _currentBounceQuota = currentBounceQuota;
+    }
+
+    private IEnumerable<VerificationBucket> FeedbackBuckets(Permit permit) =>
+        _currentBounceQuota == null ? permit.BounceBuckets : permit.BounceBuckets.Select(b =>
+            new VerificationBucket(b.Fingerprint, b.Dimension, _currentBounceQuota));
 
     private VerificationAdmission? CheckBuckets(IReadOnlyList<VerificationBucket> buckets, DateTimeOffset now,
         VerificationDecision blocked)
@@ -189,8 +199,15 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
             if (!TryGetActive(bucket, now, out var counter))
                 return new VerificationAdmission(VerificationDecision.StoreUnavailable);
             if (counter != null && counter.Events.Count >= bucket.Quota.Limit)
+            {
+                // A reduced limit or a burst of bounces may leave more live events than the limit.
+                // Wait until enough events expire, not merely the first one.
+                var boundary = counter.Events.First!;
+                for (int i = 0; i < counter.Events.Count - bucket.Quota.Limit; i++)
+                    boundary = boundary.Next!;
                 return new VerificationAdmission(blocked, dimension: bucket.Dimension,
-                    retryAfter: counter.Events.First!.Value + bucket.Quota.Window - now);
+                    retryAfter: boundary.Value + bucket.Quota.Window - now);
+            }
         }
         return null;
     }
@@ -205,8 +222,12 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
             counter = null;
             return true;
         }
-        // A distributed deployment must share consistent guard policy across its instances.
-        return counter.Quota.Limit == bucket.Quota.Limit && counter.Quota.Window == bucket.Quota.Window;
+        if (counter.Quota.Window != bucket.Quota.Window) return false;
+        if (counter.Quota.Limit == bucket.Quota.Limit) return true;
+        // Only a policy-fenced SQL adapter may change a limit. Windows remain fixed.
+        if (_currentBounceQuota == null) return false;
+        counter.Quota = bucket.Quota;
+        return true;
     }
 
     private Counter GetOrCreate(VerificationBucket bucket)
@@ -254,7 +275,7 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
     {
         lock (_gate)
         {
-            writer.Write(1);
+            writer.Write(2);
             writer.Write(_maxBuckets);
             writer.Write(_maxPermits);
             writer.Write(_maxSuppressions);
@@ -298,7 +319,7 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
 
     internal static InMemoryVerificationGuardStore ReadSnapshot(BinaryReader reader)
     {
-        if (reader.ReadInt32() != 1) throw new InvalidDataException("Unsupported guard snapshot.");
+        if (reader.ReadInt32() != 2) throw new InvalidDataException("Unsupported guard snapshot.");
         var store = new InMemoryVerificationGuardStore(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32())
         {
             _lastTime = ReadTime(reader),
@@ -309,7 +330,7 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
         {
             string key = ReadFingerprint(reader);
             var counter = new Counter(ReadQuota(reader));
-            int events = ReadCount(reader, Math.Min(counter.Quota.Limit, store._maxEvents - store._events));
+            int events = ReadCount(reader, store._maxEvents - store._events);
             if (events == 0) throw new InvalidDataException("Empty live counter.");
             for (int j = 0; j < events; j++)
             {

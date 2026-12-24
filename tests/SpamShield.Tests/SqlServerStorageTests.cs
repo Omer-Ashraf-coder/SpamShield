@@ -23,6 +23,7 @@ public sealed class SqlServerStorageTests
     {
         private readonly object _gate = new();
         private readonly Dictionary<(string, byte), byte[]> _data = new();
+        internal DateTimeOffset Now = Start;
         internal byte? UnavailableKind;
         internal byte? FailCommitKind;
         internal void Provision(string deployment = Deployment)
@@ -44,13 +45,13 @@ public sealed class SqlServerStorageTests
             lock (_gate) _data[(deployment, kind)] = payload.ToArray();
         }
 
-        public T Update<T>(string deployment, byte kind, Func<byte[], (T Result, byte[] Payload)> transition)
+        public T Update<T>(string deployment, byte kind, Func<byte[], DateTimeOffset, (T Result, byte[] Payload)> transition)
         {
             lock (_gate)
             {
                 if (UnavailableKind == kind || !_data.TryGetValue((deployment, kind), out var old))
                     throw new InvalidDataException("Unavailable row.");
-                var (result, payload) = transition(old.ToArray());
+                var (result, payload) = transition(old.ToArray(), Now);
                 if (FailCommitKind == kind) throw new IOException("Simulated rollback.");
                 _data[(deployment, kind)] = payload.ToArray();
                 return result;
@@ -63,7 +64,7 @@ public sealed class SqlServerStorageTests
         internal readonly AtomicTestStore Store = new();
         internal readonly byte[] GuardKey = RandomNumberGenerator.GetBytes(32);
         internal readonly byte[] ChallengeKey = RandomNumberGenerator.GetBytes(32);
-        internal DateTimeOffset Now = Start;
+        internal DateTimeOffset Now { get => Store.Now; set => Store.Now = value; }
         internal readonly VerificationGuardOptions GuardOptions = new()
         {
             RecipientQuota = new VerificationQuota(100, TimeSpan.FromMinutes(15)),
@@ -75,9 +76,10 @@ public sealed class SqlServerStorageTests
         };
         internal Fixture() => Store.Provision();
         internal SqlServerVerificationServices Worker(string deployment = Deployment,
-            byte[]? guardKey = null, byte[]? challengeKey = null, ChallengeOptions? options = null) =>
+            byte[]? guardKey = null, byte[]? challengeKey = null, ChallengeOptions? options = null,
+            Func<DateTimeOffset>? workerClock = null, VerificationGuardOptions? guardOptions = null) =>
             new(Store, deployment, guardKey ?? GuardKey, challengeKey ?? ChallengeKey,
-                GuardOptions, options, () => Now);
+                guardOptions ?? GuardOptions, options, workerClock ?? (() => Now));
     }
 
     private static VerificationRequest Request(string recipient = Recipient, string scope = Scope) =>
@@ -90,6 +92,228 @@ public sealed class SqlServerStorageTests
         return (Assert.IsType<Guid>(issued.ChallengeId), Assert.IsType<string>(issued.TakeDeliveryCode()));
     }
     private static string Wrong(string code) => code == "00000000" ? "11111111" : "00000000";
+
+    [Fact]
+    public void SkewedWorkersUseDatabaseTimeForIssuanceExpirationAndQuotas()
+    {
+        var f = new Fixture();
+        f.GuardOptions.IpQuota = new VerificationQuota(1, TimeSpan.FromMinutes(5));
+        var fast = f.Worker(workerClock: () => f.Now.AddDays(1));
+        var slow = f.Worker(workerClock: () => f.Now.AddDays(-1));
+        var result = fast.Challenges.TryIssue(Pending, Request());
+        Assert.Equal(ChallengeIssueStatus.Issued, result.Status);
+        Assert.Equal(Start.AddMinutes(5), result.ExpiresAt);
+        var id = Assert.IsType<Guid>(result.ChallengeId);
+        var code = Assert.IsType<string>(result.TakeDeliveryCode());
+        Assert.Equal(VerificationDecision.RateLimited, slow.Guard.TryAcquire(Request("other@example.org")).Decision);
+        f.Now = Start.AddMinutes(5);
+        Assert.Equal(ChallengeVerificationStatus.Expired,
+            slow.Challenges.TryVerify(Pending, Scope, Recipient, id, code));
+        Assert.True(slow.Guard.TryAcquire(Request("other@example.org")).CanSend);
+        Assert.Equal((true, true), fast.PruneExpired());
+    }
+
+    [Fact]
+    public void DatabaseRegressionCannotAcceptLiveCodeOrMutateState()
+    {
+        var f = new Fixture();
+        f.Now = Start.AddHours(1);
+        var worker = f.Worker();
+        var (id, code) = Issue(worker);
+        var previous = f.Store.Read(Deployment, 2);
+        f.Now = Start;
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable,
+            worker.Challenges.TryVerify(Pending, Scope, Recipient, id, code));
+        Assert.Equal(previous, f.Store.Read(Deployment, 2));
+        Assert.Equal((false, false), worker.PruneExpired());
+        f.Now = Start.AddHours(1).AddMinutes(5);
+        Assert.Equal(ChallengeVerificationStatus.Expired,
+            worker.Challenges.TryVerify(Pending, Scope, Recipient, id, code));
+    }
+
+    private static VerificationGuardOptions Policy(VerificationDimension dimension, int limit)
+    {
+        var options = new VerificationGuardOptions
+        {
+            RecipientQuota = new(100, TimeSpan.FromMinutes(15)),
+            IpQuota = new(100, TimeSpan.FromMinutes(5)),
+            SessionQuota = new(100, TimeSpan.FromMinutes(5)),
+            ScopeQuota = new(100, TimeSpan.FromMinutes(1)),
+            ApplicationQuota = new(100, TimeSpan.FromMinutes(1)),
+            SustainedApplicationQuota = new(8_000, TimeSpan.FromDays(1))
+        };
+        switch (dimension)
+        {
+            case VerificationDimension.Recipient: options.RecipientQuota = new(limit, options.RecipientQuota.Window); break;
+            case VerificationDimension.SourceIp: options.IpQuota = new(limit, options.IpQuota.Window); break;
+            case VerificationDimension.Session: options.SessionQuota = new(limit, options.SessionQuota.Window); break;
+            case VerificationDimension.Scope: options.ScopeQuota = new(limit, options.ScopeQuota.Window); break;
+            case VerificationDimension.Application: options.ApplicationQuota = new(limit, options.ApplicationQuota.Window); break;
+            case VerificationDimension.SustainedApplication: options.SustainedApplicationQuota = new(limit, options.SustainedApplicationQuota.Window); break;
+            case VerificationDimension.EmailFamily:
+                options.EmailFamilies = new[] { new VerificationEmailFamily("example.org", "member", new(limit, TimeSpan.FromMinutes(2))) }; break;
+            default: throw new ArgumentOutOfRangeException(nameof(dimension));
+        }
+        return options;
+    }
+
+    [Theory]
+    [InlineData(VerificationDimension.Recipient)]
+    [InlineData(VerificationDimension.SourceIp)]
+    [InlineData(VerificationDimension.Session)]
+    [InlineData(VerificationDimension.Scope)]
+    [InlineData(VerificationDimension.Application)]
+    [InlineData(VerificationDimension.SustainedApplication)]
+    [InlineData(VerificationDimension.EmailFamily)]
+    public void QuotaCountMigrationPreservesHistoryAndFencesStaleWorkers(VerificationDimension dimension)
+    {
+        var f = new Fixture();
+        var oldPolicy = Policy(dimension, 2);
+        var newPolicy = Policy(dimension, 3);
+        var old = f.Worker(guardOptions: oldPolicy);
+        var next = f.Worker(guardOptions: newPolicy);
+        Assert.True(old.Guard.TryAcquire(Request()).CanSend);
+        Assert.True(old.Guard.TryAcquire(Request()).CanSend);
+        Assert.Equal(dimension, old.Guard.TryAcquire(Request()).Dimension);
+        var before = f.Store.Read(Deployment, 1);
+        Assert.Equal(VerificationDecision.StoreUnavailable, next.Guard.TryAcquire(Request()).Decision);
+        Assert.Equal(before, f.Store.Read(Deployment, 1));
+        Assert.True(next.TryUpdateGuardLimits(oldPolicy));
+        Assert.True(next.TryUpdateGuardLimits(oldPolicy)); // retry after uncertain acknowledgement
+        var migrated = f.Store.Read(Deployment, 1);
+        Assert.Equal(VerificationDecision.StoreUnavailable, old.Guard.TryAcquire(Request()).Decision);
+        Assert.Equal(migrated, f.Store.Read(Deployment, 1));
+        Assert.True(next.Guard.TryAcquire(Request()).CanSend);
+        Assert.Equal(dimension, next.Guard.TryAcquire(Request()).Dimension);
+    }
+
+    [Fact]
+    public void ReducedQuotaWaitsForEnoughLiveEventsToExpire()
+    {
+        var f = new Fixture();
+        var oldPolicy = Policy(VerificationDimension.Application, 3);
+        var newPolicy = Policy(VerificationDimension.Application, 1);
+        var old = f.Worker(guardOptions: oldPolicy);
+        for (int i = 0; i < 3; i++)
+        {
+            f.Now = Start.AddSeconds(i * 10);
+            Assert.True(old.Guard.TryAcquire(Request()).CanSend);
+        }
+        var next = f.Worker(guardOptions: newPolicy);
+        Assert.True(next.TryUpdateGuardLimits(oldPolicy));
+        var blocked = next.Guard.TryAcquire(Request());
+        Assert.Equal(VerificationDimension.Application, blocked.Dimension);
+        Assert.Equal(TimeSpan.FromMinutes(1), blocked.RetryAfter);
+        f.Now = Start.AddSeconds(79);
+        Assert.Equal(VerificationDecision.RateLimited, next.Guard.TryAcquire(Request()).Decision);
+        f.Now = Start.AddSeconds(80);
+        Assert.True(next.Guard.TryAcquire(Request()).CanSend);
+    }
+
+    [Fact]
+    public void BounceEventsFromOldPermitsUseMigratedLimitWithoutLosingHistoryOrPausingOthers()
+    {
+        var f = new Fixture();
+        var oldPolicy = Policy(VerificationDimension.Application, 100);
+        oldPolicy.InvalidRecipientSourceQuota = new(1, TimeSpan.FromMinutes(15));
+        var newPolicy = Policy(VerificationDimension.Application, 100);
+        newPolicy.InvalidRecipientSourceQuota = new(3, TimeSpan.FromMinutes(15));
+        var old = f.Worker(guardOptions: oldPolicy);
+        var ids = Enumerable.Range(0, 4).Select(i => Assert.IsType<Guid>(
+            old.Guard.TryAcquire(Request($"bounce{i}@example.org")).PermitId)).ToArray();
+        for (int i = 0; i < 2; i++)
+            Assert.Equal(VerificationFeedbackStatus.Recorded, old.Guard.RecordDelivery(ids[i], $"bounce{i}@example.org", Scope,
+                VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        var next = f.Worker(guardOptions: newPolicy);
+        Assert.True(next.TryUpdateGuardLimits(oldPolicy));
+        Assert.True(next.Guard.TryAcquire(Request("fresh@example.org")).CanSend);
+        Assert.Equal(VerificationFeedbackStatus.Recorded, next.Guard.RecordDelivery(ids[2], "bounce2@example.org", Scope,
+            VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.Equal(VerificationDecision.SourceCoolingDown, next.Guard.TryAcquire(Request("blocked@example.org")).Decision);
+        Assert.Equal(VerificationFeedbackStatus.StoreUnavailable,
+            old.Guard.RecordDelivery(ids[3], "bounce3@example.org", Scope, VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.Equal(VerificationFeedbackStatus.Recorded, next.Guard.RecordDelivery(ids[3], "bounce3@example.org", Scope,
+            VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.True(next.Guard.TryAcquire(new VerificationRequest("legitimate@example.org",
+            IPAddress.Parse("192.0.2.99"), "other-session", Scope)).CanSend);
+    }
+
+    [Fact]
+    public void MigrationRejectsChangedWindowsAndGroupingAndCannotInitializeBlankRow()
+    {
+        var f = new Fixture();
+        var previous = Policy(VerificationDimension.Application, 2);
+        var next = Policy(VerificationDimension.Application, 3);
+        Assert.False(f.Worker(guardOptions: next).TryUpdateGuardLimits(previous));
+        Assert.True(f.Worker(guardOptions: previous).Guard.TryAcquire(Request()).CanSend);
+        var unchanged = f.Store.Read(Deployment, 1);
+        next.ApplicationQuota = new(3, TimeSpan.FromMinutes(2));
+        Assert.Throws<ArgumentException>(() => f.Worker(guardOptions: next).TryUpdateGuardLimits(previous));
+        next.ApplicationQuota = new(3, TimeSpan.FromMinutes(1));
+        next.Ipv6PrefixLength = 56;
+        Assert.Throws<ArgumentException>(() => f.Worker(guardOptions: next).TryUpdateGuardLimits(previous));
+        Assert.Equal(unchanged, f.Store.Read(Deployment, 1));
+    }
+
+    [Fact]
+    public void FailedMigrationDoesNotCommitNewPolicyOrEraseCounters()
+    {
+        var f = new Fixture();
+        var oldPolicy = Policy(VerificationDimension.Application, 1);
+        var newPolicy = Policy(VerificationDimension.Application, 2);
+        var old = f.Worker(guardOptions: oldPolicy);
+        var next = f.Worker(guardOptions: newPolicy);
+        Assert.True(old.Guard.TryAcquire(Request()).CanSend);
+        var original = f.Store.Read(Deployment, 1);
+        f.Store.FailCommitKind = 1;
+        Assert.False(next.TryUpdateGuardLimits(oldPolicy));
+        Assert.Equal(original, f.Store.Read(Deployment, 1));
+        f.Store.FailCommitKind = null;
+        Assert.Equal(VerificationDecision.RateLimited, old.Guard.TryAcquire(Request()).Decision);
+        Assert.True(next.TryUpdateGuardLimits(oldPolicy));
+        Assert.True(next.Guard.TryAcquire(Request()).CanSend);
+        Assert.Equal(VerificationDecision.RateLimited, next.Guard.TryAcquire(Request()).Decision);
+    }
+
+    [Fact]
+    public void ChallengeDefaultsMigrationRetainsExistingFlowPolicyAndFencesStaleWorkers()
+    {
+        var f = new Fixture();
+        var oldOptions = new ChallengeOptions { MaximumFailedAttempts = 2, MaximumIssues = 2 };
+        var newOptions = new ChallengeOptions { CodeLifetime = TimeSpan.FromMinutes(1), MaximumFailedAttempts = 1, MaximumIssues = 1 };
+        var old = f.Worker(options: oldOptions);
+        var next = f.Worker(options: newOptions);
+        var first = Issue(old);
+        Assert.Equal(ChallengeVerificationStatus.Invalid, old.Challenges.TryVerify(Pending, Scope, Recipient, first.Id, Wrong(first.Code)));
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable, next.Challenges.TryVerify(Pending, Scope, Recipient, first.Id, first.Code));
+        Assert.True(next.TryUpdateChallengePolicy(oldOptions));
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable, old.Challenges.TryVerify(Pending, Scope, Recipient, first.Id, first.Code));
+        f.Now = Start.AddMinutes(1);
+        var replacement = next.Challenges.TryIssue(Pending, Request());
+        Assert.Equal(ChallengeIssueStatus.Issued, replacement.Status);
+        Assert.Equal(Start.AddMinutes(6), replacement.ExpiresAt);
+        var id = Assert.IsType<Guid>(replacement.ChallengeId);
+        var code = Assert.IsType<string>(replacement.TakeDeliveryCode());
+        Assert.Equal(ChallengeIssueStatus.IssueLimit, next.Challenges.TryIssue(Pending, Request()).Status);
+        Assert.Equal(ChallengeVerificationStatus.AttemptsExhausted, next.Challenges.TryVerify(Pending, Scope, Recipient, id, Wrong(code)));
+        var fresh = next.Challenges.TryIssue("new-pending", Request("new@example.org"));
+        Assert.Equal(ChallengeIssueStatus.Issued, fresh.Status);
+        Assert.Equal(Start.AddMinutes(2), fresh.ExpiresAt);
+        Assert.Equal(ChallengeIssueStatus.IssueLimit, next.Challenges.TryIssue("new-pending", Request("new@example.org")).Status);
+    }
+
+    [Fact]
+    public void AuthenticatedLegacyRowCannotBeAdoptedOrSilentlyReset()
+    {
+        var f = new Fixture();
+        var legacy = new AuthenticatedSnapshot(Deployment, 1, f.GuardKey)
+            .Write(1, (format, writer) => writer.Write(format));
+        f.Store.Replace(Deployment, 1, legacy);
+        var worker = f.Worker();
+        Assert.Equal(VerificationDecision.StoreUnavailable, worker.Guard.TryAcquire(Request()).Decision);
+        Assert.False(worker.TryUpdateGuardLimits(f.GuardOptions));
+        Assert.Equal(legacy, f.Store.Read(Deployment, 1));
+    }
 
     [Fact]
     public void ConfiguredCapacityAndSustainedBudgetPersistAcrossWorkers()
@@ -136,7 +360,7 @@ public sealed class SqlServerStorageTests
         f.Now = Start.AddMinutes(1);
         Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
         f.Now = Start;
-        Assert.Equal(VerificationDecision.RateLimited, f.Worker().Guard.TryAcquire(Request()).Decision);
+        Assert.Equal(VerificationDecision.StoreUnavailable, f.Worker().Guard.TryAcquire(Request()).Decision);
         f.Now = Start.AddMinutes(6);
         Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
     }
@@ -226,7 +450,7 @@ public sealed class SqlServerStorageTests
         Assert.Equal(ChallengeVerificationStatus.Expired,
             f.Worker().Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
         f.Now = Start.AddMinutes(1);
-        Assert.Equal(ChallengeVerificationStatus.Expired,
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable,
             f.Worker().Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
     }
 
