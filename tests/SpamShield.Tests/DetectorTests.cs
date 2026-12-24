@@ -213,6 +213,20 @@ public sealed class DetectorTests
     }
 
     [Fact]
+    public void PrivateWatchedIpPolicyRecommendsReviewNotBlock()
+    {
+        var detector = Detector(new ShieldOptions
+        {
+            Mode = ShieldMode.Enforce,
+            WatchedIpAddresses = new[] { TestIp }
+        });
+        Assert.Equal(SpamDecision.Review,
+            detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: TestIp.MapToIPv6())).Decision);
+        Assert.Equal(SpamDecision.Allow,
+            detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("192.0.2.21"))).Decision);
+    }
+
+    [Fact]
     public void ScopeAndAddressAreIsolated()
     {
         var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, RegistrationsPerWindow = 2 });

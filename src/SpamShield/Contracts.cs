@@ -19,6 +19,7 @@ public enum ReasonCode
     InvalidPhoneFormat,
     NonPersonalNanpNumber,
     RegistrationVelocity,
+    WatchedIpAddress,
     HistoryCapacityReached,
     MissingTrustedIp
 }
@@ -90,5 +91,6 @@ public sealed class ShieldOptions
     public TimeSpan RecentDomainAge { get; set; } = TimeSpan.FromDays(14);
     public IEnumerable<string> AdditionalDisposableDomains { get; set; } = Array.Empty<string>();
     public IEnumerable<string> AllowedDisposableDomains { get; set; } = Array.Empty<string>();
+    public IEnumerable<IPAddress> WatchedIpAddresses { get; set; } = Array.Empty<IPAddress>();
     public IEnumerable<string> WatchDomainFamilies { get; set; } = Array.Empty<string>();
 }

@@ -56,17 +56,19 @@ internal static class EmailSyntax
         var local = value.Substring(0, at);
         var domain = DomainNames.Normalize(value.Substring(at + 1));
         if (domain is null) return (EmailStatus.Invalid, null);
-        if (local.StartsWith(".", StringComparison.Ordinal) || local.EndsWith(".", StringComparison.Ordinal)
-            || local.Contains("..", StringComparison.Ordinal))
-            return (EmailStatus.Invalid, null);
-
         bool ordinary = true;
         foreach (var c in local)
             if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9')
                 && c != '.' && DotAtomSpecials.IndexOf(c) < 0)
                 ordinary = false;
 
-        if (ordinary) return (EmailStatus.Valid, domain);
+        if (ordinary)
+        {
+            if (local.StartsWith(".", StringComparison.Ordinal) || local.EndsWith(".", StringComparison.Ordinal)
+                || local.Contains("..", StringComparison.Ordinal))
+                return (EmailStatus.Invalid, null);
+            return (EmailStatus.Valid, domain);
+        }
 
         // Unusual but parseable addresses (quoted or international local parts) merit review,
         // while display names and multiple addresses are not valid registration field values.

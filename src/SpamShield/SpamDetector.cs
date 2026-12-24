@@ -16,6 +16,7 @@ public sealed class SpamDetector
     private readonly int _velocityThreshold;
     private readonly TimeSpan _recentDomainAge;
     private readonly DomainCatalog _domains;
+    private readonly HashSet<string> _watchedIps;
     private readonly IVelocityStore _history;
     private readonly Func<DateTimeOffset> _clock;
 
@@ -40,9 +41,17 @@ public sealed class SpamDetector
         _velocityThreshold = options.RegistrationsPerWindow;
         _recentDomainAge = options.RecentDomainAge;
         _domains = new DomainCatalog(options);
+        _watchedIps = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ip in options.WatchedIpAddresses ?? throw new ArgumentNullException(nameof(options.WatchedIpAddresses)))
+        {
+            if (ip is null) throw new ArgumentException("Watch-list entries must be IP addresses.");
+            _watchedIps.Add(CanonicalIp(ip).ToString());
+        }
         _history = history ?? new InMemoryVelocityStore(options.VelocityWindow, options.MaxTrackedIps);
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
+
+    private static IPAddress CanonicalIp(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
 
     public DetectionResult Analyze(RegistrationContext registration)
     {
@@ -82,10 +91,13 @@ public sealed class SpamDetector
             findings.Add(new Finding(ReasonCode.NonPersonalNanpNumber, 90, true));
 
         var ip = registration.TrustedClientIp;
+        if (ip != null) ip = CanonicalIp(ip);
         if (ip == null || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
             findings.Add(new Finding(ReasonCode.MissingTrustedIp, 0));
         else
         {
+            if (_watchedIps.Contains(ip.ToString()))
+                findings.Add(new Finding(ReasonCode.WatchedIpAddress, 35));
             var observation = _history.Record(registration.Scope, ip, now);
             if (observation.Status == VelocityStatus.CapacityReached)
                 findings.Add(new Finding(ReasonCode.HistoryCapacityReached, 0));
