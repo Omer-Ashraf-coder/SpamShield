@@ -60,7 +60,13 @@ if (permit.CanSend)
 
 The guard never sends mail. It has no provider dependency or paid API requirement. The host must route every verification send through it, authenticate delivery events, and activate accounts only after successful verification. Read [verification guard](docs/verification-guard.md) before enabling it.
 
-The core package supports .NET Standard 2.1 consumers, including .NET 6+; use a supported runtime for production. The tests and demo use .NET 10.
+## Optional SendGrid feedback
+
+The separately installable **SpamShield.SendGrid** package verifies SendGrid signed Event Webhook requests against their original bytes and trusted signing public keys. It only acts on correlated hard bounces with enhanced SMTP status 5.1.1. Duplicate feedback is idempotent; unknown or mismatched permits do not modify the guard.
+
+The host sends one verification message per admitted permit, attaches its opaque correlation ID as provider metadata, and retains a trusted dispatch record. The adapter does not send mail or expose a network endpoint. See [SendGrid feedback](docs/sendgrid-feedback.md) for a bounded webhook integration example and security requirements.
+
+The core and guard packages support .NET Standard 2.1 consumers. The SendGrid adapter targets .NET 6 for framework compatibility, using built-in cryptographic and JSON APIs. Deploy on a supported runtime; .NET 6 is no longer supported. The tests and demo use .NET 10.
 
 ## What it does
 
@@ -83,6 +89,8 @@ dotnet run --project examples/RegistrationDemo -c Release
 dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj -c Release -o artifacts
 dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj -c Release -o artifacts
+dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release -o artifacts
+dotnet run --project examples/RegistrationDemo -c Release -- --sendgrid-feedback
 dotnet run --project examples/RegistrationDemo -c Release -- --verification-guard
 ```
 
@@ -92,6 +100,7 @@ No package is automatically published.
 
 - [Installation and integration](docs/integration.md)
 - [Verification guard and delivery feedback](docs/verification-guard.md)
+- [SendGrid event feedback](docs/sendgrid-feedback.md)
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [Security and privacy](SECURITY.md)
 - [Public dataset provenance](src/SpamShield/Data/PROVENANCE.md)

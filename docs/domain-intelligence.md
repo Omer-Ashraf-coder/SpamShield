@@ -14,7 +14,7 @@ dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.cspr
 Install the adapter from the private local feed, which also contains the matching core package:
 
 ```sh
-dotnet add package SpamShield.DomainIntelligence --version 0.3.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.DomainIntelligence --version 0.4.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 ASP.NET Core dependency injection:
@@ -63,3 +63,5 @@ dotnet run --project examples/RegistrationDemo -c Release -- --domain-check exam
 - RFC 9224, RDAP service discovery: https://www.rfc-editor.org/rfc/rfc9224.html
 - Google Public DNS JSON API: https://developers.google.com/speed/public-dns/docs/doh/json
 - RFC 7505, null MX and implicit address fallback: https://www.rfc-editor.org/info/rfc7505/
+
+The optional live provider uses a separately versioned JSON dependency. Check that dependency's supported runtime matrix when selecting a host version; a compatible target framework alone does not establish supported production operation.
