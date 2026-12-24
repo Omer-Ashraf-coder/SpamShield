@@ -51,3 +51,15 @@ Validated with .NET SDK 10.0.100 on Linux:
 - All four version 0.4.0-preview.1 NuGet packages built. An isolated consumer restored the adapter, guard, and core from the local feed and executed the signed feedback flow on .NET 10. The same consumer compiled against the .NET 6 target with 0 warnings/errors (compile only; no unsupported runtime execution).
 
 The host must still wire the outgoing verification sends, trusted dispatch records, raw HTTP webhook endpoint, signing public keys, and shared storage as needed. No live provider account, production application or actual provider event was used. No claims about production detection accuracy or volume reduction follow from synthetic tests. Remote CI must still run for this branch.
+
+## Verification challenge preview
+
+Validated on .NET SDK 10.0.100 on Linux:
+
+- Locked restore and Release build: 0 warnings, 0 errors.
+- xUnit: 217 passed, 0 failed, 0 skipped (185 existing cases plus 32 new challenge cases).
+- Challenge tests cover code confidentiality, exact context binding, expiration boundaries, cumulative attempts and resend limits, concurrent issue and redemption, storage capacity, backward clock behavior, guard denial and store failure.
+- All four offline demos completed. The new demo rejected a wrong code, accepted a correct one, and rejected its replay without printing the code or sending any email.
+- All five version 0.5.0-preview.1 NuGet packages built. A separate consumer restored the challenge package and dependencies from the local feed, exercised issue, verification and replay on .NET 10, and compiled against .NET 6 with zero warnings/errors (compile only; no unsupported runtime execution).
+
+No actual registration endpoint, shared challenge store, mail provider, database activation transaction, or production account was exercised. Before deployment, review the host integration and independently test session binding, durable activation, endpoint throttling, shared state where required, restart behavior, concurrent resends and recovery. Remote CI must still run for this branch; no live spam reduction is claimed.

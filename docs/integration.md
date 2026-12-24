@@ -13,7 +13,7 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.4.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.5.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
@@ -91,6 +91,10 @@ See [verification guard](verification-guard.md) for installation, trusted source
 ## Optional signed SendGrid feedback
 
 Use the [SendGrid adapter](sendgrid-feedback.md) if the application already uses SendGrid. Authenticate the original webhook body and resolve opaque permit IDs from trusted dispatch records. Do not accept delivery feedback from unauthenticated callers.
+
+## Optional secure registration challenges
+
+The [verification challenge service](verification-challenges.md) issues short-lived single-use codes after acquiring a send permit. Use it when replacing an existing insecure code workflow. The host must keep the pending-registration identity and recipient in trusted state, send the code only through its delivery service, bind redemption to the same authorized session, and activate the account conditionally only after proof. It is not a drop-in identity provider, and must not be used for password reset or MFA.
 
 ## Updating the domain data
 
