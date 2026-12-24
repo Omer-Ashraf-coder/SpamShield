@@ -1,0 +1,17 @@
+bin/
+obj/
+TestResults/
+artifacts/
+*.user
+*.suo
+.vs/
+.idea/
+.env
+.env.*
+*.db
+*.sqlite*
+*.pfx
+*.pem
+*.key
+appsettings.Local.json
+private/
