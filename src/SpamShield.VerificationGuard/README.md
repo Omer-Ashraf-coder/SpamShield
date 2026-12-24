@@ -1,0 +1,7 @@
+# SpamShield.VerificationGuard
+
+Optional, provider-independent verification-email admission guard. Provides atomic rolling send budgets, temporary suppression and cooldown after correlated permanent recipient-not-found feedback. The default store is bounded and process-local. No mail is sent by this library.
+
+Register a singleton, route every send through TryAcquire, and issue at most one mail per allowed permit. Authenticate and correlate feedback in the host application before calling RecordDelivery. Use a shared atomic store for multi-process deployments. The guard does not verify mailbox ownership, provide a webhook endpoint or activate accounts.
+
+See docs/verification-guard.md in the repository for integration, privacy and rollout guidance.

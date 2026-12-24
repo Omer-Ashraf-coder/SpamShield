@@ -41,6 +41,25 @@ var result = await detector.AnalyzeAsync(
 
 Only the normalized domain is sent to the lookup services. Timeouts, rate limits, caching, and cancellation are built in. Learn about data sharing and configuration in [domain intelligence](docs/domain-intelligence.md).
 
+## Optional verification send protection
+
+**SpamShield.VerificationGuard** provides a separate admission control layer immediately before the host sends a verification email. It checks and consumes multiple rolling budgets atomically. Changing a recipient does not reset source or application-wide budgets. Authenticated, correlated recipient-not-found feedback can temporarily suppress retries and cool down abusive sources.
+
+```csharp
+using SpamShield.Verification;
+
+// Register a singleton; configure budgets for your actual traffic.
+var guard = new VerificationGuard();
+var permit = guard.TryAcquire(new VerificationRequest(email, serverDerivedIp));
+if (permit.CanSend)
+{
+    // Your existing mail service sends at most one verification email
+    // associated with permit.PermitId.
+}
+```
+
+The guard never sends mail. It has no provider dependency or paid API requirement. The host must route every verification send through it, authenticate delivery events, and activate accounts only after successful verification. Read [verification guard](docs/verification-guard.md) before enabling it.
+
 The core package supports .NET Standard 2.1 consumers, including .NET 6+; use a supported runtime for production. The tests and demo use .NET 10.
 
 ## What it does
@@ -63,6 +82,8 @@ dotnet test -c Release
 dotnet run --project examples/RegistrationDemo -c Release
 dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj -c Release -o artifacts
+dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj -c Release -o artifacts
+dotnet run --project examples/RegistrationDemo -c Release -- --verification-guard
 ```
 
 No package is automatically published.
@@ -70,10 +91,11 @@ No package is automatically published.
 ## Documentation
 
 - [Installation and integration](docs/integration.md)
+- [Verification guard and delivery feedback](docs/verification-guard.md)
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [Security and privacy](SECURITY.md)
 - [Public dataset provenance](src/SpamShield/Data/PROVENANCE.md)
 
 ## Limitations
 
-SpamShield cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent reputation database, distributed counter, dashboard, or CAPTCHA provider in this preview. The host must implement actual verification and robust rate limits as appropriate. Do not estimate production accuracy from synthetic tests.
+SpamShield cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent reputation database, distributed counter, dashboard, or CAPTCHA provider in this preview. The optional guard limits verification sends, not all registration or authentication endpoints. Its built-in storage is process-local. The host must implement actual verification, authenticated provider feedback and additional endpoint protection. Do not estimate production accuracy from synthetic tests.

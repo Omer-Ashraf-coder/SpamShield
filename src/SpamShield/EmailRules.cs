@@ -149,3 +149,15 @@ internal sealed class DomainCatalog
         return domains;
     }
 }
+
+/// <summary>Normalize domain identity while preserving mailbox local-part spelling. Not an ownership check.</summary>
+public static class EmailAddresses
+{
+    public static string? Normalize(string? value)
+    {
+        var (status, domain) = EmailSyntax.Check(value);
+        if (status != EmailStatus.Valid && status != EmailStatus.Unusual) return null;
+        var trimmed = value!.Trim();
+        return trimmed.Substring(0, trimmed.LastIndexOf('@')) + "@" + domain;
+    }
+}

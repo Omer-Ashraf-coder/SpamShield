@@ -1,0 +1,159 @@
+using System.Globalization;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace SpamShield.Verification;
+
+/// <summary>Reusable singleton for the explicit decision immediately before sending a verification email.</summary>
+public sealed class VerificationGuard
+{
+    private readonly VerificationQuota _recipient;
+    private readonly VerificationQuota _ip;
+    private readonly VerificationQuota _session;
+    private readonly VerificationQuota _scope;
+    private readonly VerificationQuota _application;
+    private readonly VerificationQuota _bounceSource;
+    private readonly VerificationEmailFamily[] _families;
+    private readonly TimeSpan _suppressionLifetime;
+    private readonly TimeSpan _feedbackLifetime;
+    private readonly bool _requireSource;
+    private readonly byte[] _key;
+    private readonly IVerificationGuardStore _store;
+    private readonly Func<DateTimeOffset> _clock;
+
+    public VerificationGuard(VerificationGuardOptions? options = null, IVerificationGuardStore? store = null,
+        byte[]? fingerprintKey = null, Func<DateTimeOffset>? clock = null)
+    {
+        options ??= new VerificationGuardOptions();
+        _recipient = options.RecipientQuota ?? throw new ArgumentNullException(nameof(options.RecipientQuota));
+        _ip = options.IpQuota ?? throw new ArgumentNullException(nameof(options.IpQuota));
+        _session = options.SessionQuota ?? throw new ArgumentNullException(nameof(options.SessionQuota));
+        _scope = options.ScopeQuota ?? throw new ArgumentNullException(nameof(options.ScopeQuota));
+        _application = options.ApplicationQuota ?? throw new ArgumentNullException(nameof(options.ApplicationQuota));
+        _bounceSource = options.InvalidRecipientSourceQuota ?? throw new ArgumentNullException(nameof(options.InvalidRecipientSourceQuota));
+        if (options.RecipientSuppressionLifetime <= TimeSpan.Zero || options.RecipientSuppressionLifetime > TimeSpan.FromDays(7))
+            throw new ArgumentOutOfRangeException(nameof(options.RecipientSuppressionLifetime));
+        if (options.PermitFeedbackLifetime <= TimeSpan.Zero || options.PermitFeedbackLifetime > TimeSpan.FromDays(7))
+            throw new ArgumentOutOfRangeException(nameof(options.PermitFeedbackLifetime));
+        _suppressionLifetime = options.RecipientSuppressionLifetime;
+        _feedbackLifetime = options.PermitFeedbackLifetime;
+        _requireSource = options.RequireTrustedSource;
+        _families = (options.EmailFamilies ?? throw new ArgumentNullException(nameof(options.EmailFamilies))).Take(129).ToArray();
+        if (_families.Length > 128 || _families.Any(f => f == null) ||
+            _families.GroupBy(f => f.Domain + "|" + f.LocalPartPrefix, StringComparer.Ordinal).Any(group => group.Count() > 1))
+            throw new ArgumentException("Configure at most 128 distinct email families.", nameof(options.EmailFamilies));
+        _families = _families.OrderByDescending(f => f.LocalPartPrefix.Length).ToArray();
+
+        // Shared deployments must supply a common secret; process-local defaults never save this key.
+        if (fingerprintKey == null && store != null)
+            throw new ArgumentException("A supplied store requires a stable secret fingerprint key.", nameof(fingerprintKey));
+        if (fingerprintKey != null && (fingerprintKey.Length < 32 || fingerprintKey.Length > 128))
+            throw new ArgumentException("Use a cryptographically random secret of 32–128 bytes.", nameof(fingerprintKey));
+        _key = fingerprintKey == null ? new byte[32] : (byte[])fingerprintKey.Clone();
+        if (fingerprintKey == null)
+        {
+            using var rng = RandomNumberGenerator.Create();
+            rng.GetBytes(_key);
+        }
+        _store = store ?? new InMemoryVerificationGuardStore();
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    public VerificationAdmission TryAcquire(VerificationRequest request)
+    {
+        if (request == null) throw new ArgumentNullException(nameof(request));
+        var email = EmailAddresses.Normalize(request.Email);
+        if (email == null || !ValidId(request.Scope) ||
+            (request.ServerSessionId != null && !ValidId(request.ServerSessionId)))
+            return new VerificationAdmission(VerificationDecision.InvalidRequest);
+
+        var ip = request.TrustedClientIp;
+        if (ip?.IsIPv4MappedToIPv6 == true) ip = ip.MapToIPv4();
+        if (ip != null && (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.None))) ip = null;
+        if (_requireSource && ip == null && request.ServerSessionId == null)
+            return new VerificationAdmission(VerificationDecision.MissingTrustedSource);
+
+        string scope = request.Scope;
+        string recipientFingerprint = Fingerprint("exact-recipient", scope, email);
+        // Case-insensitive throttling is intentionally for budget grouping only, not account identity or suppression.
+        var send = new List<VerificationBucket>
+        {
+            Bucket(VerificationDimension.Recipient, _recipient, scope, email.ToUpperInvariant())
+        };
+        var bounce = new List<VerificationBucket>();
+        if (ip != null)
+        {
+            // Application-wide network budget also covers multiple tenants.
+            send.Add(Bucket(VerificationDimension.SourceIp, _ip, ip.ToString()));
+            bounce.Add(Bucket(VerificationDimension.BouncedIp, _bounceSource, ip.ToString()));
+        }
+        if (request.ServerSessionId != null)
+        {
+            send.Add(Bucket(VerificationDimension.Session, _session, scope, request.ServerSessionId));
+            bounce.Add(Bucket(VerificationDimension.BouncedSession, _bounceSource, scope, request.ServerSessionId));
+        }
+        send.Add(Bucket(VerificationDimension.Scope, _scope, scope));
+        send.Add(Bucket(VerificationDimension.Application, _application, "all"));
+
+        int at = email.LastIndexOf('@');
+        var domain = email.Substring(at + 1);
+        var localPart = email.Substring(0, at);
+        var family = _families.FirstOrDefault(f => f.Domain == domain &&
+            localPart.StartsWith(f.LocalPartPrefix, StringComparison.OrdinalIgnoreCase));
+        if (family != null)
+            send.Add(Bucket(VerificationDimension.EmailFamily, family.Quota, scope, family.Domain, family.LocalPartPrefix));
+
+        var id = Guid.NewGuid();
+        var reservation = new VerificationReservation(id, recipientFingerprint, send.AsReadOnly(), bounce.AsReadOnly(),
+            _clock(), _feedbackLifetime, _suppressionLifetime);
+        try
+        {
+            var admission = _store.TryReserve(reservation);
+            // Never allow an inconsistent adapter response to authorize a send.
+            if (admission == null || (admission.Decision == VerificationDecision.Allowed && admission.PermitId != id))
+                return new VerificationAdmission(VerificationDecision.StoreUnavailable);
+            return admission;
+        }
+        catch (TimeoutException) { return new VerificationAdmission(VerificationDecision.StoreUnavailable); }
+        catch (IOException) { return new VerificationAdmission(VerificationDecision.StoreUnavailable); }
+    }
+
+    /// <summary>
+    /// Call only after authenticating the delivery event and identifying a verification message.
+    /// Only permanent recipient-not-found feedback may affect future sends.
+    /// </summary>
+    public VerificationFeedbackStatus RecordDelivery(Guid permitId, string? recipientEmail, string scope,
+        VerificationDeliveryOutcome outcome)
+    {
+        if (!Enum.IsDefined(typeof(VerificationDeliveryOutcome), outcome)) return VerificationFeedbackStatus.InvalidRequest;
+        if (outcome != VerificationDeliveryOutcome.PermanentRecipientNotFound) return VerificationFeedbackStatus.Ignored;
+        var normalized = EmailAddresses.Normalize(recipientEmail);
+        if (permitId == Guid.Empty || normalized == null || !ValidId(scope))
+            return VerificationFeedbackStatus.InvalidRequest;
+        try
+        {
+            return _store.RecordInvalidRecipient(permitId, Fingerprint("exact-recipient", scope, normalized), _clock());
+        }
+        catch (TimeoutException) { return VerificationFeedbackStatus.StoreUnavailable; }
+        catch (IOException) { return VerificationFeedbackStatus.StoreUnavailable; }
+    }
+
+    private static bool ValidId(string? id) => !string.IsNullOrWhiteSpace(id) && id!.Length <= 128 &&
+        !id.Any(c => char.IsControl(c));
+
+    private VerificationBucket Bucket(VerificationDimension dimension, VerificationQuota quota, params string[] parts)
+    {
+        var fields = new[] { "bucket", dimension.ToString() }.Concat(parts).ToArray();
+        return new VerificationBucket(Fingerprint(fields), dimension, quota);
+    }
+
+    private string Fingerprint(params string[] parts)
+    {
+        var framed = new StringBuilder();
+        foreach (var part in parts)
+            framed.Append(part.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(part);
+        using var hmac = new HMACSHA256(_key);
+        return Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(framed.ToString())));
+    }
+}

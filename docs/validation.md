@@ -27,3 +27,15 @@ Validated on .NET SDK 10.0.100:
 - CI configuration updated to package both artifacts. Remote CI has not yet run for this branch.
 
 These results do not establish production spam detection accuracy. The optional adapter is not enabled in any actual registration application.
+
+## Verification guard preview
+
+Validated on .NET SDK 10.0.100 on Linux:
+
+- Locked restore and Release build: 0 warnings, 0 errors.
+- xUnit: 133 passed, 0 failed, 0 skipped (99 existing cases plus 34 guard cases).
+- Offline demos: existing contact assessments passed; the guard demonstration admitted requests up to a sample source budget, then denied further admissions and suppressed a retry after simulated confirmed invalid-recipient feedback.
+- All three version 0.3.0-preview.1 NuGet packages built successfully. A separate consumer restored the guard and core from a local package feed, compiled, and exercised the permit/feedback/suppression flow.
+- Guard tests cover exact rolling-window boundaries, concurrent admission, capacity, normalization, scope isolation, feedback correlation and duplicate events, and storage failure behavior.
+
+The tests do not establish live abuse prevention rates, provider cost savings, production throughput, or false-positive rates. The built-in store is process-local. No mail provider, production account workflow, CAPTCHA, shared store or actual registration application was connected. Remote CI must still run for this branch.

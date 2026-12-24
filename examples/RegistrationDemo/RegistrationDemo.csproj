@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/SpamShield/SpamShield.csproj" />
     <ProjectReference Include="../../src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj" />
+    <ProjectReference Include="../../src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj" />
   </ItemGroup>
 </Project>
