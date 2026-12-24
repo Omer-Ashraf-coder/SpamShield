@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <PackageId>SpamShield</PackageId>
+    <Version>0.1.0-preview.1</Version>
+    <Description>Local, explainable registration-abuse detection.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Data/disposable_email_blocklist.txt" LogicalName="SpamShield.DisposableDomains" />
+    <None Include="../../README.md" Pack="true" PackagePath="\" />
+    <None Include="Data/UPSTREAM-LICENSE.txt" Pack="true" PackagePath="licenses/" />
+    <None Include="Data/PROVENANCE.md" Pack="true" PackagePath="licenses/" />
+  </ItemGroup>
+</Project>
