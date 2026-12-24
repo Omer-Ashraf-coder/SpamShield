@@ -71,3 +71,11 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Authenticate bounded, versioned snapshots with domain-separated keys, tied to deployment and state kind. Missing rows, invalid payloads, incompatible keys, transaction failures and capacity errors must fail closed.
 - Provide trusted scheduled expiration maintenance. Store no raw contact values, plaintext codes or keys in the database snapshot.
 - Test state transitions, key changes, corruption, cross-deployment isolation, simulated commit failures and ADO.NET command sequencing offline. Exercise actual SQL locking, provider behavior, process restart, deployment load and account workflow in a separate staging database before making production claims.
+
+## Turnstile milestone
+
+- The provider adapter is optional and explicitly configured; no automatic network calls from contact analysis. The widget secret remains server-only and validation uses a fixed HTTPS endpoint with redirects disabled.
+- Require a bounded token and trusted session context. Only an unambiguous successful Siteverify response with exact configured hostname/action, matching context and fresh challenge timestamp may authorize the one protected action.
+- Atomically preclaim token digests before sending to the provider. Preserve replay claims across all relevant host actions/instances, expire them after at least ten minutes, and decline at capacity, on failure, or on replay without sending another request.
+- Bound concurrent calls, local rolling attempt budget, HTTP deadline and response size. Propagate caller cancellation; never retry or refund an uncertain token automatically. Send trusted client IP only when explicitly configured.
+- Unit tests use synthetic responses and storage; no live Cloudflare account, real user token or production SQL Server is contacted. Staging must verify actual widget execution, server context, replay protection, client reset behavior, failure recovery and integration before enforcement.

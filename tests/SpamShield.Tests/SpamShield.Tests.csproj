@@ -17,5 +17,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\SpamShield.SqlServer\SpamShield.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\SpamShield.Turnstile\SpamShield.Turnstile.csproj" />
   </ItemGroup>
 </Project>

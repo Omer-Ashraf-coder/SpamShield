@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <PackageId>SpamShield.Turnstile</PackageId>
+    <Version>0.7.0-preview.1</Version>
+    <Description>Optional Cloudflare Turnstile server validation and replay protection for registration workflows.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SpamShield/SpamShield.csproj" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="replay-schema.sql" Pack="true" PackagePath="tools/" />
+  </ItemGroup>
+</Project>

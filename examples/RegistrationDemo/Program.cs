@@ -9,6 +9,12 @@ using SpamShield.Verification;
 using SpamShield.SendGrid;
 using SpamShield.Challenges;
 
+if (args.Length == 1 && args[0] == "--turnstile")
+{
+    await SpamShield.Examples.TurnstileDemo.RunAsync();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--verification-challenge")
 {
     // Offline example. The code is handled only by synthetic server-side delivery.
@@ -105,7 +111,7 @@ if (args.Length > 0)
 {
     if (args.Length != 2 || args[0] != "--domain-check" || DomainNames.Normalize(args[1]) is not string domain)
     {
-        Console.Error.WriteLine("Usage: --verification-challenge, --sendgrid-feedback, --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
+        Console.Error.WriteLine("Usage: --turnstile, --verification-challenge, --sendgrid-feedback, --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
         Environment.ExitCode = 1;
         return;
     }
