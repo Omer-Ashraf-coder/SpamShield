@@ -13,6 +13,11 @@ public sealed class VerificationGuard
     private readonly VerificationQuota _session;
     private readonly VerificationQuota _scope;
     private readonly VerificationQuota _application;
+    private readonly VerificationQuota _sustained;
+    private readonly int _ipv6PrefixLength;
+    private readonly HashSet<string> _plusDomains;
+    private readonly bool _groupGmailAliases;
+    private readonly bool _allowSessionOnly;
     private readonly VerificationQuota _bounceSource;
     private readonly VerificationEmailFamily[] _families;
     private readonly TimeSpan _suppressionLifetime;
@@ -31,6 +36,17 @@ public sealed class VerificationGuard
         _session = options.SessionQuota ?? throw new ArgumentNullException(nameof(options.SessionQuota));
         _scope = options.ScopeQuota ?? throw new ArgumentNullException(nameof(options.ScopeQuota));
         _application = options.ApplicationQuota ?? throw new ArgumentNullException(nameof(options.ApplicationQuota));
+        _sustained = options.SustainedApplicationQuota ?? throw new ArgumentNullException(nameof(options.SustainedApplicationQuota));
+        _ipv6PrefixLength = NetworkIdentity.ValidatePrefix(options.Ipv6PrefixLength);
+        _groupGmailAliases = options.GroupGmailAliases;
+        _allowSessionOnly = options.AllowSessionOnlySource;
+        _plusDomains = new HashSet<string>(StringComparer.Ordinal);
+        var plusDomains = (options.PlusAliasDomains ?? throw new ArgumentNullException(nameof(options.PlusAliasDomains))).Take(129).ToArray();
+        if (plusDomains.Length > 128) throw new ArgumentException("Configure at most 128 plus-alias domains.", nameof(options.PlusAliasDomains));
+        foreach (var domain in plusDomains)
+        {
+            _plusDomains.Add(DomainNames.Normalize(domain) ?? throw new ArgumentException("Invalid plus-alias domain.", nameof(options.PlusAliasDomains)));
+        }
         _bounceSource = options.InvalidRecipientSourceQuota ?? throw new ArgumentNullException(nameof(options.InvalidRecipientSourceQuota));
         if (options.RecipientSuppressionLifetime <= TimeSpan.Zero || options.RecipientSuppressionLifetime > TimeSpan.FromDays(7))
             throw new ArgumentOutOfRangeException(nameof(options.RecipientSuppressionLifetime));
@@ -56,7 +72,7 @@ public sealed class VerificationGuard
             using var rng = RandomNumberGenerator.Create();
             rng.GetBytes(_key);
         }
-        _store = store ?? new InMemoryVerificationGuardStore();
+        _store = store ?? new InMemoryVerificationGuardStore(ValidateStorePolicy(options));
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
@@ -71,7 +87,7 @@ public sealed class VerificationGuard
         var ip = request.TrustedClientIp;
         if (ip?.IsIPv4MappedToIPv6 == true) ip = ip.MapToIPv4();
         if (ip != null && (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.None))) ip = null;
-        if (_requireSource && ip == null && request.ServerSessionId == null)
+        if (_requireSource && ip == null && (!_allowSessionOnly || request.ServerSessionId == null))
             return new VerificationAdmission(VerificationDecision.MissingTrustedSource);
 
         string scope = request.Scope;
@@ -79,14 +95,15 @@ public sealed class VerificationGuard
         // Case-insensitive throttling is intentionally for budget grouping only, not account identity or suppression.
         var send = new List<VerificationBucket>
         {
-            Bucket(VerificationDimension.Recipient, _recipient, scope, email.ToUpperInvariant())
+            Bucket(VerificationDimension.Recipient, _recipient, scope, MailboxBudgetKey(email))
         };
         var bounce = new List<VerificationBucket>();
         if (ip != null)
         {
             // Application-wide network budget also covers multiple tenants.
-            send.Add(Bucket(VerificationDimension.SourceIp, _ip, ip.ToString()));
-            bounce.Add(Bucket(VerificationDimension.BouncedIp, _bounceSource, ip.ToString()));
+            var source = NetworkIdentity.ForBudget(ip, _ipv6PrefixLength).ToString();
+            send.Add(Bucket(VerificationDimension.SourceIp, _ip, source));
+            bounce.Add(Bucket(VerificationDimension.BouncedIp, _bounceSource, source));
         }
         if (request.ServerSessionId != null)
         {
@@ -95,6 +112,7 @@ public sealed class VerificationGuard
         }
         send.Add(Bucket(VerificationDimension.Scope, _scope, scope));
         send.Add(Bucket(VerificationDimension.Application, _application, "all"));
+        send.Add(Bucket(VerificationDimension.SustainedApplication, _sustained, "all"));
 
         int at = email.LastIndexOf('@');
         var domain = email.Substring(at + 1);
@@ -137,6 +155,45 @@ public sealed class VerificationGuard
         }
         catch (TimeoutException) { return VerificationFeedbackStatus.StoreUnavailable; }
         catch (IOException) { return VerificationFeedbackStatus.StoreUnavailable; }
+    }
+
+    private string MailboxBudgetKey(string email)
+    {
+        int at = email.LastIndexOf('@');
+        var local = email.Substring(0, at);
+        var domain = email.Substring(at + 1);
+        // Consumer Gmail only. Do not assume custom/hosted domains have these semantics.
+        bool gmail = _groupGmailAliases && (domain == "gmail.com" || domain == "googlemail.com");
+        if (gmail || _plusDomains.Contains(domain))
+        {
+            int plus = local.IndexOf('+');
+            if (plus > 0) local = local.Substring(0, plus);
+        }
+        if (gmail)
+        {
+            local = local.Replace(".", "");
+            domain = "gmail.com";
+        }
+        return (local + "@" + domain).ToUpperInvariant();
+    }
+
+    // Upper bound on accepted sends in arbitrary intervals: partition into quota windows.
+    // This accounts for delayed feedback surviving across more than one admission window.
+    internal static VerificationStoreCapacity ValidateStorePolicy(VerificationGuardOptions options)
+    {
+        var capacity = options.StoreCapacity ?? throw new ArgumentNullException(nameof(options.StoreCapacity));
+        var burst = options.ApplicationQuota ?? throw new ArgumentNullException(nameof(options.ApplicationQuota));
+        var sustained = options.SustainedApplicationQuota ?? throw new ArgumentNullException(nameof(options.SustainedApplicationQuota));
+        if (options.PermitFeedbackLifetime <= TimeSpan.Zero || options.PermitFeedbackLifetime > TimeSpan.FromDays(7) ||
+            options.RecipientSuppressionLifetime <= TimeSpan.Zero || options.RecipientSuppressionLifetime > TimeSpan.FromDays(7))
+            throw new ArgumentException("Invalid retention policy.", nameof(options));
+        long Bound(TimeSpan duration, VerificationQuota quota) =>
+            (long)Math.Min(1_000_001m, Math.Ceiling((decimal)duration.Ticks / quota.Window.Ticks) * quota.Limit);
+        long Maximum(TimeSpan duration) => Math.Min(Bound(duration, burst), Bound(duration, sustained));
+        if (Maximum(options.PermitFeedbackLifetime) > capacity.MaxPermits ||
+            Maximum(options.PermitFeedbackLifetime + options.RecipientSuppressionLifetime) > capacity.MaxSuppressions)
+            throw new ArgumentException("Configured application quotas and retention exceed built-in permit or suppression capacity. Lower the quota/lifetime or size storage explicitly.", nameof(options));
+        return capacity;
     }
 
     private static bool ValidId(string? id) => !string.IsNullOrWhiteSpace(id) && id!.Length <= 128 &&

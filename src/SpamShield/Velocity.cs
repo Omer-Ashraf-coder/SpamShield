@@ -41,9 +41,12 @@ public sealed class InMemoryVelocityStore : IVelocityStore
     private readonly byte[] _key = new byte[32];
     private readonly TimeSpan _window;
     private readonly int _capacity;
+    private readonly int _ipv6PrefixLength;
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
 
-    public InMemoryVelocityStore(TimeSpan window, int capacity)
+    public InMemoryVelocityStore(TimeSpan window, int capacity) : this(window, capacity, 64) { }
+
+    public InMemoryVelocityStore(TimeSpan window, int capacity, int ipv6PrefixLength)
     {
         if (window <= TimeSpan.Zero || window > TimeSpan.FromDays(1))
             throw new ArgumentOutOfRangeException(nameof(window));
@@ -51,6 +54,7 @@ public sealed class InMemoryVelocityStore : IVelocityStore
             throw new ArgumentOutOfRangeException(nameof(capacity));
         _window = window;
         _capacity = capacity;
+        _ipv6PrefixLength = NetworkIdentity.ValidatePrefix(ipv6PrefixLength);
         using var rng = RandomNumberGenerator.Create();
         rng.GetBytes(_key);
     }
@@ -61,7 +65,7 @@ public sealed class InMemoryVelocityStore : IVelocityStore
             throw new ArgumentException("Scope must contain between 1 and 128 characters.", nameof(scope));
         if (ip is null) throw new ArgumentNullException(nameof(ip));
 
-        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        ip = NetworkIdentity.ForBudget(ip, _ipv6PrefixLength);
         string digest;
         using (var hmac = new HMACSHA256(_key))
             digest = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(scope.Length + ":" + scope + ":" + ip)));

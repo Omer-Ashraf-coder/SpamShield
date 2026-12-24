@@ -16,6 +16,7 @@ public sealed class SpamDetector
     private readonly bool _rejectDisposable;
     private readonly int _reviewThreshold;
     private readonly int _velocityThreshold;
+    private readonly int _ipv6PrefixLength;
     private readonly TimeSpan _recentDomainAge;
     private readonly DomainCatalog _domains;
     private readonly HashSet<string> _watchedIps;
@@ -41,6 +42,7 @@ public sealed class SpamDetector
         _rejectDisposable = options.RejectKnownDisposableDomains;
         _reviewThreshold = options.ReviewThreshold;
         _velocityThreshold = options.RegistrationsPerWindow;
+        _ipv6PrefixLength = NetworkIdentity.ValidatePrefix(options.Ipv6PrefixLength);
         _recentDomainAge = options.RecentDomainAge;
         _domains = new DomainCatalog(options);
         _watchedIps = new HashSet<string>(StringComparer.Ordinal);
@@ -49,7 +51,7 @@ public sealed class SpamDetector
             if (ip is null) throw new ArgumentException("Watch-list entries must be IP addresses.");
             _watchedIps.Add(CanonicalIp(ip).ToString());
         }
-        _history = history ?? new InMemoryVelocityStore(options.VelocityWindow, options.MaxTrackedIps);
+        _history = history ?? new InMemoryVelocityStore(options.VelocityWindow, options.MaxTrackedIps, ipv6PrefixLength: 128);
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
@@ -60,8 +62,9 @@ public sealed class SpamDetector
         ValidateContext(registration);
         var now = _clock();
         var (findings, domain) = EvaluateLocal(registration);
+        RecordSource(registration, findings, now);
         ApplyDomainEvidence(findings, domain, registration.DomainCreatedAt, MailRoutingStatus.Unknown, now);
-        return FinalizeResult(registration, findings, now);
+        return FinalizeResult(findings);
     }
 
     /// <summary>Optionally enrich a registration with domain-only information. Hard local failures skip the provider.</summary>
@@ -74,6 +77,7 @@ public sealed class SpamDetector
 
         var now = _clock();
         var (findings, domain) = EvaluateLocal(registration);
+        RecordSource(registration, findings, now);
         var evidence = DomainIntelligenceResult.Unknown;
         if (domain != null && !findings.Any(f => f.HardReject))
         {
@@ -103,7 +107,7 @@ public sealed class SpamDetector
 
         ApplyDomainEvidence(findings, domain, registration.DomainCreatedAt ?? evidence.DomainCreatedAt,
             evidence.MailRouting, now);
-        return FinalizeResult(registration, findings, now);
+        return FinalizeResult(findings);
     }
 
     private static void ValidateContext(RegistrationContext registration)
@@ -165,7 +169,7 @@ public sealed class SpamDetector
         }
     }
 
-    private DetectionResult FinalizeResult(RegistrationContext registration, List<Finding> findings, DateTimeOffset now)
+    private void RecordSource(RegistrationContext registration, List<Finding> findings, DateTimeOffset now)
     {
         var ip = registration.TrustedClientIp;
         if (ip != null) ip = CanonicalIp(ip);
@@ -175,17 +179,22 @@ public sealed class SpamDetector
         {
             if (_watchedIps.Contains(ip.ToString()))
                 findings.Add(new Finding(ReasonCode.WatchedIpAddress, 35));
-            var observation = _history.Record(registration.Scope, ip, now);
+            var observation = _history.Record(registration.Scope, NetworkIdentity.ForBudget(ip, _ipv6PrefixLength), now);
             if (observation.Status == VelocityStatus.CapacityReached)
                 findings.Add(new Finding(ReasonCode.HistoryCapacityReached, 0));
             else if (observation.Count >= _velocityThreshold)
                 findings.Add(new Finding(ReasonCode.RegistrationVelocity, 40));
         }
 
+    }
+
+    private DetectionResult FinalizeResult(List<Finding> findings)
+    {
         int score = Math.Min(100, findings.Sum(f => f.Score));
         // Weak signals never add up to a hard rejection. That requires an explicit hard rule.
         var recommendation = findings.Any(f => f.HardReject) ? SpamDecision.Reject
-            : score >= _reviewThreshold ? SpamDecision.Review : SpamDecision.Allow;
+            : score >= _reviewThreshold || findings.Any(f => f.Code == ReasonCode.HistoryCapacityReached)
+                ? SpamDecision.Review : SpamDecision.Allow;
         return new DetectionResult(recommendation, _mode, score, findings.AsReadOnly());
     }
 }

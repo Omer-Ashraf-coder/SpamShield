@@ -47,7 +47,7 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
     private DateTimeOffset _lastTime = DateTimeOffset.MinValue;
     private DateTimeOffset _pressureUntil = DateTimeOffset.MinValue;
 
-    public InMemoryVerificationGuardStore(int maxBuckets = 20_000, int maxPermits = 20_000,
+    public InMemoryVerificationGuardStore(int maxBuckets = 32_000, int maxPermits = 20_000,
         int maxSuppressions = 20_000, int maxEvents = 100_000)
     {
         _maxBuckets = ValidateCapacity(maxBuckets, nameof(maxBuckets));
@@ -55,6 +55,14 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
         _maxSuppressions = ValidateCapacity(maxSuppressions, nameof(maxSuppressions));
         _maxEvents = ValidateCapacity(maxEvents, nameof(maxEvents));
     }
+
+    public InMemoryVerificationGuardStore(VerificationStoreCapacity capacity)
+        : this((capacity ?? throw new ArgumentNullException(nameof(capacity))).MaxBuckets,
+            capacity.MaxPermits, capacity.MaxSuppressions, capacity.MaxEvents) { }
+
+    internal bool MatchesCapacity(VerificationStoreCapacity capacity) =>
+        _maxBuckets == capacity.MaxBuckets && _maxPermits == capacity.MaxPermits &&
+        _maxSuppressions == capacity.MaxSuppressions && _maxEvents == capacity.MaxEvents;
 
     private static int ValidateCapacity(int value, string name)
     {
@@ -86,8 +94,13 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
             // Check every bound before consuming any quota. Refuse to send rather than silently evict live state.
             int missing = reservation.SendBuckets.Count(b => !_counters.ContainsKey(b.Fingerprint));
             if (_counters.Count + missing > _maxBuckets || _permits.Count >= _maxPermits ||
-                _events + reservation.SendBuckets.Count > _maxEvents ||
-                _permits.ContainsKey(reservation.PermitId))
+                _events + reservation.SendBuckets.Count > _maxEvents)
+            {
+                Sweep(now, true);
+                missing = reservation.SendBuckets.Count(b => !_counters.ContainsKey(b.Fingerprint));
+            }
+            if (_counters.Count + missing > _maxBuckets || _permits.Count >= _maxPermits ||
+                _events + reservation.SendBuckets.Count > _maxEvents || _permits.ContainsKey(reservation.PermitId))
                 return new VerificationAdmission(VerificationDecision.StoreUnavailable);
 
             _permits.Add(reservation.PermitId, new Permit(reservation, now + reservation.FeedbackLifetime));

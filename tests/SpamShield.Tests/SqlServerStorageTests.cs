@@ -92,6 +92,29 @@ public sealed class SqlServerStorageTests
     private static string Wrong(string code) => code == "00000000" ? "11111111" : "00000000";
 
     [Fact]
+    public void ConfiguredCapacityAndSustainedBudgetPersistAcrossWorkers()
+    {
+        var f = new Fixture();
+        f.GuardOptions.SustainedApplicationQuota = new VerificationQuota(2, TimeSpan.FromDays(1));
+        f.GuardOptions.StoreCapacity = new VerificationStoreCapacity(maxPermits: 2, maxSuppressions: 4);
+        Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
+        Assert.True(f.Worker().Guard.TryAcquire(Request("two@example.org")).CanSend);
+        Assert.Equal(VerificationDimension.SustainedApplication, f.Worker().Guard.TryAcquire(Request("three@example.org")).Dimension);
+        f.Now = Start.AddDays(1);
+        Assert.True(f.Worker().Guard.TryAcquire(Request("three@example.org")).CanSend);
+        f.GuardOptions.StoreCapacity = new VerificationStoreCapacity(maxPermits: 3, maxSuppressions: 4);
+        Assert.Equal(VerificationDecision.StoreUnavailable, f.Worker().Guard.TryAcquire(Request()).Decision);
+    }
+
+    [Fact]
+    public void SqlRejectsCapacityBeyondSnapshotBudget()
+    {
+        var f = new Fixture();
+        f.GuardOptions.StoreCapacity = new VerificationStoreCapacity(maxPermits: 1_000_000);
+        Assert.Throws<ArgumentException>(() => f.Worker());
+    }
+
+    [Fact]
     public void QuotasPersistAcrossRecreatedServicesAndExpireAtBoundary()
     {
         var f = new Fixture();

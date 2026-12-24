@@ -91,6 +91,7 @@ public sealed class ShieldOptions
     public int ReviewThreshold { get; set; } = 35;
     public int RegistrationsPerWindow { get; set; } = 10;
     public TimeSpan VelocityWindow { get; set; } = TimeSpan.FromMinutes(5);
+    public int Ipv6PrefixLength { get; set; } = 64;
     public int MaxTrackedIps { get; set; } = 10_000;
     public TimeSpan RecentDomainAge { get; set; } = TimeSpan.FromDays(14);
     public IEnumerable<string> AdditionalDisposableDomains { get; set; } = Array.Empty<string>();

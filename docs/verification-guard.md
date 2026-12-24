@@ -14,7 +14,7 @@ dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj
 In the host project, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.VerificationGuard --version 0.7.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.VerificationGuard --version 0.8.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET Standard 2.1. The host must use a supported compatible runtime; older .NET Framework applications cannot consume this target directly.
@@ -52,7 +52,7 @@ await SendVerificationEmailOnceAsync(request.Email, permit.PermitId!.Value);
 return GenericVerificationResponse();
 ```
 
-Use trusted proxy configuration when deriving the IP. Obtain session and tenant identifiers from validated, server-controlled context; never directly trust client-supplied values. The address passed to the guard must also be the actual recipient used by the mail sender. Keep permit identifiers internal. A permit is not a verification code and does not prove identity or delivery. Do not create an active account until actual verification succeeds.
+Use trusted proxy configuration when deriving the IP. By default, a trusted IP is required even if a session ID is provided. If a trusted IP genuinely cannot be obtained, explicitly opt into session-only admission with AllowSessionOnlySource (or disable RequireTrustedSource for a separately protected internal flow); freely issued sessions are not a substitute for network limits. Obtain session and tenant identifiers from validated, server-controlled context; never directly trust client-supplied values. The address passed to the guard must also be the actual recipient used by the mail sender. Keep permit identifiers internal. A permit is not a verification code and does not prove identity or delivery. Do not create an active account until actual verification succeeds.
 
 The reservation consumes the budget immediately. Do not automatically refund it when a send fails, or reuse a permit for another send. An ambiguous mail-provider timeout may already have delivered the email; the host needs its own idempotent dispatch strategy. Exceptions or unavailable storage must not result in sending without a permit.
 
@@ -60,9 +60,9 @@ The reservation consumes the budget immediately. Do not automatically refund it 
 
 The guard checks rolling budgets across multiple dimensions. All must allow a request before a permit is issued:
 
-- Recipient and server session within the selected scope.
-- Source IP across the application, so changing addresses or tenants does not reset that source's budget.
-- Scope and application-wide budget.
+- Recipient and server session within the selected scope. Consumer Gmail plus tags and username dots (including googlemail.com) share a recipient budget by default. Exact recipient addresses still drive delivery and feedback; no account identity is inferred. Other domains preserve dots and plus tags unless the operator explicitly verifies plus-address semantics and lists the domain in PlusAliasDomains. GroupGmailAliases can disable the consumer Gmail rule. [Google documents Gmail dots](https://support.google.com/mail/answer/7436150) and [plus aliases](https://support.google.com/mail/answer/22370).
+- Source across the application, with IPv4-mapped addresses mapped to IPv4, normal IPv4 keyed per IP and IPv6 grouped by /64 by default. Ipv6PrefixLength is configurable from 32 to 128. Shared networks can include multiple legitimate users. A source changing networks may still evade this bucket; other layers matter.
+- Scope and application-wide burst budget, plus an independent sustained application budget (default 8,000 admissions per rolling 24 hours). The default 120/minute application quota remains a burst limit, not a promise of continuous throughput.
 - Optional explicitly configured email local-part prefix families within a domain and scope. These are rate limits, not evidence that any one address is fake.
 
 The defaults are illustrative and not inferred from any production environment. Choose thresholds with representative legitimate traffic in staging; pay special attention to shared networks, multi-tenant deployments, legitimate bursts and the application-wide budget. The detector's Monitor mode does not turn off the guard. The guard itself consumes permits and enforces quotas whenever invoked; use a shadow decision path with a separate store during evaluation.
@@ -88,7 +88,9 @@ Feedback is correlated by permit ID and exact normalized recipient within its or
 
 ## State, capacity and deployment
 
-The supplied in-memory store uses bounded, atomic rolling state. Capacity exhaustion declines new admissions rather than evicting valid rate history to accept a new send. Monitor StoreUnavailable and plan capacity for legitimate peak traffic and retained permits. Pressure while recording feedback can conservatively pause new sends until capacity is available.
+The supplied in-memory store uses bounded, atomic rolling state. StoreCapacity defaults to 32,000 counter buckets, 20,000 retained permits, 20,000 recipient suppressions and 100,000 timestamp events. For the built-in default store and SQL adapter, construction checks that the smaller of the two application quota bounds covers retained permits for the feedback lifetime and suppressions for the combined feedback and suppression lifetimes. Thus a configured 8,000/day with two 24-hour lifetimes reserves enough permit and suppression slots. The daily limit is a deliberate application-wide availability/cost tradeoff, not a per-user fairness guarantee. Set it using measured legitimate and abusive load and alert well before the daily budget or storage is exhausted. Other counter/event bounds and other components can still saturate, especially with custom policies; test under worst-case load. Explicitly supplied custom stores are responsible for their own capacity validation. Capacity exhaustion declines new admissions rather than evicting valid rate history to accept a new send. Monitor StoreUnavailable and plan capacity for legitimate peak traffic and retained permits. Pressure while recording feedback can conservatively pause new sends until capacity is available.
+
+Policy upgrade: this preview changes network and mailbox budget keys and adds a sustained budget. Never mix old and new workers against the same state. Old keys and permits are not automatically migrated. Existing SQL snapshots contain the original capacity values and reject mismatched configuration; coordinate a controlled migration or a fresh non-production deployment, not a live reset. See [SQL Server storage](sqlserver-storage.md).
 
 State and the default random fingerprint secret are process-local and lost on restart. Scaling to multiple workers requires a shared implementation of IVerificationGuardStore with a stable cryptographically random secret supplied through protected configuration, consistent quotas, expiry, atomic reservation of all budgets, and idempotent feedback, including across simultaneous requests. Do not claim global throttling if each replica has independent state. Coordinate secret rotation with state migration or expiry. Do not log or expose fingerprint keys or stored digests.
 
