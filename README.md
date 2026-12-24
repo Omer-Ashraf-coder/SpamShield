@@ -76,7 +76,7 @@ See [verification challenges](docs/verification-challenges.md) for the integrati
 
 **SpamShield.SqlServer** can persist the guard's send quotas, bounce suppression, permits and the challenge service's redemption state in a shared SQL Server database. It uses an application's approved SQL Server ADO.NET provider, stable protected keys and transactionally locked, size-bounded authenticated snapshots. It does not persist the core detector's advisory IP velocity state or the host's accounts or dispatch records.
 
-The adapter is a preview designed for modest measured traffic. No live SQL Server deployment has been validated by the offline tests. See [SQL Server storage](docs/sqlserver-storage.md) for required provisioning, performance and security limitations, a real-database staging probe and release gates.
+The adapter is experimental and designed for modest measured traffic. New staging deployments can opt into indexed guard records with CreateIndexedGuard; the challenge store still uses its snapshot. The offline tests do not establish live SQL Server reliability. CI includes a disposable real-database gate. See [SQL Server storage](docs/sqlserver-storage.md) for required provisioning, performance and security limitations, a real-database staging probe and release gates.
 
 ## Optional CAPTCHA / bot challenge
 

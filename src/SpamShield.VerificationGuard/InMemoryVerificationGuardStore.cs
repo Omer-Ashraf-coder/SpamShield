@@ -4,7 +4,7 @@ namespace SpamShield.Verification;
 /// Thread-safe process-local reference store. Rolling windows are exact, admissions are atomic,
 /// and state is bounded. Use an atomic shared implementation for a multi-instance deployment.
 /// </summary>
-public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
+public sealed partial class InMemoryVerificationGuardStore : IVerificationGuardStore
 {
     private sealed class Counter
     {
@@ -94,14 +94,14 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
 
             // Check every bound before consuming any quota. Refuse to send rather than silently evict live state.
             int missing = reservation.SendBuckets.Count(b => !_counters.ContainsKey(b.Fingerprint));
-            if (_counters.Count + missing > _maxBuckets || _permits.Count >= _maxPermits ||
-                _events + reservation.SendBuckets.Count > _maxEvents)
+            if (_externalBuckets + _counters.Count + missing > _maxBuckets || _externalPermits + _permits.Count >= _maxPermits ||
+                _externalEvents + _events + reservation.SendBuckets.Count > _maxEvents)
             {
                 Sweep(now, true);
                 missing = reservation.SendBuckets.Count(b => !_counters.ContainsKey(b.Fingerprint));
             }
-            if (_counters.Count + missing > _maxBuckets || _permits.Count >= _maxPermits ||
-                _events + reservation.SendBuckets.Count > _maxEvents || _permits.ContainsKey(reservation.PermitId))
+            if (_externalBuckets + _counters.Count + missing > _maxBuckets || _externalPermits + _permits.Count >= _maxPermits ||
+                _externalEvents + _events + reservation.SendBuckets.Count > _maxEvents || _permits.ContainsKey(reservation.PermitId))
                 return new VerificationAdmission(VerificationDecision.StoreUnavailable);
 
             _permits.Add(reservation.PermitId, new Permit(reservation, now + reservation.FeedbackLifetime));
@@ -147,8 +147,8 @@ public sealed class InMemoryVerificationGuardStore : IVerificationGuardStore
                 if (counter == null) missing++;
                 additionalEvents++;
             }
-            if ((!_suppressed.ContainsKey(permit.Recipient) && _suppressed.Count >= _maxSuppressions) ||
-                _counters.Count + missing > _maxBuckets || _events + additionalEvents > _maxEvents)
+            if ((!_suppressed.ContainsKey(permit.Recipient) && _externalSuppressions + _suppressed.Count >= _maxSuppressions) ||
+                _externalBuckets + _counters.Count + missing > _maxBuckets || _externalEvents + _events + additionalEvents > _maxEvents)
             {
                 // Do not acknowledge partial feedback; let the authenticated host retry and alert.
                 MarkPressure(now);

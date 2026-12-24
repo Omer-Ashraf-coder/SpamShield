@@ -32,3 +32,27 @@ jobs:
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --sendgrid-feedback
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --verification-challenge
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --turnstile
+  sqlserver-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore pinned integration dependencies
+        run: dotnet restore tests/SpamShield.SqlServer.Integration --locked-mode
+      - name: Start disposable SQL Server
+        shell: bash
+        run: |
+          password="Aa1!$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          echo "SPAMSHIELD_SQL_TEST_PASSWORD=$password" >> "$GITHUB_ENV"
+          docker run -d --name spamshield-ci-sql -e ACCEPT_EULA=Y -e MSSQL_PID=Developer \
+            -e MSSQL_SA_PASSWORD="$password" -p 127.0.0.1:1433:1433 \
+            mcr.microsoft.com/mssql/server:2022-latest
+      - name: Run actual SQL Server integration checks
+        run: dotnet run --project tests/SpamShield.SqlServer.Integration -c Release --no-restore
+      - name: Remove disposable database container
+        if: always()
+        run: docker rm -f spamshield-ci-sql || true

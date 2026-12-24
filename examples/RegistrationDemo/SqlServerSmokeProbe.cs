@@ -14,7 +14,7 @@ namespace SpamShield.Examples;
 /// </summary>
 public static class SqlServerSmokeProbe
 {
-    public static async Task RunAsync(Func<DbConnection> createConnection, string freshTestDeploymentId)
+    public static async Task RunAsync(Func<DbConnection> createConnection, string freshTestDeploymentId, bool indexedGuard = false)
     {
         if (!freshTestDeploymentId.StartsWith("test-", StringComparison.Ordinal))
             throw new ArgumentException("Use a freshly provisioned test deployment ID beginning with test-.");
@@ -25,8 +25,12 @@ public static class SqlServerSmokeProbe
             IpQuota = new VerificationQuota(3, TimeSpan.FromMinutes(5)),
             ApplicationQuota = new VerificationQuota(100, TimeSpan.FromMinutes(1))
         };
-        SqlServerVerificationServices Worker() => new(createConnection, freshTestDeploymentId, guardKey,
-            challengeKey, options, commandTimeoutSeconds: 10);
+        SqlServerVerificationServices Create(byte[] key, VerificationGuardOptions guardOptions, ChallengeOptions? challengeOptions = null) =>
+            indexedGuard ? SqlServerVerificationServices.CreateIndexedGuard(createConnection, freshTestDeploymentId,
+                key, challengeKey, guardOptions, challengeOptions, commandTimeoutSeconds: 10)
+            : new SqlServerVerificationServices(createConnection, freshTestDeploymentId, key,
+                challengeKey, guardOptions, challengeOptions, commandTimeoutSeconds: 10);
+        SqlServerVerificationServices Worker() => Create(guardKey, options);
 
         // Fresh worker instances, fresh connections, a single shared IP quota.
         var source = IPAddress.Parse("192.0.2.20");
@@ -72,8 +76,7 @@ public static class SqlServerSmokeProbe
         Require(redemptions.Count(r => r == ChallengeVerificationStatus.Verified) == 1 &&
             redemptions.Count(r => r == ChallengeVerificationStatus.AlreadyVerified) == 11,
             "Concurrent redemption did not produce exactly one winner.");
-        var wrongKey = new SqlServerVerificationServices(createConnection, freshTestDeploymentId,
-            RandomNumberGenerator.GetBytes(32), challengeKey, options);
+        var wrongKey = Create(RandomNumberGenerator.GetBytes(32), options);
         Require(wrongKey.Guard.TryAcquire(request).Decision == VerificationDecision.StoreUnavailable,
             "Changed key silently reset live state.");
         Require(Worker().PruneExpired() == (true, true), "Maintenance failed.");
@@ -88,8 +91,7 @@ public static class SqlServerSmokeProbe
             ApplicationQuota = new VerificationQuota(100, TimeSpan.FromMinutes(1))
         };
         var newChallengeOptions = new ChallengeOptions { MaximumIssues = 2 };
-        var next = new SqlServerVerificationServices(createConnection, freshTestDeploymentId, guardKey, challengeKey,
-            newGuardOptions, newChallengeOptions, commandTimeoutSeconds: 10);
+        var next = Create(guardKey, newGuardOptions, newChallengeOptions);
         var migratedRequest = new VerificationRequest("migration-new@example.org", migrationSource);
         Require(next.Guard.TryAcquire(migratedRequest).Decision == VerificationDecision.StoreUnavailable,
             "Mismatched policy was silently accepted.");

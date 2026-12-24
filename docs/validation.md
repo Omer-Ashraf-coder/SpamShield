@@ -112,3 +112,12 @@ Validated the 0.9.0-preview.1 revision on .NET SDK 10.0.100:
 - NuGet vulnerability listing including transitive dependencies completed and reported no known vulnerable packages from the configured source at the time of the check.
 
 This addresses the worker-clock and policy-drift review findings within the built-in guard and challenge adapters. A database forward clock jump remains a time-source risk, and other modules (including Turnstile replay and provider timestamps) have separate time behavior. The SQL policy snapshot format intentionally rejects prior preview snapshots. Guard count-only migrations require matching windows, retention, identity and capacity; other changes need a separate reviewed migration. Existing challenge flows keep their original rules until expiration. These choices prevent unintentional loss of live protection but require coordinated deployment. All database tests use test doubles. Real database correctness, contention, snapshot performance, provider feedback and host integration remain release gates. This is not production approval.
+
+## 0.10.0-preview.1: indexed guard storage (experimental)
+
+Validated on .NET SDK 10.0.100:
+- Locked solution restore and Release build: successful, 0 warnings/errors.
+- Official xUnit runner: 377 passed, 0 failed/skipped, including indexed persistence regression, capacity, policy migration, differential, corruption, rollback and concurrency tests using a transactional test double (not a SQL emulator).
+- All seven NuGet packages produced. The separate SQL integration runner restores in locked mode and builds cleanly; NuGet's direct/transitive vulnerability audit reported no known vulnerabilities for that runner at the time of this check.
+- **Not executed locally:** actual SQL Server container integration. The new CI job exercises the database with both storage formats, independent connections/workers, challenge redemption, feedback, policy migration, lock timeout and an aborted transaction; it logs a small sequential latency sample. Check CI results before accepting this change.
+- **Still open:** indexed challenge flows, async persistence, realistic at-capacity latency/throughput, failure during commit (rather than a precommit abort), deployment-specific migration and host compatibility. The original snapshot store remains available. Experimental indexed guard storage is new-staging-only, not a production migration or a full resolution of review finding SS-06.

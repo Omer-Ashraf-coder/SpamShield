@@ -1,0 +1,135 @@
+using System.Diagnostics;
+using System.Net;
+using System.Security.Cryptography;
+using Microsoft.Data.SqlClient;
+using SpamShield.Examples;
+using SpamShield.SqlServer;
+using SpamShield.Verification;
+
+// Deliberately refuse any non-local endpoint. The CI job starts an ephemeral,
+// synthetic SQL Server. Never point this harness at a company database.
+string password = Environment.GetEnvironmentVariable("SPAMSHIELD_SQL_TEST_PASSWORD")
+    ?? throw new InvalidOperationException("Missing disposable SQL password.");
+string connectionString = new SqlConnectionStringBuilder
+{
+    DataSource = "127.0.0.1,1433",
+    InitialCatalog = "master",
+    UserID = "sa",
+    Password = password,
+    Encrypt = true,
+    TrustServerCertificate = true,
+    ConnectTimeout = 3
+}.ConnectionString;
+SqlConnection Connect() => new(connectionString);
+
+using (var connection = Connect())
+{
+    for (int i = 0; ; i++)
+    {
+        try { await connection.OpenAsync(); break; }
+        catch (SqlException) when (i < 60) { await Task.Delay(TimeSpan.FromSeconds(2)); }
+    }
+    // Unique ephemeral database; avoids touching master or existing state tables.
+    using var create = connection.CreateCommand();
+    string database = "SpamShieldTest_" + Guid.NewGuid().ToString("N");
+    create.CommandText = "CREATE DATABASE [" + database + "];";
+    await create.ExecuteNonQueryAsync();
+    connectionString = new SqlConnectionStringBuilder(connectionString) { InitialCatalog = database }.ConnectionString;
+}
+
+try
+{
+    using (var connection = Connect())
+    {
+        await connection.OpenAsync();
+        using var schema = connection.CreateCommand();
+        schema.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "schema.sql"));
+        await schema.ExecuteNonQueryAsync();
+        using var rows = connection.CreateCommand();
+        rows.CommandText = @"INSERT INTO dbo.SpamShieldState (DeploymentId, StateKind, Payload)
+VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('test-indexed',2,0x),
+       ('test-faults',1,0x),('test-faults',2,0x),('test-load',1,0x),('test-load',2,0x);";
+        await rows.ExecuteNonQueryAsync();
+    }
+
+    await SqlServerSmokeProbe.RunAsync(Connect, "test-snapshot");
+    await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);
+
+    byte[] guardKey = RandomNumberGenerator.GetBytes(32), challengeKey = RandomNumberGenerator.GetBytes(32);
+    var options = new VerificationGuardOptions { IpQuota = new(1, TimeSpan.FromMinutes(5)) };
+    SqlServerVerificationServices FaultWorker() => SqlServerVerificationServices.CreateIndexedGuard(Connect,
+        "test-faults", guardKey, challengeKey, options, commandTimeoutSeconds: 1);
+    var request = new VerificationRequest("fault@example.org", IPAddress.Parse("192.0.2.80"));
+
+    // Hold the exact header-row lock independently. No send may be admitted while locked.
+    using (var connection = Connect())
+    {
+        await connection.OpenAsync();
+        using var tx = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = "SELECT Payload FROM dbo.SpamShieldState WITH (UPDLOCK,HOLDLOCK) WHERE DeploymentId='test-faults' AND StateKind=1;";
+        await command.ExecuteScalarAsync();
+        Require(FaultWorker().Guard.TryAcquire(request).Decision == VerificationDecision.StoreUnavailable, "Lock timeout did not fail closed.");
+        tx.Rollback();
+    }
+    // Force a server-side failure after record writes, but before header update/commit.
+    // The trigger is test-only and must never be installed in a host database.
+    await Execute(@"CREATE TRIGGER dbo.SpamShieldTestAbort ON dbo.SpamShieldState AFTER UPDATE AS
+BEGIN
+IF EXISTS (SELECT 1 FROM inserted WHERE DeploymentId='test-faults' AND StateKind=1)
+    THROW 50002, 'Synthetic transaction abort', 1;
+END;");
+    Require(FaultWorker().Guard.TryAcquire(request).Decision == VerificationDecision.StoreUnavailable, "Database abort did not fail closed.");
+    await Execute("DROP TRIGGER dbo.SpamShieldTestAbort;");
+    Require(FaultWorker().Guard.TryAcquire(request).CanSend, "Failed transaction consumed quota or retained records.");
+    Require(FaultWorker().Guard.TryAcquire(request).Decision == VerificationDecision.RateLimited, "Committed quota missing.");
+
+    // Small measured baseline only; this is not a production p99 claim.
+    var loadOptions = new VerificationGuardOptions
+    {
+        IpQuota = new(1000, TimeSpan.FromMinutes(5)), ScopeQuota = new(1000, TimeSpan.FromMinutes(1)),
+        ApplicationQuota = new(1000, TimeSpan.FromMinutes(1))
+    };
+    var load = SqlServerVerificationServices.CreateIndexedGuard(Connect, "test-load", guardKey, challengeKey, loadOptions);
+    var times = new List<double>();
+    for (int i = 0; i < 100; i++)
+    {
+        var sw = Stopwatch.StartNew();
+        Require(load.Guard.TryAcquire(new VerificationRequest($"load{i}@example.org", IPAddress.Parse("192.0.2.81"))).CanSend,
+            "Synthetic load admission failed.");
+        times.Add(sw.Elapsed.TotalMilliseconds);
+    }
+    times.Sort();
+    Console.WriteLine($"Indexed SQL sequential baseline (100 admissions): p99={times[98]:F1} ms; not a capacity benchmark.");
+    Console.WriteLine("Real SQL Server integration checks passed.");
+}
+finally
+{
+    SqlConnection.ClearAllPools();
+    var builder = new SqlConnectionStringBuilder(connectionString);
+    string database = builder.InitialCatalog;
+    if (database.StartsWith("SpamShieldTest_", StringComparison.Ordinal))
+    {
+        builder.InitialCatalog = "master";
+        using var connection = new SqlConnection(builder.ConnectionString);
+        await connection.OpenAsync();
+        using var cleanup = connection.CreateCommand();
+        cleanup.CommandText = "ALTER DATABASE [" + database + "] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [" + database + "];";
+        await cleanup.ExecuteNonQueryAsync();
+    }
+}
+
+async Task Execute(string sql)
+{
+    using var connection = Connect();
+    await connection.OpenAsync();
+    using var command = connection.CreateCommand();
+    command.CommandText = sql;
+    await command.ExecuteNonQueryAsync();
+}
+
+static void Require(bool condition, string failure)
+{
+    if (!condition) throw new InvalidOperationException(failure);
+}

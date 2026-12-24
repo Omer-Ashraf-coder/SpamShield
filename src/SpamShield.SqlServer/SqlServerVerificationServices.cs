@@ -11,7 +11,7 @@ namespace SpamShield.SqlServer;
 /// </summary>
 public sealed class SqlServerVerificationServices
 {
-    private readonly GuardStore _guardStore;
+    private readonly ISqlGuardStore _guardStore;
     private readonly ChallengeStore _challengeStore;
     public SqlServerVerificationServices(Func<DbConnection> connectionFactory, string deploymentId,
         byte[] guardKey, byte[] challengeKey, VerificationGuardOptions? guardOptions = null,
@@ -19,9 +19,23 @@ public sealed class SqlServerVerificationServices
         : this(new SqlServerAtomicSnapshotStore(connectionFactory, commandTimeoutSeconds), deploymentId, guardKey,
             challengeKey, guardOptions, challengeOptions, null) { }
 
+    /// <summary>
+    /// Experimental indexed admission storage. Requires the updated schema and a new,
+    /// empty deployment ID. Do not switch a live snapshot deployment to this format.
+    /// The challenge store still uses its authenticated snapshot.
+    /// </summary>
+    public static SqlServerVerificationServices CreateIndexedGuard(Func<DbConnection> connectionFactory,
+        string deploymentId, byte[] guardKey, byte[] challengeKey, VerificationGuardOptions? guardOptions = null,
+        ChallengeOptions? challengeOptions = null, int commandTimeoutSeconds = 3)
+    {
+        var header = new SqlServerAtomicSnapshotStore(connectionFactory, commandTimeoutSeconds);
+        return new SqlServerVerificationServices(header, deploymentId, guardKey, challengeKey, guardOptions,
+            challengeOptions, null, new SqlServerIndexedGuardDatabase(header, commandTimeoutSeconds));
+    }
+
     internal SqlServerVerificationServices(IAtomicSnapshotStore store, string deploymentId,
         byte[] guardKey, byte[] challengeKey, VerificationGuardOptions? guardOptions,
-        ChallengeOptions? challengeOptions, Func<DateTimeOffset>? clock)
+        ChallengeOptions? challengeOptions, Func<DateTimeOffset>? clock, IIndexedGuardDatabase? indexedGuard = null)
     {
         if (string.IsNullOrEmpty(deploymentId) || deploymentId.Length > 64 ||
             deploymentId.Any(c => c is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or '_' or '-')))
@@ -38,9 +52,10 @@ public sealed class SqlServerVerificationServices
         // Conservative bound for the current binary snapshot encoding, including the envelope.
         long maxBytes = 256L + 64L * capacity.MaxBuckets + 208L * capacity.MaxPermits +
             56L * capacity.MaxSuppressions + 8L * capacity.MaxEvents;
-        if (maxBytes > SqlServerAtomicSnapshotStore.MaxPayloadBytes)
+        if (indexedGuard == null && maxBytes > SqlServerAtomicSnapshotStore.MaxPayloadBytes)
             throw new ArgumentException("Guard capacity exceeds SQL snapshot size budget.", nameof(guardOptions));
-        _guardStore = new GuardStore(store, deploymentId, guardKey, capacity);
+        _guardStore = indexedGuard == null ? new GuardStore(store, deploymentId, guardKey, capacity) :
+            new IndexedGuardStore(indexedGuard, deploymentId, guardKey, capacity);
         _challengeStore = new ChallengeStore(store, deploymentId, challengeKey);
         Guard = new VerificationGuard(guardOptions, _guardStore, guardKey, clock);
         Challenges = new VerificationChallengeService(Guard, challengeOptions, _challengeStore, challengeKey, clock);
@@ -86,11 +101,11 @@ public sealed class SqlServerVerificationServices
             throw new ArgumentException("Use a stable cryptographically random 32–128 byte key.", name);
     }
 
-    private static bool StorageError(Exception ex) =>
+    internal static bool StorageError(Exception ex) =>
         ex is DbException or IOException or InvalidDataException or TimeoutException or InvalidOperationException or ArgumentException or
             FormatException or OverflowException;
 
-    private sealed class GuardStore : IVerificationGuardStore
+    private sealed class GuardStore : ISqlGuardStore
     {
         private readonly IAtomicSnapshotStore _store;
         private readonly string _deployment;
@@ -108,13 +123,13 @@ public sealed class SqlServerVerificationServices
                 InMemoryVerificationGuardStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w));
         }
 
-        internal void Configure(VerificationGuard guard)
+        public void Configure(VerificationGuard guard)
         {
             _policy = guard.PolicyStamp();
             _bounceQuota = guard.BounceQuota;
         }
 
-        internal bool MatchesCapacity(VerificationStoreCapacity capacity) =>
+        public bool MatchesCapacity(VerificationStoreCapacity capacity) =>
             capacity.MaxBuckets == _capacity.MaxBuckets && capacity.MaxPermits == _capacity.MaxPermits &&
             capacity.MaxSuppressions == _capacity.MaxSuppressions && capacity.MaxEvents == _capacity.MaxEvents;
 
@@ -138,10 +153,10 @@ public sealed class SqlServerVerificationServices
             catch (Exception ex) when (StorageError(ex)) { return unavailable; }
         }
 
-        internal bool Migrate(string previousPolicy) =>
+        public bool Migrate(string previousPolicy) =>
             Apply((state, now) => { state.PruneExpired(now); return true; }, false, previousPolicy);
 
-        internal bool Prune() => Apply((state, now) => { state.PruneExpired(now); return true; }, false);
+        public bool Prune() => Apply((state, now) => { state.PruneExpired(now); return true; }, false);
 
         public VerificationAdmission TryReserve(VerificationReservation reservation) =>
             Apply((state, now) => state.TryReserve(new VerificationReservation(reservation.PermitId,
