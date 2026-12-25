@@ -131,3 +131,10 @@ Validated on .NET SDK 10.0.100:
 - All seven NuGet packages built and the offline SendGrid demo passed.
 
 Twilio documents retries for up to 24 hours; signature reuse is reported by a third-party integration, not established by the provider's own documentation. No real provider request was made. The bounded signature-age change accommodates either signature behavior, with durable permit correlation still required. Actual provider retry behavior, late first bounces, dispatch retention, and host-specific thresholds remain staging validation gates. The new default guard retention/capacity is intentionally incompatible with an initialized SQL deployment using older defaults; do not reset live state. Preserve the old explicit policy or coordinate a reviewed migration. Both GitHub checks were reported successful by the maintainer on the preceding indexed-storage PR, including real SQL Server smoke integration; no production-scale performance is established. Re-run both checks on this revision.
+
+## 0.12.0-preview.1 staging handoff
+
+- Locked restore and Release build succeeded using the .NET 10 SDK; official xUnit runner: 398 passed, zero failed or skipped.
+- All seven NuGet packages built; a clean package-only ASP.NET Core consumer restored from those artifacts and passed the same HTTP self-test as the project-reference demo (two synthetic dispatches, four withheld, identical public responses).
+- Bundled dataset SHA-256 matched the pinned provenance. SQL integration harness restored and compiled; new real database blanked-state checks still require the SQL CI job.
+- This validates the example and covered regression behavior, not actual host integration or production readiness. Independent follow-up review and the staging checklist remain release gates.

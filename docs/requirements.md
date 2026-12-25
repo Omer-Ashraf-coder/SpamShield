@@ -94,3 +94,7 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - The same quota rules and global capacity bounds shall apply even when unrelated rows are not hydrated. Policy, capacity, clock and format mismatch shall fail closed.
 - A failed database write or commit shall never authorize a send. Existing snapshot deployments shall not silently initialize the indexed format or vice versa.
 - A real SQL Server CI gate shall exercise both storage formats using synthetic data; production-scale latency and the host's database/provider compatibility remain separate acceptance gates.
+
+- After initial SQL state creation, a separately protected initialization seal must prevent an empty payload from silently resetting live protection; migration and authentic rollback remain explicit operational concerns.
+- Covered storage exceptions must produce unavailable/retryable results and optionally emit categorical, non-personal diagnostics.
+- The staging HTTP example must run without real credentials or outbound delivery, and pass against both project references and freshly built packages.

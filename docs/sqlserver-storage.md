@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o a
 From the host project:
 
 ```sh
-dotnet add package SpamShield.SqlServer --version 0.11.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SqlServer --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 Use an approved, supported SQL Server ADO.NET client compatible with the host (for example Microsoft.Data.SqlClient). The library itself has no dependency on a specific client package. Deploy on a supported .NET runtime; the package targets .NET 6 for compilation compatibility only.
@@ -34,6 +34,8 @@ VALUES ('test-example', 1, 0x), ('test-example', 2, 0x);
 ```
 
 3. Give the runtime database identity only the required SELECT and UPDATE access to its own verification-state data; do not give it DDL, INSERT or DELETE permissions for this table. Isolate different security trust boundaries in separate databases or enforce appropriate database-level access control. The deployment field alone is logical isolation, not a SQL authorization boundary.
+   The runtime also needs SELECT and INSERT (never UPDATE or DELETE) on `dbo.SpamShieldStateSeal`. Before migrating from earlier previews, stop and drain all writers, inspect existing rows and apply the revised schema under a migration identity. The migration backfills seals for nonempty rows on first installation; it cannot detect state already erased before migration. The seal prevents silent reinitialization when an initialized payload becomes empty, not rollback to a valid older authenticated payload. Do not remove the seal to recover from an error.
+
 4. Configure encrypted transport, authenticated server certificates, protected credentials, database encryption/backup protection and restricted access to logs. Use a dedicated fresh connection on every operation, outside unrelated ambient transactions. Do not add triggers to the state table. Normal affected-row reporting must be available.
 5. Generate and protect two independently generated random keys (32–128 bytes) for guard and challenge services. All workers in the same deployment need identical keys and effective policy, and the same database and deployment ID. The guard and challenge operations use the database UTC clock; the host and external provider integrations still require synchronized clocks. Do not generate new keys each time an app starts.
 

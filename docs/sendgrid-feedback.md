@@ -17,7 +17,7 @@ dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release -o art
 In the host application, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.SendGrid --version 0.11.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SendGrid --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 ## 1. Correlate the outgoing verification message

@@ -134,3 +134,7 @@ No package is automatically published.
 ## Limitations
 
 Contact analysis alone cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent domain/phone reputation database, distributed detector velocity counter or dashboard in this preview. The optional Turnstile adapter requires a Cloudflare widget and host integration; it provides a bot signal, not proof of personhood. The optional SQL Server adapter persists guard and challenge state only; it requires staging validation. The optional guard limits verification sends, not all registration or authentication endpoints. Its built-in storage is process-local. The optional challenge service provides registration email proof only when securely integrated with actual host delivery and authorized account activation. The host must implement authenticated provider feedback and additional endpoint protection. Do not estimate production accuracy from synthetic tests.
+
+## Start here for a staging integration
+
+Run the [ASP.NET Core HTTP example](examples/AspNetCoreDemo/README.md) to see the pre-send gate working end to end with a synthetic sender. Follow the [staging handoff checklist](docs/staging-handoff.md) before enabling it in a real application. This preview is not an approved production release.
