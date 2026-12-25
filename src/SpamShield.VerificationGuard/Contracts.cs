@@ -81,7 +81,7 @@ public sealed class VerificationEmailFamily
 public sealed class VerificationStoreCapacity
 {
     public VerificationStoreCapacity(int maxBuckets = 32_000, int maxPermits = 20_000,
-        int maxSuppressions = 20_000, int maxEvents = 100_000)
+        int maxSuppressions = 26_000, int maxEvents = 100_000)
     {
         MaxBuckets = Validate(maxBuckets, nameof(maxBuckets));
         MaxPermits = Validate(maxPermits, nameof(maxPermits));
@@ -117,7 +117,8 @@ public sealed class VerificationGuardOptions
     public bool AllowSessionOnlySource { get; set; }
     public VerificationQuota InvalidRecipientSourceQuota { get; set; } = new VerificationQuota(3, TimeSpan.FromMinutes(15));
     public TimeSpan RecipientSuppressionLifetime { get; set; } = TimeSpan.FromHours(24);
-    public TimeSpan PermitFeedbackLifetime { get; set; } = TimeSpan.FromHours(24);
+    /// <summary>How long an issued permit can receive correlated feedback. Includes a bounded retry allowance.</summary>
+    public TimeSpan PermitFeedbackLifetime { get; set; } = TimeSpan.FromHours(48);
     public bool RequireTrustedSource { get; set; } = true;
     public IEnumerable<VerificationEmailFamily> EmailFamilies { get; set; } = Array.Empty<VerificationEmailFamily>();
 }

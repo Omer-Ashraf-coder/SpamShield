@@ -28,10 +28,14 @@ public sealed class SendGridFeedbackProcessor
         if (options.MaximumEvents is < 1 or > 5_000)
             throw new ArgumentOutOfRangeException(nameof(options.MaximumEvents));
         if (options.MaximumSignatureAge < TimeSpan.FromSeconds(1) ||
-            options.MaximumSignatureAge > TimeSpan.FromHours(24))
+            options.MaximumSignatureAge > TimeSpan.FromHours(24) + TimeSpan.FromMinutes(5))
             throw new ArgumentOutOfRangeException(nameof(options.MaximumSignatureAge));
         if (options.MaximumFutureSkew < TimeSpan.Zero || options.MaximumFutureSkew > TimeSpan.FromMinutes(10))
             throw new ArgumentOutOfRangeException(nameof(options.MaximumFutureSkew));
+        // A valid signature is insufficient if the original permit expires before an
+        // immediate bounce can be retried. Late first bounces still require extra retention.
+        if (_guard.PermitFeedbackLifetime <= options.MaximumSignatureAge + options.MaximumFutureSkew)
+            throw new ArgumentException("Guard permit retention must exceed the signature age plus future skew.", nameof(guard));
         _maximumBodyBytes = options.MaximumBodyBytes;
         _maximumEvents = options.MaximumEvents;
         _maximumAge = options.MaximumSignatureAge;

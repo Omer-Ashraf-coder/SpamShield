@@ -320,6 +320,7 @@ public sealed class SqlServerStorageTests
     {
         var f = new Fixture();
         f.GuardOptions.SustainedApplicationQuota = new VerificationQuota(2, TimeSpan.FromDays(1));
+        f.GuardOptions.PermitFeedbackLifetime = TimeSpan.FromHours(24);
         f.GuardOptions.StoreCapacity = new VerificationStoreCapacity(maxPermits: 2, maxSuppressions: 4);
         Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
         Assert.True(f.Worker().Guard.TryAcquire(Request("two@example.org")).CanSend);
@@ -383,9 +384,12 @@ public sealed class SqlServerStorageTests
         Assert.Equal(VerificationDecision.SourceCoolingDown,
             f.Worker().Guard.TryAcquire(Request("third@example.org")).Decision);
         f.Now = Start.AddHours(24);
-        Assert.Equal(VerificationFeedbackStatus.UnknownPermit,
+        Assert.Equal(VerificationFeedbackStatus.Duplicate,
             f.Worker().Guard.RecordDelivery(permit, Recipient, Scope, VerificationDeliveryOutcome.PermanentRecipientNotFound));
         Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
+        f.Now = Start.AddHours(48);
+        Assert.Equal(VerificationFeedbackStatus.UnknownPermit,
+            f.Worker().Guard.RecordDelivery(permit, Recipient, Scope, VerificationDeliveryOutcome.PermanentRecipientNotFound));
     }
 
     [Fact]

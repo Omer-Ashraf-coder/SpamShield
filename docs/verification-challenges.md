@@ -15,7 +15,7 @@ dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release -o
 From a modern .NET host:
 
 ```sh
-dotnet add package SpamShield.Challenges --version 0.10.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.Challenges --version 0.11.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET 6 for compatibility. Use a supported runtime in production. No provider API or additional third-party package is required.

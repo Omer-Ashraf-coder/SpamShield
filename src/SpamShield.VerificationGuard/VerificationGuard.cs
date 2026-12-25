@@ -76,6 +76,9 @@ public sealed class VerificationGuard
         _clock = clock ?? StableProcessClock.Now;
     }
 
+    /// <summary>Effective permit retention captured when this guard was constructed.</summary>
+    public TimeSpan PermitFeedbackLifetime => _feedbackLifetime;
+
     public VerificationAdmission TryAcquire(VerificationRequest request)
     {
         if (request == null) throw new ArgumentNullException(nameof(request));

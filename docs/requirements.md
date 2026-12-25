@@ -51,6 +51,7 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Only an authenticated hard bounce with enhanced status 5.1.1 and a known verification dispatch may affect recipient suppression.
 - Use an opaque permit ID as provider metadata; derive the original scope from trusted host records rather than event metadata.
 - Ignore uncorrelated, mismatched, ambiguous, or transient events; ensure retries and replay cannot duplicate feedback.
+- Cover the documented 24-hour webhook retry period plus bounded margin by default without disabling cryptographic verification; reject a signing-window configuration incompatible with permit retention. Align dispatch-ledger retention with permit lifetime and test actual delayed first bounces for the intended deployment.
 - Return aggregate internal results without recipient addresses or raw provider payloads. Partial store failures must remain retryable.
 - Test with synthetic keys/events and no live mail-provider or application access.
 

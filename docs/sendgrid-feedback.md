@@ -17,7 +17,7 @@ dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release -o art
 In the host application, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.SendGrid --version 0.10.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SendGrid --version 0.11.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 ## 1. Correlate the outgoing verification message
@@ -99,7 +99,13 @@ return result.Decision switch
 
 If this endpoint also runs existing delivery analytics or handling, authenticate the raw bytes before any other processing. Reject invalid signatures generically. The adapter bounds JSON depth, event count and payload size, rejects duplicate top-level event-field names, and validates the complete batch structure before recording feedback. A valid signature does not make arbitrary event claims trustworthy for identity or account activation.
 
-The signing timestamp is the request header, not the timestamp of the individual event. Defaults permit a signing age of 15 minutes and future skew of two minutes. Align clocks, review the provider's retry behavior and tune the bounded acceptance window for your deployment; monitor stale events. Old signatures outside the allowed window are rejected even if otherwise valid. Inside the window, repeated deliveries cannot increment feedback twice for the same still-retained permit. Partial feedback storage failure yields a retryable result; the host should return a retryable status rather than acknowledge it as complete.
+The signing timestamp is the request header, not the timestamp of the individual event. [Twilio documents retries for up to 24 hours after the event](https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/twilio-sendgrid-event-webhook-overview#troubleshoot-the-event-webhook). [A third-party integration reports that retries may retain the original signature](https://nango.dev/docs/api-integrations/sendgrid/webhooks); the provider's own documentation does not establish signature reuse, and this behavior has not been verified with a real provider account.
+
+To tolerate either behavior, the default maximum signature age is 24 hours plus five minutes of margin, with two minutes of future skew. The age is bounded and can be configured shorter, not disabled. Signatures are still verified against trusted keys and exact bytes, and correlation and permit-level idempotency remain mandatory. A retained permit is marked once; replay after suppression expiry does not extend it. Older signatures outside the window are rejected. Partial storage failure yields a retryable result; the host must return a retryable status rather than acknowledge incomplete feedback.
+
+The default guard keeps opaque permit correlation for 48 hours from **permit issuance**, not from delivery or signing time. This accommodates ordinary prompt bounces, including delayed webhook delivery, but is not a guarantee for late first bounces. The processor rejects configurations whose guard permit lifetime is less than or equal to the signature age plus future skew. For deployments that receive substantially delayed bounces, measure delivery delays and independently configure sufficient permit and dispatch-ledger retention (within the guard's supported seven-day permit bound). Size the guard store for that policy, use the real shared store rather than local fallback, and retain the host's provider-account dispatch mapping for at least the matching permit lifetime. Alert on unmatched, expired or stale events rather than treating them as confirmed delivery. The wider signature window increases the time in which a captured authentic request can be replayed; bound endpoint request volume, restrict raw webhook access and keep idempotency durable. Never log raw bodies, signature headers or raw contact data.
+
+**Compatibility:** the new default retention and suppression capacity change the effective SQL guard policy. Existing initialized preview deployments must keep their explicitly pinned previous settings or plan a drained, reviewed migration; the count-only quota migration API does not change retention or capacity. Do not reset live state. A prior 24-hour guard lifetime requires a sufficiently shorter signature window if retained unchanged; that will not cover the documented full retry duration.
 
 ## 4. Feedback policy
 
