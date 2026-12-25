@@ -133,10 +133,9 @@ public sealed class DetectorTests
     }
 
     [Theory]
-    [InlineData("2025550100")]
+    [InlineData("+12025550100")]
     [InlineData("+1 (202) 555-0123")]
-    [InlineData("202.555.8000")]
-    [InlineData("2025551212")]
+    [InlineData("+12025550199")]
     public void NonPersonalNanpNumbersAreRejected(string phone)
     {
         var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
@@ -175,6 +174,10 @@ public sealed class DetectorTests
     [InlineData("2021234567")]
     [InlineData("2222222222")]
     [InlineData("9112345678")]
+    [InlineData("9825551234")]
+    [InlineData("2025550100")]
+    [InlineData("+12025558000")]
+    [InlineData("+12025551212")]
     public void UncertainNationalOrUnusualPhoneFormatsRecommendReview(string phone)
     {
         var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
@@ -183,6 +186,10 @@ public sealed class DetectorTests
     }
 
     [Theory]
+    [InlineData("(+1) 202-234-5678")]
+    [InlineData("(+44) 20 7946 0958")]
+    [InlineData("+1\u00a0202\u202f234\u00a05678")]
+    [InlineData("202\u2013234\u20135678")]
     [InlineData("212-234-5678 x12")]
     [InlineData("212-234-5678 ext. 12")]
     [InlineData("212/234/5678")]
@@ -191,6 +198,14 @@ public sealed class DetectorTests
     {
         var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
         Assert.Equal(SpamDecision.Allow, result.Decision);
+    }
+
+    [Fact]
+    public void ExplicitNationalNanpPolicyRejectsOnlyReservedFictionalRange()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AssumeNanpForNationalPhone = true });
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("u@example.org", "2025550100")).Decision);
+        Assert.Equal(SpamDecision.Review, detector.Analyze(new RegistrationContext("u@example.org", "2025550200")).Decision);
     }
 
     [Fact]
@@ -204,7 +219,7 @@ public sealed class DetectorTests
     [Fact]
     public void BadCellCannotBeHiddenByValidPhone()
     {
-        var result = Detector().Analyze(new RegistrationContext("u@example.org", "2022345678", "2025550199"));
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", "2022345678", "+12025550199"));
         Assert.Equal(SpamDecision.Reject, result.Decision);
     }
 
@@ -265,7 +280,7 @@ public sealed class DetectorTests
     [Fact]
     public void RecommendationsCapScoreAndDoNotLeakContactData()
     {
-        var result = Detector().Analyze(new RegistrationContext("private@example.org", "invalid", "2025550100"));
+        var result = Detector().Analyze(new RegistrationContext("private@example.org", "invalid", "+12025550100"));
         Assert.Equal(100, result.RiskScore);
         Assert.DoesNotContain(result.Findings, f => f.ToString()!.Contains("private@example.org"));
     }

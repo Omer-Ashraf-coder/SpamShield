@@ -41,7 +41,7 @@ public sealed class DomainIntelligenceCoreTests
     [Theory]
     [InlineData("invalid", null)]
     [InlineData("person@mailinator.com", null)]
-    [InlineData("person@example.org", "2025550100")]
+    [InlineData("person@example.org", "+12025550100")]
     public async Task HardLocalRejectSkipsNetworkProvider(string email, string? phone)
     {
         var provider = new Provider(() => throw new InvalidOperationException());

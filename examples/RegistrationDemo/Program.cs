@@ -138,7 +138,7 @@ var examples = new (string Name, RegistrationContext Request)[]
 {
     ("Ordinary format", new RegistrationContext("member@example.org", "2022345678", trustedClientIp: IPAddress.Parse("192.0.2.1"))),
     ("Disposable domain", new RegistrationContext("member@throwaway.example", "2022345678", trustedClientIp: IPAddress.Parse("192.0.2.2"))),
-    ("Non-personal number", new RegistrationContext("member@example.org", "2025550100", trustedClientIp: IPAddress.Parse("192.0.2.3"))),
+    ("Non-personal number", new RegistrationContext("member@example.org", "+12025550100", trustedClientIp: IPAddress.Parse("192.0.2.3"))),
     ("Related domain", new RegistrationContext("member@watch42.example", "2022345678", trustedClientIp: IPAddress.Parse("192.0.2.4"))),
     ("Invalid email", new RegistrationContext("invalid", "2022345678", trustedClientIp: IPAddress.Parse("192.0.2.5")))
 };

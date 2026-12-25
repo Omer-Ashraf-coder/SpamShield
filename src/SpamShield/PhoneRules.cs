@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace SpamShield;
@@ -12,12 +13,29 @@ internal static class PhoneRules
     private static readonly Regex Extension = new Regex(@"\s*(?:ext\.?|x|#)\s*[0-9]{1,8}$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    public static PhoneStatus Check(string? raw)
+    public static PhoneStatus Check(string? raw, bool assumeNanpForNational = false)
     {
         if (raw is null) return PhoneStatus.Missing;
         if (raw.Length > 40 || raw.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0) return PhoneStatus.Invalid;
         if (string.IsNullOrWhiteSpace(raw)) return PhoneStatus.Missing;
-        var input = Extension.Replace(raw.Trim(), "");
+        // Normalize presentation characters only. Never normalize arbitrary letters or controls.
+        var formatted = new StringBuilder(raw.Length);
+        foreach (char c in raw)
+        {
+            if (char.IsControl(c)) return PhoneStatus.Invalid;
+            var category = char.GetUnicodeCategory(c);
+            formatted.Append(category == UnicodeCategory.SpaceSeparator ? ' ' :
+                category == UnicodeCategory.DashPunctuation || c == '\u2212' ? '-' : c);
+        }
+        var input = Extension.Replace(formatted.ToString().Trim(), "");
+        // Common parenthesized international calling-code presentation: (+1), (+44).
+        if (input.StartsWith("(+", StringComparison.Ordinal))
+        {
+            int close = input.IndexOf(')');
+            if (close >= 3 && close <= 5 &&
+                AllAsciiDigits(input.Substring(2, close - 2)))
+                input = input.Substring(1, close - 1) + input.Substring(close + 1);
+        }
         if (input.Length == 0) return PhoneStatus.Invalid;
 
         bool international = input[0] == '+' || input.StartsWith("00", StringComparison.Ordinal);
@@ -43,11 +61,21 @@ internal static class PhoneRules
 
         if (number.Length != 10 || number[0] < '2' || number[3] < '2')
             return explicitNanp ? PhoneStatus.Invalid : PhoneStatus.UncertainFormat;
-        // Keep the existing explicit NANP 555 exchange policy, not an ownership claim.
-        if (number.Substring(3, 3) == "555") return PhoneStatus.NonPersonalNanp;
+        // NANPA reserves 555-0100 through 555-0199 for fictional use; other
+        // 555 numbers are review signals. National formats may belong elsewhere.
+        if (number.Substring(3, 3) == "555")
+            return (explicitNanp || assumeNanpForNational) && number.Substring(6, 2) == "01"
+                ? PhoneStatus.NonPersonalNanp : PhoneStatus.UncertainFormat;
         if (AllSame(number) || number.Substring(1, 2) == "11")
             return PhoneStatus.UncertainFormat;
         return PhoneStatus.ValidFormat;
+    }
+
+    private static bool AllAsciiDigits(string number)
+    {
+        foreach (char c in number)
+            if (c < '0' || c > '9') return false;
+        return number.Length != 0;
     }
 
     private static bool AllSame(string number)
