@@ -28,6 +28,8 @@ public sealed class TurnstileResult
 
 public sealed class TurnstileOptions
 {
+    /// <summary>Optional bounded, thread-safe internal diagnostic callback. Receives no request data.</summary>
+    public Action<StorageDiagnostic>? OnStorageFailure { get; set; }
     /// <summary>Exact website hostnames, not URLs, wildcards or values taken from the request.</summary>
     public IEnumerable<string> AllowedHostnames { get; set; } = Array.Empty<string>();
     /// <summary>Expected widget action, chosen by the host, never from a request field.</summary>

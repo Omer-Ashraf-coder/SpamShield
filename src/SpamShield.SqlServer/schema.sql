@@ -18,6 +18,28 @@ END;
 -- VALUES ('staging-example', 1, 0x), ('staging-example', 2, 0x);
 -- Runtime principal needs only SELECT and UPDATE on this table, not DDL, INSERT or DELETE.
 
+-- Apply under the migration identity with all existing writers drained. Backfill
+-- nonempty rows only on initial installation, after reviewing existing state.
+-- The runtime must not have UPDATE/DELETE rights on this append-only marker.
+IF OBJECT_ID(N'dbo.SpamShieldStateSeal', N'U') IS NULL
+BEGIN
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+    CREATE TABLE dbo.SpamShieldStateSeal
+    (
+        DeploymentId varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        StateKind tinyint NOT NULL,
+        CONSTRAINT PK_SpamShieldStateSeal PRIMARY KEY (DeploymentId, StateKind),
+        CONSTRAINT FK_SpamShieldStateSeal_State FOREIGN KEY (DeploymentId, StateKind)
+            REFERENCES dbo.SpamShieldState (DeploymentId, StateKind)
+    );
+    INSERT INTO dbo.SpamShieldStateSeal (DeploymentId, StateKind)
+        SELECT DeploymentId, StateKind FROM dbo.SpamShieldState WHERE DATALENGTH(Payload) > 0;
+    COMMIT TRANSACTION;
+END;
+-- Runtime principal: SELECT and INSERT on dbo.SpamShieldStateSeal only.
+-- A blanked initialized header is rejected even if all child rows have expired.
+
 -- Opt-in indexed guard storage for NEW deployment IDs only. The kind=1
 -- header is still the transaction lock and format/policy fence.
 IF OBJECT_ID(N'dbo.SpamShieldGuardRecord', N'U') IS NULL

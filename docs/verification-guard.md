@@ -14,7 +14,7 @@ dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj
 In the host project, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.VerificationGuard --version 0.11.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.VerificationGuard --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET Standard 2.1. The host must use a supported compatible runtime; older .NET Framework applications cannot consume this target directly.

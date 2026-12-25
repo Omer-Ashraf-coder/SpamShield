@@ -16,18 +16,20 @@ internal sealed class IndexedGuardStore : ISqlGuardStore
     private readonly string _deployment;
     private readonly byte[] _key;
     private readonly VerificationStoreCapacity _capacity;
+    private readonly Action<StorageDiagnostic>? _diagnostics;
     private readonly AuthenticatedSnapshot _header;
     private string _policy = null!;
     private VerificationQuota _bounceQuota = null!;
 
     private sealed record Header(string Policy, DateTimeOffset Time, DateTimeOffset Pressure);
 
-    internal IndexedGuardStore(IIndexedGuardDatabase database, string deployment, byte[] key, VerificationStoreCapacity capacity)
+    internal IndexedGuardStore(IIndexedGuardDatabase database, string deployment, byte[] key, VerificationStoreCapacity capacity, Action<StorageDiagnostic>? diagnostics = null)
     {
         _database = database;
         _deployment = deployment;
         _key = key.ToArray();
         _capacity = capacity;
+        _diagnostics = diagnostics;
         _header = new AuthenticatedSnapshot(deployment, 1, key);
     }
 
@@ -120,7 +122,11 @@ internal sealed class IndexedGuardStore : ISqlGuardStore
                 return (result, WriteHeader(state));
             });
         }
-        catch (Exception ex) when (SqlServerVerificationServices.StorageError(ex)) { return unavailable; }
+        catch (Exception ex) when (SqlServerVerificationServices.StorageError(ex))
+        {
+            StorageFailures.Report(_diagnostics, StorageOperation.SqlIndexedGuard, ex);
+            return unavailable;
+        }
     }
 
     public bool Migrate(string previousPolicy) =>

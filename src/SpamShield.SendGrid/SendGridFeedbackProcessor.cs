@@ -13,6 +13,7 @@ public sealed class SendGridFeedbackProcessor
     private readonly int _maximumBodyBytes;
     private readonly int _maximumEvents;
     private readonly TimeSpan _maximumAge;
+    private readonly Action<StorageDiagnostic>? _diagnostics;
     private readonly TimeSpan _maximumFutureSkew;
 
     public SendGridFeedbackProcessor(VerificationGuard guard, IEnumerable<string> signingPublicKeys,
@@ -23,6 +24,7 @@ public sealed class SendGridFeedbackProcessor
         _resolveScope = resolveScope ?? throw new ArgumentNullException(nameof(resolveScope));
         _verifier = new SendGridSignatureVerifier(signingPublicKeys);
         options ??= new SendGridFeedbackOptions();
+        _diagnostics = options.OnStorageFailure;
         if (options.MaximumBodyBytes is < 1 or > 4_194_304)
             throw new ArgumentOutOfRangeException(nameof(options.MaximumBodyBytes));
         if (options.MaximumEvents is < 1 or > 5_000)
@@ -122,8 +124,11 @@ public sealed class SendGridFeedbackProcessor
                     default: ignored++; break;
                 }
             }
-            catch (TimeoutException) { unavailable++; }
-            catch (IOException) { unavailable++; }
+            catch (Exception ex) when (StorageFailures.IsKnown(ex))
+            {
+                StorageFailures.Report(_diagnostics, StorageOperation.SendGridDispatchLookup, ex);
+                unavailable++;
+            }
         }
 
         // Successful feedback is idempotent per permit, allowing retries after partial store failures.

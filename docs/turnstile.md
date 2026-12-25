@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.Turnstile/SpamShield.Turnstile.csproj -c Release -o a
 From the consuming project:
 
 ```sh
-dotnet add package SpamShield.Turnstile --version 0.11.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.Turnstile --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET 6 for framework compatibility. Run on a supported runtime. No other provider package or mandatory paid API is bundled.

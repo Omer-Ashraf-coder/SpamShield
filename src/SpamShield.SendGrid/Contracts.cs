@@ -5,6 +5,8 @@ namespace SpamShield.SendGrid;
 
 public sealed class SendGridFeedbackOptions
 {
+    /// <summary>Optional bounded, thread-safe internal diagnostic callback. Receives no request data.</summary>
+    public Action<StorageDiagnostic>? OnStorageFailure { get; set; }
     public int MaximumBodyBytes { get; set; } = 1_048_576;
     public int MaximumEvents { get; set; } = 1_000;
     /// <summary>Bounded signature age covering the provider retry window plus five minutes of margin.</summary>

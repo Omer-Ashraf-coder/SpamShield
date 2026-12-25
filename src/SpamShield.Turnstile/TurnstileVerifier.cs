@@ -20,6 +20,7 @@ public sealed class TurnstileVerifier : IDisposable
     private readonly TimeSpan _timeout;
     private readonly bool _includeIp;
     private readonly ITurnstileReplayStore _replays;
+    private readonly Action<StorageDiagnostic>? _diagnostics;
     private readonly HttpClient _client;
     private readonly Func<DateTimeOffset> _clock;
     private readonly SemaphoreSlim _concurrency;
@@ -67,6 +68,7 @@ public sealed class TurnstileVerifier : IDisposable
         _includeIp = options.IncludeRemoteIp;
         _attemptLimit = options.MaximumAttemptsPerMinute;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _diagnostics = options.OnStorageFailure;
         _replays = replayStore ?? new InMemoryTurnstileReplayStore();
         _concurrency = new SemaphoreSlim(options.MaximumConcurrentValidations, options.MaximumConcurrentValidations);
         _client = new HttpClient(handler ?? new SocketsHttpHandler
@@ -100,8 +102,11 @@ public sealed class TurnstileVerifier : IDisposable
             string fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token!)));
             TurnstileClaimStatus claim;
             try { claim = _replays.TryClaim(fingerprint, now); }
-            catch (Exception ex) when (ex is IOException or TimeoutException or InvalidDataException or System.Data.Common.DbException)
-            { return Result(TurnstileDecision.StoreUnavailable); }
+            catch (Exception ex) when (StorageFailures.IsKnown(ex))
+            {
+                StorageFailures.Report(_diagnostics, StorageOperation.TurnstileReplay, ex);
+                return Result(TurnstileDecision.StoreUnavailable);
+            }
             if (claim == TurnstileClaimStatus.AlreadyClaimed) return Result(TurnstileDecision.Replay);
             if (claim != TurnstileClaimStatus.Claimed) return Result(TurnstileDecision.StoreUnavailable);
             // Do not refund a claim after provider rejection, cancellation, or uncertain transport outcome.

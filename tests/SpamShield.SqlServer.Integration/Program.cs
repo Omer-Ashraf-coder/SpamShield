@@ -5,6 +5,7 @@ using Microsoft.Data.SqlClient;
 using SpamShield.Examples;
 using SpamShield.SqlServer;
 using SpamShield.Verification;
+using SpamShield.Challenges;
 
 // Deliberately refuse any non-local endpoint. The CI job starts an ephemeral,
 // synthetic SQL Server. Never point this harness at a company database.
@@ -48,7 +49,9 @@ try
         using var rows = connection.CreateCommand();
         rows.CommandText = @"INSERT INTO dbo.SpamShieldState (DeploymentId, StateKind, Payload)
 VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('test-indexed',2,0x),
-       ('test-faults',1,0x),('test-faults',2,0x),('test-load',1,0x),('test-load',2,0x);";
+       ('test-faults',1,0x),('test-faults',2,0x),('test-load',1,0x),('test-load',2,0x),
+       ('test-seal-snapshot',1,0x),('test-seal-snapshot',2,0x),
+       ('test-seal-indexed',1,0x),('test-seal-indexed',2,0x);";
         await rows.ExecuteNonQueryAsync();
     }
 
@@ -56,6 +59,28 @@ VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('tes
     await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);
 
     byte[] guardKey = RandomNumberGenerator.GetBytes(32), challengeKey = RandomNumberGenerator.GetBytes(32);
+    // Synthetic corruption under the migration principal: an initialized header
+    // must never be interpreted as a new deployment, even without child rows.
+    foreach (var deployment in new[] { "test-seal-snapshot", "test-seal-indexed" })
+    {
+        bool indexed = deployment == "test-seal-indexed";
+        var services = indexed
+            ? SqlServerVerificationServices.CreateIndexedGuard(Connect, deployment, guardKey, challengeKey)
+            : new SqlServerVerificationServices(Connect, deployment, guardKey, challengeKey);
+        var sealRequest = new VerificationRequest("seal@example.org", IPAddress.Parse("192.0.2.79"));
+        var issued = services.Challenges.TryIssue("synthetic-pending", sealRequest);
+        Require(issued.Status == ChallengeIssueStatus.Issued && issued.ChallengeId.HasValue, "Initial sealed challenge failed.");
+        var code = issued.TakeDeliveryCode() ?? throw new InvalidOperationException("Missing test code.");
+        // Deployment is one of two constant synthetic IDs above.
+        await Execute($"UPDATE dbo.SpamShieldState SET Payload=0x WHERE DeploymentId='{deployment}' AND StateKind=2;");
+        Require(services.Challenges.TryVerify("synthetic-pending", "default", "seal@example.org",
+            issued.ChallengeId!.Value, code) == ChallengeVerificationStatus.StoreUnavailable, "Blanked challenge was accepted.");
+        if (indexed) await Execute("DELETE FROM dbo.SpamShieldGuardRecord WHERE DeploymentId='test-seal-indexed';");
+        await Execute($"UPDATE dbo.SpamShieldState SET Payload=0x WHERE DeploymentId='{deployment}' AND StateKind=1;");
+        Require(services.Guard.TryAcquire(sealRequest).Decision == VerificationDecision.StoreUnavailable,
+            "Blanked guard was reinitialized.");
+    }
+
     var options = new VerificationGuardOptions { IpQuota = new(1, TimeSpan.FromMinutes(5)) };
     SqlServerVerificationServices FaultWorker() => SqlServerVerificationServices.CreateIndexedGuard(Connect,
         "test-faults", guardKey, challengeKey, options, commandTimeoutSeconds: 1);

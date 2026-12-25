@@ -4,6 +4,8 @@ namespace SpamShield.Challenges;
 
 public sealed class ChallengeOptions
 {
+    /// <summary>Optional bounded, thread-safe internal diagnostic callback. Receives no request data.</summary>
+    public Action<StorageDiagnostic>? OnStorageFailure { get; set; }
     public TimeSpan CodeLifetime { get; set; } = TimeSpan.FromMinutes(5);
     public TimeSpan FlowLifetime { get; set; } = TimeSpan.FromMinutes(20);
     public int MaximumFailedAttempts { get; set; } = 5;
