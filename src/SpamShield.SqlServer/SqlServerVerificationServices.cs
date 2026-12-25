@@ -54,9 +54,9 @@ public sealed class SqlServerVerificationServices
             56L * capacity.MaxSuppressions + 8L * capacity.MaxEvents;
         if (indexedGuard == null && maxBytes > SqlServerAtomicSnapshotStore.MaxPayloadBytes)
             throw new ArgumentException("Guard capacity exceeds SQL snapshot size budget.", nameof(guardOptions));
-        _guardStore = indexedGuard == null ? new GuardStore(store, deploymentId, guardKey, capacity) :
-            new IndexedGuardStore(indexedGuard, deploymentId, guardKey, capacity);
-        _challengeStore = new ChallengeStore(store, deploymentId, challengeKey);
+        _guardStore = indexedGuard == null ? new GuardStore(store, deploymentId, guardKey, capacity, guardOptions.OnStorageFailure) :
+            new IndexedGuardStore(indexedGuard, deploymentId, guardKey, capacity, guardOptions.OnStorageFailure);
+        _challengeStore = new ChallengeStore(store, deploymentId, challengeKey, challengeOptions?.OnStorageFailure);
         Guard = new VerificationGuard(guardOptions, _guardStore, guardKey, clock);
         Challenges = new VerificationChallengeService(Guard, challengeOptions, _challengeStore, challengeKey, clock);
         _guardStore.Configure(Guard);
@@ -101,9 +101,7 @@ public sealed class SqlServerVerificationServices
             throw new ArgumentException("Use a stable cryptographically random 32–128 byte key.", name);
     }
 
-    internal static bool StorageError(Exception ex) =>
-        ex is DbException or IOException or InvalidDataException or TimeoutException or InvalidOperationException or ArgumentException or
-            FormatException or OverflowException;
+    internal static bool StorageError(Exception ex) => StorageFailures.IsKnown(ex);
 
     private sealed class GuardStore : ISqlGuardStore
     {
@@ -111,14 +109,16 @@ public sealed class SqlServerVerificationServices
         private readonly string _deployment;
         private readonly PolicyBoundSnapshot<InMemoryVerificationGuardStore> _snapshot;
         private readonly VerificationStoreCapacity _capacity;
+        private readonly Action<StorageDiagnostic>? _diagnostics;
         private string _policy = null!;
         private VerificationQuota _bounceQuota = null!;
 
-        internal GuardStore(IAtomicSnapshotStore store, string deployment, byte[] key, VerificationStoreCapacity capacity)
+        internal GuardStore(IAtomicSnapshotStore store, string deployment, byte[] key, VerificationStoreCapacity capacity, Action<StorageDiagnostic>? diagnostics)
         {
             _store = store;
             _deployment = deployment;
             _capacity = capacity;
+            _diagnostics = diagnostics;
             _snapshot = new(deployment, 1, key, () => new InMemoryVerificationGuardStore(_capacity),
                 InMemoryVerificationGuardStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w));
         }
@@ -150,7 +150,11 @@ public sealed class SqlServerVerificationServices
                     return (result, _snapshot.Write(state, _policy));
                 });
             }
-            catch (Exception ex) when (StorageError(ex)) { return unavailable; }
+            catch (Exception ex) when (StorageError(ex))
+            {
+                StorageFailures.Report(_diagnostics, StorageOperation.SqlGuard, ex);
+                return unavailable;
+            }
         }
 
         public bool Migrate(string previousPolicy) =>
@@ -174,12 +178,14 @@ public sealed class SqlServerVerificationServices
         private readonly IAtomicSnapshotStore _store;
         private readonly string _deployment;
         private readonly PolicyBoundSnapshot<InMemoryVerificationChallengeStore> _snapshot;
+        private readonly Action<StorageDiagnostic>? _diagnostics;
         private string _policy = null!;
 
-        internal ChallengeStore(IAtomicSnapshotStore store, string deployment, byte[] key)
+        internal ChallengeStore(IAtomicSnapshotStore store, string deployment, byte[] key, Action<StorageDiagnostic>? diagnostics)
         {
             _store = store;
             _deployment = deployment;
+            _diagnostics = diagnostics;
             _snapshot = new(deployment, 2, key, () => new InMemoryVerificationChallengeStore(),
                 InMemoryVerificationChallengeStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w));
         }
@@ -201,7 +207,11 @@ public sealed class SqlServerVerificationServices
                     return (result, _snapshot.Write(state, _policy));
                 });
             }
-            catch (Exception ex) when (StorageError(ex)) { return unavailable; }
+            catch (Exception ex) when (StorageError(ex))
+            {
+                StorageFailures.Report(_diagnostics, StorageOperation.SqlChallenge, ex);
+                return unavailable;
+            }
         }
 
         internal bool Migrate(string previousPolicy) =>

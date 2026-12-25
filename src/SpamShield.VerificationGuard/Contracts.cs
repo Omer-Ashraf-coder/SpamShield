@@ -100,6 +100,8 @@ public sealed class VerificationStoreCapacity
 
 public sealed class VerificationGuardOptions
 {
+    /// <summary>Optional bounded, thread-safe internal diagnostic callback. Receives no request data.</summary>
+    public Action<StorageDiagnostic>? OnStorageFailure { get; set; }
     public VerificationQuota RecipientQuota { get; set; } = new VerificationQuota(3, TimeSpan.FromMinutes(15));
     public VerificationQuota IpQuota { get; set; } = new VerificationQuota(10, TimeSpan.FromMinutes(5));
     public VerificationQuota SessionQuota { get; set; } = new VerificationQuota(5, TimeSpan.FromMinutes(5));

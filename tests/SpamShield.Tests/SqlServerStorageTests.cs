@@ -94,6 +94,24 @@ public sealed class SqlServerStorageTests
     private static string Wrong(string code) => code == "00000000" ? "11111111" : "00000000";
 
     [Fact]
+    public void SqlAdapterReportsUnavailableStateWithoutDuplicateDiagnostics()
+    {
+        var f = new Fixture();
+        var diagnostics = new List<StorageDiagnostic>();
+        f.GuardOptions.OnStorageFailure = diagnostics.Add;
+        var worker = f.Worker(options: new ChallengeOptions { OnStorageFailure = diagnostics.Add });
+        f.Store.UnavailableKind = 1;
+        Assert.Equal(VerificationDecision.StoreUnavailable, worker.Guard.TryAcquire(Request()).Decision);
+        Assert.Single(diagnostics);
+        Assert.Equal(StorageOperation.SqlGuard, diagnostics[0].Operation);
+        Assert.Equal(StorageFailureKind.InvalidState, diagnostics[0].Kind);
+        f.Store.UnavailableKind = 2;
+        Assert.Equal(ChallengeIssueStatus.StoreUnavailable, worker.Challenges.TryIssue(Pending, Request()).Status);
+        Assert.Equal(2, diagnostics.Count);
+        Assert.Equal(StorageOperation.SqlChallenge, diagnostics[1].Operation);
+    }
+
+    [Fact]
     public void SkewedWorkersUseDatabaseTimeForIssuanceExpirationAndQuotas()
     {
         var f = new Fixture();

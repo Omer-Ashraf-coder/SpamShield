@@ -26,11 +26,13 @@ public sealed class VerificationGuard
     private readonly byte[] _key;
     private readonly IVerificationGuardStore _store;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly Action<StorageDiagnostic>? _diagnostics;
 
     public VerificationGuard(VerificationGuardOptions? options = null, IVerificationGuardStore? store = null,
         byte[]? fingerprintKey = null, Func<DateTimeOffset>? clock = null)
     {
         options ??= new VerificationGuardOptions();
+        _diagnostics = options.OnStorageFailure;
         _recipient = options.RecipientQuota ?? throw new ArgumentNullException(nameof(options.RecipientQuota));
         _ip = options.IpQuota ?? throw new ArgumentNullException(nameof(options.IpQuota));
         _session = options.SessionQuota ?? throw new ArgumentNullException(nameof(options.SessionQuota));
@@ -136,8 +138,11 @@ public sealed class VerificationGuard
                 return new VerificationAdmission(VerificationDecision.StoreUnavailable);
             return admission;
         }
-        catch (TimeoutException) { return new VerificationAdmission(VerificationDecision.StoreUnavailable); }
-        catch (IOException) { return new VerificationAdmission(VerificationDecision.StoreUnavailable); }
+        catch (Exception ex) when (StorageFailures.IsKnown(ex))
+        {
+            StorageFailures.Report(_diagnostics, StorageOperation.GuardAdmission, ex);
+            return new VerificationAdmission(VerificationDecision.StoreUnavailable);
+        }
     }
 
     /// <summary>
@@ -156,8 +161,11 @@ public sealed class VerificationGuard
         {
             return _store.RecordInvalidRecipient(permitId, Fingerprint("exact-recipient", scope, normalized), _clock());
         }
-        catch (TimeoutException) { return VerificationFeedbackStatus.StoreUnavailable; }
-        catch (IOException) { return VerificationFeedbackStatus.StoreUnavailable; }
+        catch (Exception ex) when (StorageFailures.IsKnown(ex))
+        {
+            StorageFailures.Report(_diagnostics, StorageOperation.GuardFeedback, ex);
+            return VerificationFeedbackStatus.StoreUnavailable;
+        }
     }
 
     // A policy stamp binds the actual captured settings, not mutable options or enumeration order.

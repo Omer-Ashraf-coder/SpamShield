@@ -18,6 +18,7 @@ public sealed class VerificationChallengeService
     private readonly int _maxFailures;
     private readonly int _maxIssues;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly Action<StorageDiagnostic>? _diagnostics;
     private readonly byte[] _key;
 
     public VerificationChallengeService(VerificationGuard guard, ChallengeOptions? options = null,
@@ -25,6 +26,7 @@ public sealed class VerificationChallengeService
     {
         _guard = guard ?? throw new ArgumentNullException(nameof(guard));
         options ??= new ChallengeOptions();
+        _diagnostics = options.OnStorageFailure;
         if (options.CodeLifetime < TimeSpan.FromSeconds(1) || options.CodeLifetime > TimeSpan.FromMinutes(15))
             throw new ArgumentOutOfRangeException(nameof(options.CodeLifetime));
         if (options.FlowLifetime < options.CodeLifetime || options.FlowLifetime > TimeSpan.FromHours(1))
@@ -83,8 +85,11 @@ public sealed class VerificationChallengeService
             return new ChallengeIssueResult(ChallengeIssueStatus.Issued, id, issued.ExpiresAt,
                 permit, code);
         }
-        catch (TimeoutException) { return new ChallengeIssueResult(ChallengeIssueStatus.StoreUnavailable); }
-        catch (IOException) { return new ChallengeIssueResult(ChallengeIssueStatus.StoreUnavailable); }
+        catch (Exception ex) when (StorageFailures.IsKnown(ex))
+        {
+            StorageFailures.Report(_diagnostics, StorageOperation.ChallengeIssue, ex);
+            return new ChallengeIssueResult(ChallengeIssueStatus.StoreUnavailable);
+        }
     }
 
     /// <summary>
@@ -108,8 +113,11 @@ public sealed class VerificationChallengeService
         {
             return _store.TryVerify(new ChallengeAttempt(challengeId, flow, binding, digest, _clock()));
         }
-        catch (TimeoutException) { return ChallengeVerificationStatus.StoreUnavailable; }
-        catch (IOException) { return ChallengeVerificationStatus.StoreUnavailable; }
+        catch (Exception ex) when (StorageFailures.IsKnown(ex))
+        {
+            StorageFailures.Report(_diagnostics, StorageOperation.ChallengeVerify, ex);
+            return ChallengeVerificationStatus.StoreUnavailable;
+        }
     }
 
     internal string PolicyStamp() => Fingerprint("challenge-policy-v2",
