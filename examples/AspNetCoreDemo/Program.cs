@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.RateLimiting;
@@ -18,12 +19,16 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = 429;
-    options.AddFixedWindowLimiter("registration", o =>
-    {
-        o.PermitLimit = 30;
-        o.Window = TimeSpan.FromMinutes(1);
-        o.QueueLimit = 0;
-    });
+    // Trusted remote network, never a caller-supplied header or form value.
+    options.AddPolicy("registration", context =>
+        RateLimitPartition.GetSlidingWindowLimiter(
+            context.Connection.RemoteIpAddress is IPAddress ip
+                ? NetworkIdentity.ForBudget(ip, 56).ToString() : "unknown",
+            _ => new SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = 30, Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6, QueueLimit = 0, AutoReplenishment = true
+            }));
 });
 builder.Services.AddSingleton(new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce }));
 builder.Services.AddSingleton(new VerificationGuard(new VerificationGuardOptions
@@ -82,6 +87,15 @@ try
     await Submit("another@example.org", "+12021234567", 2);
     await Submit("invalid@example.org", "not-a-phone", 2);
     await Submit("external@example.net", "+12022345678", 2);
+    // The loopback source has used six requests; exhaust its endpoint budget
+    // without issuing real or synthetic mail, then require a generic 429.
+    for (int i = 0; i < 24; i++)
+        await Submit($"external{i}@example.net", "+12022345678", 2);
+    using (var rateLimited = await client.PostAsJsonAsync("/registration/verification",
+        new RegistrationInput("external@example.net", "+12022345678", null)))
+        if (rateLimited.StatusCode != HttpStatusCode.TooManyRequests || sender.Count != 2)
+            throw new InvalidOperationException("Source rate limiter did not reject over-budget request.");
+    Console.WriteLine("Partitioned endpoint rate limit passed.");
     Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 4 withheld, identical public responses.");
 }
 finally
