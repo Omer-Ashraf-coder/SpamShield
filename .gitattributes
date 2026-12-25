@@ -1,0 +1,2 @@
+# Preserve pinned dataset provenance across Windows and Linux checkouts.
+src/SpamShield/Data/disposable_email_blocklist.txt text eol=lf

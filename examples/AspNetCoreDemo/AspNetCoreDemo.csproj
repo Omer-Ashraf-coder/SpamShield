@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UsePackedSpamShield)' != 'true'">
+    <ProjectReference Include="../../src/SpamShield/SpamShield.csproj" />
+    <ProjectReference Include="../../src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj" />
+    <ProjectReference Include="../../src/SpamShield.SendGrid/SpamShield.SendGrid.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsePackedSpamShield)' == 'true'">
+    <PackageReference Include="SpamShield" Version="[0.12.0-preview.1]" />
+    <PackageReference Include="SpamShield.VerificationGuard" Version="[0.12.0-preview.1]" />
+    <PackageReference Include="SpamShield.SendGrid" Version="[0.12.0-preview.1]" />
+  </ItemGroup>
+</Project>

@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Verify bundled dataset integrity
+        run: echo '030bd37a917771757663308ded87b6a01e9f1aeba9561e404cc61c31b18b253f  src/SpamShield/Data/disposable_email_blocklist.txt' | sha256sum --check
       - run: dotnet restore --locked-mode
       - run: dotnet build -c Release --no-restore
       - run: dotnet test -c Release --no-build --no-restore
@@ -32,6 +34,15 @@ jobs:
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --sendgrid-feedback
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --verification-challenge
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --turnstile
+      - run: dotnet run --project examples/AspNetCoreDemo -c Release --no-build --no-restore -- --self-test
+      - name: Verify HTTP integration using built NuGet packages
+        shell: bash
+        run: |
+          consumer="$(mktemp -d)"
+          cp examples/AspNetCoreDemo/{AspNetCoreDemo.csproj,Program.cs} "$consumer/"
+          cp Directory.Build.props "$consumer/"
+          dotnet restore "$consumer/AspNetCoreDemo.csproj" -p:UsePackedSpamShield=true --source "$PWD/artifacts" --packages "$consumer/nuget"
+          dotnet run --project "$consumer/AspNetCoreDemo.csproj" -p:UsePackedSpamShield=true -c Release --no-restore -- --self-test
   sqlserver-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
