@@ -1,5 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.Extensions.Options;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -7,9 +11,11 @@ using Microsoft.AspNetCore.RateLimiting;
 using SpamShield;
 using SpamShield.Verification;
 using SpamShield.SendGrid;
+using SpamShield.Dashboard;
 
 // Loopback-only teaching example. No real email, accounts, credentials or proxy trust.
 bool selfTest = args.Contains("--self-test", StringComparer.Ordinal);
+bool dashboardDemo = args.Contains("--dashboard", StringComparer.Ordinal);
 var builder = WebApplication.CreateBuilder(Array.Empty<string>());
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -19,6 +25,12 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = 429;
+    options.OnRejected = (rejection, _) =>
+    {
+        rejection.HttpContext.RequestServices.GetRequiredService<RegistrationAudit>()
+            .Record(AuditOutcome.RateLimited);
+        return ValueTask.CompletedTask;
+    };
     // Trusted remote network, never a caller-supplied header or form value.
     options.AddPolicy("registration", context =>
         RateLimitPartition.GetSlidingWindowLimiter(
@@ -30,35 +42,93 @@ builder.Services.AddRateLimiter(options =>
                 SegmentsPerWindow = 6, QueueLimit = 0, AutoReplenishment = true
             }));
 });
-builder.Services.AddSingleton(new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce }));
+// Explicit full-contact display for synthetic local preview data only.
+builder.Services.AddSingleton(new RegistrationAudit(includeContactDetails: true));
+builder.Services.AddSingleton(new SpamDetector(new ShieldOptions
+{
+    // Explicit enforcement for this synthetic test. Never auto-enable in an unknown host.
+    Mode = ShieldMode.Enforce,
+    AdditionalDisposableDomains = new[] { "disposable.example.org" }
+}));
 builder.Services.AddSingleton(new VerificationGuard(new VerificationGuardOptions
 {
     RecipientQuota = new VerificationQuota(2, TimeSpan.FromMinutes(15)),
     OnStorageFailure = d => Console.Error.WriteLine($"Storage unavailable: {d.Operation}/{d.Kind}")
 }));
 builder.Services.AddSingleton<FakeMailSender>();
+if (selfTest)
+{
+    // Exercise the protected mapping with real cookie authentication on the ephemeral test
+    // server. No login endpoint, test cookies or authentication policy are exposed in preview mode.
+    builder.Services.AddAuthentication("DashboardTest").AddCookie("DashboardTest", options =>
+    {
+        options.Events.OnRedirectToLogin = ctx =>
+        {
+            ctx.Response.StatusCode = 401;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = ctx =>
+        {
+            ctx.Response.StatusCode = 403;
+            return Task.CompletedTask;
+        };
+    });
+    builder.Services.AddAuthorization(options => options.AddPolicy("DashboardStaffTest",
+        policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationSecurityAdmin")));
+}
 var app = builder.Build();
+// Reject non-loopback Host names to reduce DNS-rebinding risk for the local preview.
+app.Use(async (context, next) =>
+{
+    if (context.Request.Host.Host is not ("127.0.0.1" or "localhost"))
+    {
+        context.Response.StatusCode = 400;
+        return;
+    }
+    await next(context);
+});
 app.UseRateLimiter();
+// Synthetic loopback-only demo. Real deployments must use MapProtectedDashboard with
+// the host's authenticated, authorized staff policy. Do not expose this demo externally.
+app.MapGet("/spamshield", DashboardPage.RenderResponse);
+if (selfTest)
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+    app.MapProtectedDashboard("/staff-test/spamshield", "DashboardStaffTest");
+}
 app.MapPost("/registration/verification", (RegistrationInput input, HttpContext context,
-    SpamDetector detector, VerificationGuard guard, FakeMailSender sender) =>
+    SpamDetector detector, VerificationGuard guard, FakeMailSender sender, RegistrationAudit audit) =>
 {
     // Demo only: allow synthetic recipients exclusively. Scope and source are server-owned.
     const string scope = "example-staging";
-    if (input.Email?.EndsWith("@example.org", StringComparison.OrdinalIgnoreCase) == true)
+    var registration = new RegistrationContext(input.Email, input.Phone, input.Cell,
+        context.Connection.RemoteIpAddress, scope);
+    if (input.Email?.EndsWith("@example.org", StringComparison.OrdinalIgnoreCase) == true ||
+        input.Email?.EndsWith("@disposable.example.org", StringComparison.OrdinalIgnoreCase) == true)
     {
-        var ip = context.Connection.RemoteIpAddress;
-        var risk = detector.Analyze(new RegistrationContext(input.Email, input.Phone, input.Cell, ip, scope));
-        if (risk.Decision == SpamDecision.Allow)
+        var risk = detector.Analyze(registration);
+        if (risk.Decision == SpamDecision.Reject)
+            audit.Record(AuditOutcome.Rejected, registration, risk);
+        else if (risk.Decision == SpamDecision.Review)
+            audit.Record(AuditOutcome.ReviewHeld, registration, risk);
+        else
         {
-            var permit = guard.TryAcquire(new VerificationRequest(input.Email, ip, scope: scope));
-            if (permit.CanSend) sender.Record(SendGridVerificationMetadata.Create(permit));
+            var permit = guard.TryAcquire(new VerificationRequest(input.Email, registration.TrustedClientIp, scope: scope));
+            if (permit.CanSend)
+            {
+                sender.Record(SendGridVerificationMetadata.Create(permit));
+                audit.Record(AuditOutcome.Admitted, registration, risk);
+            }
+            else audit.Record(AuditOutcome.SendDenied, registration, risk, permit.Decision);
         }
     }
+    else audit.Record(AuditOutcome.OutOfScope);
     // Same public response for risk decisions and quotas; details stay internal.
     return Results.Accepted(value: new { message = "If eligible, verification will be started." });
 }).RequireRateLimiting("registration");
 
-if (!selfTest)
+if (!selfTest && !dashboardDemo)
 {
     await app.RunAsync();
     return;
@@ -71,10 +141,10 @@ try
     using var client = new HttpClient { BaseAddress = new Uri(address) };
     var sender = app.Services.GetRequiredService<FakeMailSender>();
     string? expectedBody = null;
-    async Task Submit(string email, string phone, int expectedCount)
+    async Task Submit(string email, string phone, int expectedCount, string? cell = null)
     {
         using var response = await client.PostAsJsonAsync("/registration/verification",
-            new RegistrationInput(email, phone, null));
+            new RegistrationInput(email, phone, cell));
         string body = await response.Content.ReadAsStringAsync();
         expectedBody ??= body;
         if (response.StatusCode != HttpStatusCode.Accepted || body != expectedBody || sender.Count != expectedCount)
@@ -85,18 +155,75 @@ try
     await Submit("member@example.org", "+12022345678", 2);
     await Submit("member@example.org", "+12022345678", 2);
     await Submit("another@example.org", "+12021234567", 2);
-    await Submit("invalid@example.org", "not-a-phone", 2);
+    await Submit("invalid@example.org", "<script>alert(1)</script>", 2);
     await Submit("external@example.net", "+12022345678", 2);
-    // The loopback source has used six requests; exhaust its endpoint budget
+    await Submit("synthetic@disposable.example.org", "+12022345678", 2, "+12022345679");
+    await Submit("review@example.org", "+12025552345", 2);
+    if (dashboardDemo && !selfTest)
+    {
+        Console.WriteLine($"Dashboard (synthetic data): {address}/spamshield");
+        await app.WaitForShutdownAsync();
+        return;
+    }
+    // The loopback source has used eight requests; exhaust its endpoint budget
     // without issuing real or synthetic mail, then require a generic 429.
-    for (int i = 0; i < 24; i++)
+    for (int i = 0; i < 22; i++)
         await Submit($"external{i}@example.net", "+12022345678", 2);
     using (var rateLimited = await client.PostAsJsonAsync("/registration/verification",
         new RegistrationInput("external@example.net", "+12022345678", null)))
         if (rateLimited.StatusCode != HttpStatusCode.TooManyRequests || sender.Count != 2)
             throw new InvalidOperationException("Source rate limiter did not reject over-budget request.");
     Console.WriteLine("Partitioned endpoint rate limit passed.");
-    Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 4 withheld, identical public responses.");
+    var snapshot = app.Services.GetRequiredService<RegistrationAudit>().Snapshot();
+    if (snapshot.Counts[AuditOutcome.Admitted] != 2 ||
+        snapshot.Counts[AuditOutcome.Rejected] != 3 ||
+        snapshot.Counts[AuditOutcome.SendDenied] != 1 ||
+        snapshot.Counts[AuditOutcome.RateLimited] != 1 ||
+        snapshot.Counts[AuditOutcome.ReviewHeld] != 1 ||
+        snapshot.Counts[AuditOutcome.OutOfScope] != 23)
+        throw new InvalidOperationException("Incorrect dashboard enforcement counts.");
+    using var dashboard = await client.GetAsync("/spamshield?outcome=Rejected");
+    string page = await dashboard.Content.ReadAsStringAsync();
+    if (!dashboard.IsSuccessStatusCode || dashboard.Headers.CacheControl?.NoStore != true ||
+        !page.Contains("Disposable email address", StringComparison.Ordinal) ||
+        !page.Contains("Invalid phone number", StringComparison.Ordinal) ||
+        !page.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
+        !page.Contains("12022345678", StringComparison.Ordinal) ||
+        !page.Contains("12022345679", StringComparison.Ordinal) ||
+        page.Contains("<script>", StringComparison.Ordinal) ||
+        !page.Contains("&lt;script&gt;", StringComparison.Ordinal) ||
+        page.Contains("Outside demo</span>", StringComparison.Ordinal))
+        throw new InvalidOperationException("Dashboard filtering, contact display or security headers failed.");
+    Console.WriteLine("Dashboard: enforcement counts, full synthetic contacts, filtering and no-store passed.");
+    using var anonymous = await client.GetAsync("/staff-test/spamshield");
+    if (anonymous.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Anonymous dashboard access was not denied.");
+    async Task<HttpStatusCode> StaffStatus(string role)
+    {
+        var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get("DashboardTest");
+        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "synthetic"),
+            new Claim(ClaimTypes.Role, role) }, "DashboardTest");
+        // Mint a test ticket in process, not via a public endpoint.
+        string cookie = options.TicketDataFormat.Protect(new AuthenticationTicket(
+            new ClaimsPrincipal(identity), new AuthenticationProperties
+            {
+                IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(1)
+            }, "DashboardTest"));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/staff-test/spamshield");
+        request.Headers.Add("Cookie", options.Cookie.Name + "=" + cookie);
+        using var response = await client.SendAsync(request);
+        string staffBody = await response.Content.ReadAsStringAsync();
+        if (staffBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) !=
+                (role == "RegistrationSecurityAdmin"))
+            throw new InvalidOperationException("Protected contact details leaked or were missing.");
+        return response.StatusCode;
+    }
+    if (await StaffStatus("Customer") != HttpStatusCode.Forbidden ||
+        await StaffStatus("RegistrationSecurityAdmin") != HttpStatusCode.OK)
+        throw new InvalidOperationException("Staff dashboard role isolation failed.");
+    Console.WriteLine("Protected dashboard: anonymous=401, ordinary user=403, staff=200.");
+    Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 6 withheld before endpoint-budget test, identical public responses.");
 }
 finally
 {

@@ -145,3 +145,7 @@ Twilio documents retries for up to 24 hours; signature reuse is reported by a th
 - HTTP self-test passed using project references and a new consumer restored solely from the built NuGet packages; seven packages packed successfully. The per-source endpoint budget denied the over-limit request.
 - The SQL integration harness restored and compiled. New actual replay database checks require the GitHub SQL job; no SQL Server was available in the development workspace.
 - Independent provider/browser tests, intended host integration, state migration/recovery and concurrent sustained-load validation remain open. This is not a production approval.
+
+## Dashboard and enforcement reference
+
+The ASP.NET Core self-test now checks real synthetic hard rejections, a held review, guard denial, endpoint throttling, dashboard counts, default masking, full-contact opt-in, HTML escaping, filtering, no-store and the staff policy (anonymous 401, ordinary customer 403, authorized staff 200). Additional unit tests cover bounded audit eviction, expiry, concurrent counts and malformed contact masking, separate contact fields and full-contact bounds. The reference is not a durable audit log or a production rollout; test the actual host's authentication and role policy separately.
