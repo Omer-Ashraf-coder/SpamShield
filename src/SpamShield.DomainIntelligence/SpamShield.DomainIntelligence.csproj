@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <PackageId>SpamShield.DomainIntelligence</PackageId>
-    <Version>0.12.0-preview.1</Version>
+    <Version>0.13.0-preview.1</Version>
     <Description>Opt-in, bounded public RDAP and DNS domain intelligence for SpamShield.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>

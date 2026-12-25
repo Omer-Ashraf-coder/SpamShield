@@ -88,6 +88,8 @@ public sealed class ShieldOptions
     public ShieldMode Mode { get; set; } = ShieldMode.Monitor;
     public bool RequireEmail { get; set; } = true;
     public bool RequirePhone { get; set; }
+    /// <summary>Opt in only if the host knows national numbers are North American.</summary>
+    public bool AssumeNanpForNationalPhone { get; set; }
     public bool RejectKnownDisposableDomains { get; set; } = true;
     public int ReviewThreshold { get; set; } = 35;
     public int RegistrationsPerWindow { get; set; } = 10;

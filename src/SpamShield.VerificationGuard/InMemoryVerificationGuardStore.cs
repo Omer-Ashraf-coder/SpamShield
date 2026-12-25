@@ -48,8 +48,8 @@ public sealed partial class InMemoryVerificationGuardStore : IVerificationGuardS
     private DateTimeOffset _lastTime = DateTimeOffset.MinValue;
     private DateTimeOffset _pressureUntil = DateTimeOffset.MinValue;
 
-    public InMemoryVerificationGuardStore(int maxBuckets = 32_000, int maxPermits = 20_000,
-        int maxSuppressions = 26_000, int maxEvents = 100_000)
+    public InMemoryVerificationGuardStore(int maxBuckets = 80_000, int maxPermits = 20_000,
+        int maxSuppressions = 26_000, int maxEvents = 160_000)
     {
         _maxBuckets = ValidateCapacity(maxBuckets, nameof(maxBuckets));
         _maxPermits = ValidateCapacity(maxPermits, nameof(maxPermits));

@@ -17,6 +17,7 @@ public sealed class TurnstileSqlProtocolTests
     {
         internal Dictionary<string, long> Claims = new(StringComparer.Ordinal);
         internal long LastTime;
+        internal object DbClock = Start.UtcDateTime;
         internal int Capacity = 10;
         internal bool Missing;
         internal bool FailCommit;
@@ -135,6 +136,12 @@ public sealed class TurnstileSqlProtocolTests
         public override object ExecuteScalar()
         {
             var transaction = Check();
+            if (CommandText == "SELECT SYSUTCDATETIME();")
+            {
+                Assert.Contains("read-lock", _database.Calls);
+                _database.Calls.Add("clock");
+                return _database.DbClock;
+            }
             Assert.Contains("COUNT_BIG(*)", CommandText, StringComparison.Ordinal);
             if (CommandText.Contains("TokenDigest = @digest", StringComparison.Ordinal))
             {
@@ -216,7 +223,7 @@ public sealed class TurnstileSqlProtocolTests
     {
         var db = new Database();
         Assert.Equal(TurnstileClaimStatus.Claimed, Store(db).TryClaim(First, Start));
-        Assert.Equal(new[] { "open", "begin", "read-lock", "sweep", "exists", "count", "insert", "touch", "commit", "close" }, db.Calls);
+        Assert.Equal(new[] { "open", "begin", "read-lock", "clock", "sweep", "exists", "count", "insert", "touch", "commit", "close" }, db.Calls);
         Assert.Equal(Start.AddMinutes(10).UtcDateTime.Ticks, db.Claims[First]);
         Assert.Equal(Start.UtcDateTime.Ticks, db.LastTime);
     }
@@ -237,12 +244,44 @@ public sealed class TurnstileSqlProtocolTests
     {
         var db = new Database { Capacity = 1 };
         Assert.Equal(TurnstileClaimStatus.Claimed, Store(db).TryClaim(First, Start));
+        db.DbClock = Start.AddMinutes(9).UtcDateTime;
         Assert.Equal(TurnstileClaimStatus.Unavailable, Store(db).TryClaim(Second, Start.AddMinutes(9)));
         Assert.True(db.Claims.ContainsKey(First));
         Assert.Equal(TurnstileClaimStatus.AlreadyClaimed, Store(db).TryClaim(First, Start));
+        db.DbClock = Start.AddMinutes(10).UtcDateTime;
         Assert.Equal(TurnstileClaimStatus.Claimed, Store(db).TryClaim(Second, Start.AddMinutes(10)));
         Assert.False(db.Claims.ContainsKey(First));
         Assert.True(db.Claims.ContainsKey(Second));
+    }
+
+    [Fact]
+    public void WorkerClockSkewCannotChangeSharedExpiry()
+    {
+        var db = new Database();
+        Assert.Equal(TurnstileClaimStatus.Claimed, Store(db).TryClaim(First, Start.AddDays(1)));
+        Assert.Equal(Start.UtcDateTime.Ticks, db.LastTime);
+        Assert.Equal(Start.AddMinutes(10).UtcDateTime.Ticks, db.Claims[First]);
+        db.Calls.Clear();
+        db.DbClock = Start.AddMinutes(10).UtcDateTime;
+        Assert.Equal(TurnstileClaimStatus.Claimed, Store(db).TryClaim(Second, Start.AddDays(-1)));
+        Assert.False(db.Claims.ContainsKey(First));
+    }
+
+    [Fact]
+    public void PoisonedOrInvalidDatabaseClockFailsClosedAndEmitsDiagnostic()
+    {
+        var diagnostics = new List<StorageDiagnostic>();
+        var db = new Database { LastTime = Start.AddDays(1).UtcDateTime.Ticks };
+        var store = new SqlServerTurnstileReplayStore(db.CreateConnection, "test-db", 4, diagnostics.Add);
+        Assert.Equal(TurnstileClaimStatus.Unavailable, store.TryClaim(First, Start));
+        Assert.Equal(StorageFailureKind.InvalidState, Assert.Single(diagnostics).Kind);
+        Assert.DoesNotContain("sweep", db.Calls);
+        db.Calls.Clear();
+        db.LastTime = 0;
+        db.DbClock = DBNull.Value;
+        Assert.False(store.PruneExpired());
+        Assert.Equal(2, diagnostics.Count);
+        Assert.DoesNotContain("sweep", db.Calls);
     }
 
     [Fact]

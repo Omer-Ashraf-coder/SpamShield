@@ -404,6 +404,28 @@ public sealed class SendGridFeedbackTests
     }
 
     [Fact]
+    public void LargeAuthenticatedBatchFitsDefaultEventBudget()
+    {
+        using var f = new Fixture();
+        Guid id = f.Issue();
+        var events = Enumerable.Repeat<object>(new { @event = "open" }, 1_000).Append(Event(id)).ToArray();
+        var result = Submit(f, Batch(events));
+        Assert.Equal(SendGridFeedbackDecision.Accepted, result.Decision);
+        Assert.Equal(1_001, result.Events);
+        Assert.Equal(1, result.Recorded);
+        Assert.Equal(1_000, result.Ignored);
+        Assert.Equal(VerificationDecision.RecipientSuppressed, f.Check());
+    }
+
+    [Fact]
+    public void DefaultEventBudgetRemainsBounded()
+    {
+        using var f = new Fixture();
+        var events = Enumerable.Repeat<object>(new { @event = "open" }, 5_001).ToArray();
+        Assert.Equal(SendGridFeedbackDecision.TooManyEvents, Submit(f, Batch(events)).Decision);
+    }
+
+    [Fact]
     public void EmptyBatchIsAccepted()
     {
         using var f = new Fixture();

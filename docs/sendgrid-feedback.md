@@ -17,7 +17,7 @@ dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release -o art
 In the host application, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.SendGrid --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SendGrid --version 0.13.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 ## 1. Correlate the outgoing verification message
@@ -124,3 +124,5 @@ dotnet run --project examples/RegistrationDemo -c Release -- --sendgrid-feedback
 ```
 
 The demo uses an ephemeral synthetic signing key and reserved example data. It performs no network calls. It demonstrates rejected unsigned/invalid data, authenticated feedback, duplicate handling, and temporary suppression.
+
+The 0.13 default event count cap is 5,000 within the existing 1 MiB body ceiling. The count is still bounded, and events are authenticated before processing. The provider documents batches around 768 KB ([SendGrid event webhook overview](https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/twilio-sendgrid-event-webhook-overview)); no count cap guarantees every possible batch fits. Monitor oversized batches and handler latency; isolate and load-test actual signed webhook traffic. Consider durable queued feedback handling for larger deployments.

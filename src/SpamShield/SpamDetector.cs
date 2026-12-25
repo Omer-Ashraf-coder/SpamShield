@@ -13,6 +13,7 @@ public sealed class SpamDetector
     private readonly ShieldMode _mode;
     private readonly bool _requireEmail;
     private readonly bool _requirePhone;
+    private readonly bool _assumeNanp;
     private readonly bool _rejectDisposable;
     private readonly int _reviewThreshold;
     private readonly int _velocityThreshold;
@@ -39,6 +40,7 @@ public sealed class SpamDetector
         _mode = options.Mode;
         _requireEmail = options.RequireEmail;
         _requirePhone = options.RequirePhone;
+        _assumeNanp = options.AssumeNanpForNationalPhone;
         _rejectDisposable = options.RejectKnownDisposableDomains;
         _reviewThreshold = options.ReviewThreshold;
         _velocityThreshold = options.RegistrationsPerWindow;
@@ -136,8 +138,8 @@ public sealed class SpamDetector
                 findings.Add(new Finding(ReasonCode.RelatedWatchedDomain, 35));
         }
 
-        var phone = PhoneRules.Check(registration.Phone);
-        var cell = PhoneRules.Check(registration.Cell);
+        var phone = PhoneRules.Check(registration.Phone, _assumeNanp);
+        var cell = PhoneRules.Check(registration.Cell, _assumeNanp);
         if (_requirePhone && phone == PhoneStatus.Missing && cell == PhoneStatus.Missing)
             findings.Add(new Finding(ReasonCode.RequiredPhoneMissing, 100, true));
         if (phone == PhoneStatus.Invalid || cell == PhoneStatus.Invalid)

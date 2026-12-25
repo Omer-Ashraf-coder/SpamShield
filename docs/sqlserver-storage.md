@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o a
 From the host project:
 
 ```sh
-dotnet add package SpamShield.SqlServer --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SqlServer --version 0.13.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 Use an approved, supported SQL Server ADO.NET client compatible with the host (for example Microsoft.Data.SqlClient). The library itself has no dependency on a specific client package. Deploy on a supported .NET runtime; the package targets .NET 6 for compilation compatibility only.
@@ -95,7 +95,7 @@ Existing unexpired flows preserve their original expiration, failure and issue l
 
 ## Time authority
 
-Guard and challenge SQL transactions use the database's [SYSUTCDATETIME()](https://learn.microsoft.com/en-us/sql/t-sql/functions/sysutcdatetime-transact-sql) timestamp, not the clock of the worker that initiated the request. A database time regression is treated as unavailable storage, and the transaction is rolled back without accepting a code or advancing state. This requires synchronized, monitored database time. A large forward database-clock jump cannot reliably be distinguished from an idle interval using these snapshots alone; it can expire state early. Alert on clock drift and unexpected StoreUnavailable counts, and pause affected verification sends and account activation until the time source and state have been checked; do not bypass verification. Do not reset existing snapshots to recover from clock faults. Turnstile replay and provider timestamp behavior are separate modules and not modified by this change.
+Guard and challenge SQL transactions use the database's [SYSUTCDATETIME()](https://learn.microsoft.com/en-us/sql/t-sql/functions/sysutcdatetime-transact-sql) timestamp, not the clock of the worker that initiated the request. A database time regression is treated as unavailable storage, and the transaction is rolled back without accepting a code or advancing state. This requires synchronized, monitored database time. A large forward database-clock jump cannot reliably be distinguished from an idle interval using these snapshots alone; it can expire state early. Alert on clock drift and unexpected StoreUnavailable counts, and pause affected verification sends and account activation until the time source and state have been checked; do not bypass verification. Do not reset existing snapshots to recover from clock faults. The Turnstile SQL replay store also uses database UTC in the 0.13 preview; external provider timestamp validation still requires a synchronized host clock.
 
 ## Implementation and operating limits
 
@@ -151,3 +151,5 @@ Before production rollout:
 - Exercise pending record authorization, conditional durable account activation, authenticated provider feedback correlation, retention, monitoring, monitoring-to-enforcement rollout and operational recovery with independent review. Keep private business data and secrets outside the generic repository.
 
 The offline suite covers state semantics and simulated storage boundaries; real SQL integration and host staging remain release gates.
+
+The 0.13 guard policy adds sustained source/network dimensions and changes default counter capacity. Previous initialized guard headers are intentionally incompatible. New isolated staging namespaces are supported; existing deployments require reviewed state-preserving migration. Do not erase old state or provision a replacement namespace to bypass active limits.
