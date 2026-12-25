@@ -25,7 +25,8 @@ public enum ReasonCode
     DomainExplicitlyRejectsMail,
     DomainNotFound,
     DomainHasNoMailRoute,
-    DomainIntelligenceUnavailable
+    DomainIntelligenceUnavailable,
+    UncertainPhoneFormat
 }
 
 public sealed class Finding

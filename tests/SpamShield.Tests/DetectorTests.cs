@@ -161,12 +161,36 @@ public sealed class DetectorTests
     [InlineData("202-234-ABCD")]
     [InlineData("+1 202 234 567")]
     [InlineData("+0000000000")]
-    [InlineData("2021234567")]
+    [InlineData("+1 2021234567")]
     public void InvalidPhoneFormatsAreRejected(string phone)
     {
         var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
         Assert.Equal(SpamDecision.Reject, result.Decision);
         Assert.Contains(result.Findings, f => f.Code == ReasonCode.InvalidPhoneFormat);
+    }
+
+    [Theory]
+    [InlineData("020 7946 0958")]
+    [InlineData("0412 345 678")]
+    [InlineData("2021234567")]
+    [InlineData("2222222222")]
+    [InlineData("9112345678")]
+    public void UncertainNationalOrUnusualPhoneFormatsRecommendReview(string phone)
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
+        Assert.Equal(SpamDecision.Review, result.Decision);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UncertainPhoneFormat && !f.HardReject);
+    }
+
+    [Theory]
+    [InlineData("212-234-5678 x12")]
+    [InlineData("212-234-5678 ext. 12")]
+    [InlineData("212/234/5678")]
+    [InlineData("00442079460958")]
+    public void RecognizablePhonePresentationIsNotRejected(string phone)
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
+        Assert.Equal(SpamDecision.Allow, result.Decision);
     }
 
     [Fact]

@@ -142,6 +142,8 @@ public sealed class SpamDetector
             findings.Add(new Finding(ReasonCode.RequiredPhoneMissing, 100, true));
         if (phone == PhoneStatus.Invalid || cell == PhoneStatus.Invalid)
             findings.Add(new Finding(ReasonCode.InvalidPhoneFormat, 100, true));
+        if (phone == PhoneStatus.UncertainFormat || cell == PhoneStatus.UncertainFormat)
+            findings.Add(new Finding(ReasonCode.UncertainPhoneFormat, _reviewThreshold));
         if (phone == PhoneStatus.NonPersonalNanp || cell == PhoneStatus.NonPersonalNanp)
             findings.Add(new Finding(ReasonCode.NonPersonalNanpNumber, 90, true));
 
