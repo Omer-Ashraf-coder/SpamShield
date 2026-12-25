@@ -14,7 +14,7 @@ dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj
 In the host project, use the local or approved private feed:
 
 ```sh
-dotnet add package SpamShield.VerificationGuard --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.VerificationGuard --version 0.13.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET Standard 2.1. The host must use a supported compatible runtime; older .NET Framework applications cannot consume this target directly.
@@ -88,7 +88,7 @@ Feedback is correlated by permit ID and exact normalized recipient within its or
 
 ## State, capacity and deployment
 
-The supplied in-memory store uses bounded, atomic rolling state. StoreCapacity defaults to 32,000 counter buckets, 20,000 retained permits, 26,000 recipient suppressions and 100,000 timestamp events. For the built-in default store and SQL adapter, construction checks that the smaller of the two application quota bounds covers retained permits for the feedback lifetime and suppressions for the combined feedback and suppression lifetimes. The default 48-hour permit lifetime and 24-hour suppression lifetime at 8,000 admissions/day require up to 16,000 permit and 24,000 suppression slots, within the revised default capacities. Explicitly configure retention and capacity for later provider bounces and host requirements; changing either on existing SQL state requires a reviewed migration, not a reset. The daily limit is a deliberate application-wide availability/cost tradeoff, not a per-user fairness guarantee. Set it using measured legitimate and abusive load and alert well before the daily budget or storage is exhausted. Other counter/event bounds and other components can still saturate, especially with custom policies; test under worst-case load. Explicitly supplied custom stores are responsible for their own capacity validation. Capacity exhaustion declines new admissions rather than evicting valid rate history to accept a new send. Monitor StoreUnavailable and plan capacity for legitimate peak traffic and retained permits. Pressure while recording feedback can conservatively pause new sends until capacity is available.
+The supplied in-memory store uses bounded, atomic rolling state. StoreCapacity defaults to 80,000 counter buckets, 20,000 retained permits, 26,000 recipient suppressions and 160,000 timestamp events. For the built-in default store and SQL adapter, construction checks that the smaller of the two application quota bounds covers retained permits for the feedback lifetime and suppressions for the combined feedback and suppression lifetimes. The default 48-hour permit lifetime and 24-hour suppression lifetime at 8,000 admissions/day require up to 16,000 permit and 24,000 suppression slots, within the revised default capacities. Explicitly configure retention and capacity for later provider bounces and host requirements; changing either on existing SQL state requires a reviewed migration, not a reset. The daily limit is a deliberate application-wide availability/cost tradeoff, not a per-user fairness guarantee. Set it using measured legitimate and abusive load and alert well before the daily budget or storage is exhausted. Other counter/event bounds and other components can still saturate, especially with custom policies; test under worst-case load. Explicitly supplied custom stores are responsible for their own capacity validation. Capacity exhaustion declines new admissions rather than evicting valid rate history to accept a new send. Monitor StoreUnavailable and plan capacity for legitimate peak traffic and retained permits. Pressure while recording feedback can conservatively pause new sends until capacity is available.
 
 Policy upgrade: the SQL adapter binds each row to an authenticated policy stamp and supports authorized quota-count changes with existing history preserved. Windows, retention, capacity and identity changes need a separately reviewed migration. Old preview snapshot formats are incompatible; use fresh non-production state for this preview, not a live reset. See [SQL Server storage](sqlserver-storage.md).
 
@@ -103,3 +103,10 @@ dotnet run --project examples/RegistrationDemo -c Release -- --verification-guar
 ```
 
 The demonstration uses reserved addresses, consumes a sample source budget, then simulates authenticated invalid-recipient feedback. It makes no network calls.
+
+
+### Sustained source protection (0.13 preview)
+
+Every trusted IP now receives an independent short-window and long-window source budget across scopes. IPv6 traffic additionally shares a configurable broader network budget. The defaults are starting points, not guaranteed fair limits for schools, NAT gateways, or large shared networks. Set the long-window source/network policy from measured traffic and keep deployment-specific values private. Require a validated, fresh bot challenge and independent source/session endpoint throttling before initial sends and resends on public routes. Monitor quota-denial and unavailable rates and alert before reaching shared cost limits. A distributed attack can still consume a deliberate shared application budget; there is no promise of uninterrupted verification under unlimited abuse.
+
+The added counters change the authenticated guard policy stamp and default capacity. **Do not upgrade initialized 0.12 SQL namespaces in place.** Use a newly provisioned isolated staging namespace with new appropriate keys; an existing deployment needs a reviewed migration or drain/recovery plan preserving its history. Count-only quota migration cannot add a new dimension or capacity.

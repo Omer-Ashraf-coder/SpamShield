@@ -138,3 +138,10 @@ Twilio documents retries for up to 24 hours; signature reuse is reported by a th
 - All seven NuGet packages built; a clean package-only ASP.NET Core consumer restored from those artifacts and passed the same HTTP self-test as the project-reference demo (two synthetic dispatches, four withheld, identical public responses).
 - Bundled dataset SHA-256 matched the pinned provenance. SQL integration harness restored and compiled; new real database blanked-state checks still require the SQL CI job.
 - This validates the example and covered regression behavior, not actual host integration or production readiness. Independent follow-up review and the staging checklist remain release gates.
+
+## 0.13.0-preview.1 second-review hardening
+
+- Locked restore and Release build succeeded on .NET 10. Official xUnit runner: 413 passed, zero failed or skipped. The extended quota/capacity regressions, phone presentation, large signed webhook batch and replay SQL protocol cases passed.
+- HTTP self-test passed using project references and a new consumer restored solely from the built NuGet packages; seven packages packed successfully. The per-source endpoint budget denied the over-limit request.
+- The SQL integration harness restored and compiled. New actual replay database checks require the GitHub SQL job; no SQL Server was available in the development workspace.
+- Independent provider/browser tests, intended host integration, state migration/recovery and concurrent sustained-load validation remain open. This is not a production approval.

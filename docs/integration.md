@@ -15,7 +15,7 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.12.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.13.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.

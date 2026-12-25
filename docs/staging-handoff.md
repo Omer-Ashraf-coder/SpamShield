@@ -34,3 +34,9 @@ Set `OnStorageFailure` on the guard, challenge, SendGrid and Turnstile options t
 - Green locked restore, official tests, package checks and real SQL Server CI.
 - Staged actual host/runtime integration (the HTTP demo is not that integration), real provider/browser checks and load/recovery testing.
 - A deliberate data retention, licensing and publication decision by the project owner; scan the entire Git history for private company material, identifiers and secrets before making the repository public.
+
+## First-hour host pilot
+
+For the initial pilot, install only the core package on a separate development branch and use detector Monitor mode. Confirm the real registration and resend endpoint, its framework, existing validation and account activation flow. The host must be compatible with .NET Standard 2.1; legacy .NET Framework requires a separate integration approach. Use the exact package from the approved private source. Keep all current anti-abuse and identity controls enabled. Do not attach the enforcing guard, new verification-code service, live webhook or CAPTCHA to production just to complete the pilot quickly.
+
+For ASP.NET Core, see the singleton and `Analyze` example in [integration.md](integration.md); use the existing server-owned tenant/scope and trusted IP, and log only reason categories and recommendations. Keep raw customer data and provider credentials out of the library repo. Demonstrate in isolated staging that legitimate input follows the existing workflow and synthetic suspicious input is reported without changing its outcome. Use a host-controlled feature switch or revert the integration commit if needed. Monitor mode is observation only; it does not stop the ongoing spam. Existing or independently reviewed edge controls should remain active. Obtain owner approval before exposing any production route or enabling enforcement.

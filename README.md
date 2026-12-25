@@ -90,7 +90,7 @@ The core and guard packages support .NET Standard 2.1 consumers. The SendGrid, c
 
 - Validates email field structure and recognizes known disposable domains using a bundled, pinned CC0 dataset.
 - Supports custom domain policies and exact exceptions, plus optional related-domain signals.
-- Validates phone format and detects non-personal NANP 555 numbers. International checks are format-only.
+- Validates phone format and flags known non-personal or ambiguous 555 numbers without assuming all national numbers are NANP. International checks are format-only.
 - Flags recent domain registration dates when supplied from trusted server-side data.
 - Supports operator-managed private IP watchlists (review only) and tracks IP submission frequency with bounded, thread-safe, process-local state and tenant scope isolation.
 - Supplies machine-readable reason codes, a risk score and a decision. Weak signals cannot trigger a hard rejection on their own.

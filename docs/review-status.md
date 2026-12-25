@@ -25,3 +25,9 @@ The first independent review preceded the Turnstile and subsequent hardening wor
 | SS-27, SS-28 | Monitor default is deliberate; opt-in remote lookups and pseudonymous storage have documented privacy limits. Confirm host policy and exclusions. |
 
 See [staging handoff](staging-handoff.md) for deployment gates. Keep raw incident data, review artifacts containing private context, customer details and deployment-specific settings outside this repository.
+
+## Round 2 follow-up (0.13 preview)
+
+The second review found a shared-budget availability weakness and several integration gaps. Follow-up work adds sustained source and broader IPv6 quotas, preserves existing global circuit breakers, expands built-in counter/event capacity, normalizes common phone presentation, narrows hard 555 rejection, uses SQL UTC for replay claims, exercises the replay SQL schema in CI, accepts larger bounded signed event batches, and partitions the loopback demo limiter by trusted source. These are mitigations; distributed abuse and shared legitimate networks still need measured host-specific quotas, a validated upstream bot challenge, endpoint protection and load testing. The provider and actual host are not validated by the synthetic example.
+
+Remaining production gates include real provider/browser/load checks, durable host activation and recovery, asynchronous storage and contention testing, key rotation/recovery rehearsal, and complete operational monitoring. Before public distribution, choose and apply a license, scan the entire Git history and set up a private vulnerability-reporting contact. Review findings and any private operational details remain outside the public repository.

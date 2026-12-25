@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.Turnstile/SpamShield.Turnstile.csproj -c Release -o a
 From the consuming project:
 
 ```sh
-dotnet add package SpamShield.Turnstile --version 0.12.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.Turnstile --version 0.13.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 The package targets .NET 6 for framework compatibility. Run on a supported runtime. No other provider package or mandatory paid API is bundled.
@@ -162,3 +162,9 @@ dotnet run --project examples/RegistrationDemo -c Release -- --turnstile
 The demo uses a synthetic provider, never an actual widget or Siteverify. The strict adapter rejects known official dummy secret keys. Cloudflare's dummy-success response does not include the required action/context and uses a fixed hostname; do not weaken production matching to accept that response. Use mock responses for strict offline tests, and real staging widget/keys on an explicitly authorized staging hostname for live verification.
 
 Before production, test the complete real browser-to-backend flow with the actual widget, context/session and route. Check valid and expired tokens, missing and reused tokens, wrong action/context, parallel submissions from multiple app processes, outage/timeout/DB protection, host CSRF/session binding, legacy registration/resend routes, accessible recovery, provider terms, and failure telemetry. Verify that rejected requests result in no protected registration writes or verification emails. Benchmark false-positive/friction rates, provider latency, database contention, local and global endpoint limits, and recovery behavior. A successful bot check alone does not establish legitimate user intent.
+
+### 0.13 replay store and public endpoint limits
+
+The SQL replay store now reads database UTC after locking the deployment row for both claims and pruning. Worker hints cannot move this shared clock forward; a stored time more than two minutes ahead of database time is unavailable, not silently reset. Existing state damaged by an earlier preview must be examined by an authorized operator. Supply the optional `onStorageFailure` observer to receive categorical diagnostics from this store. Continue to synchronize the host clock for verification-provider timestamp validation. The SQL CI harness now also applies the replay schema and runs the shared-worker claim, capacity, skew and expiry probes.
+
+Before calling the verifier, enforce independent limits keyed by the trusted client network and a trusted server-side flow/session identifier. Apply the same protection to initial and resend endpoints. A global verifier attempt budget is a last-resort circuit breaker, not a fair per-user limit. Configure and load-test it using legitimate peak and abuse traffic. The loopback HTTP example demonstrates a partitioned source limiter, but still does not call the real CAPTCHA provider or implement a production session.

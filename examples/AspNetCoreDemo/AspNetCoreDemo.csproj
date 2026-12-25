@@ -10,8 +10,8 @@
     <ProjectReference Include="../../src/SpamShield.SendGrid/SpamShield.SendGrid.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(UsePackedSpamShield)' == 'true'">
-    <PackageReference Include="SpamShield" Version="[0.12.0-preview.1]" />
-    <PackageReference Include="SpamShield.VerificationGuard" Version="[0.12.0-preview.1]" />
-    <PackageReference Include="SpamShield.SendGrid" Version="[0.12.0-preview.1]" />
+    <PackageReference Include="SpamShield" Version="[0.13.0-preview.1]" />
+    <PackageReference Include="SpamShield.VerificationGuard" Version="[0.13.0-preview.1]" />
+    <PackageReference Include="SpamShield.SendGrid" Version="[0.13.0-preview.1]" />
   </ItemGroup>
 </Project>

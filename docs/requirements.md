@@ -11,7 +11,7 @@
 
 - Email syntax must be evaluated without treating an address as proof of ownership.
 - The bundled domain list is checked locally and supports subdomain matching, explicit exceptions, and custom additions.
-- US/Canadian numbering-plan checks flag known non-personal 555 numbers; valid-looking international formats are not claimed to be assigned or reachable.
+- Explicit NANP (or operator-confirmed national region) checks reject the fictional 555-0100–0199 range and flag other 555 patterns for review; valid-looking international formats are not claimed to be assigned or reachable.
 - Optional fields are not invalid merely because they are absent, unless configured as required.
 - Repeated submissions produce a review signal rather than a hard block on IP alone.
 - Each result reports a decision, a bounded risk score, and machine-readable reason codes.
@@ -98,3 +98,8 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - After initial SQL state creation, a separately protected initialization seal must prevent an empty payload from silently resetting live protection; migration and authentic rollback remain explicit operational concerns.
 - Covered storage exceptions must produce unavailable/retryable results and optionally emit categorical, non-personal diagnostics.
 - The staging HTTP example must run without real credentials or outbound delivery, and pass against both project references and freshly built packages.
+
+
+- Sustained trusted-source/network quotas must be atomic with recipient and application admission; changing the guard policy shape must fence older initialized state.
+- SQL Turnstile replay claims and maintenance must use database UTC sampled after acquiring the row lock.
+- The HTTP sample must throttle a trusted network independently of other sources. National phone presentation and large signed feedback-batch regression tests must pass.
