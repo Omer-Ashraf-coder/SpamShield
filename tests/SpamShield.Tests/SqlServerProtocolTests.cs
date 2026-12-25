@@ -15,6 +15,7 @@ public sealed class SqlServerProtocolTests
     {
         internal byte[] Payload = Array.Empty<byte>();
         internal bool Missing;
+        internal bool Sealed;
         internal bool FailCommit;
         internal int UpdateCount = 1;
         internal readonly List<string> Calls = new();
@@ -55,6 +56,7 @@ public sealed class SqlServerProtocolTests
         private readonly Connection _connection;
         private readonly Database _database;
         internal byte[] Pending;
+        internal bool PendingSeal;
         private bool _committed;
         internal Transaction(Connection connection, Database database) { _connection = connection; _database = database; }
         public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
@@ -64,9 +66,10 @@ public sealed class SqlServerProtocolTests
             _database.Calls.Add("commit");
             if (_database.FailCommit) throw new IOException("Synthetic commit failure.");
             _database.Payload = Pending;
+            _database.Sealed = _database.Sealed || PendingSeal;
             _committed = true;
         }
-        public override void Rollback() { Pending = null; _database.Calls.Add("rollback"); }
+        public override void Rollback() { Pending = null; PendingSeal = false; _database.Calls.Add("rollback"); }
         protected override void Dispose(bool disposing)
         {
             if (disposing && !_committed) Rollback();
@@ -93,6 +96,13 @@ public sealed class SqlServerProtocolTests
         public override object ExecuteScalar()
         {
             Assert.IsType<Transaction>(DbTransaction);
+            if (CommandText.Contains("FROM dbo.SpamShieldStateSeal", StringComparison.Ordinal))
+            {
+                CheckParameters();
+                Assert.Contains("read", _database.Calls);
+                _database.Calls.Add("seal-read");
+                return _database.Sealed;
+            }
             Assert.Equal("SELECT SYSUTCDATETIME();", CommandText);
             Assert.Contains("read", _database.Calls);
             Assert.DoesNotContain("update", _database.Calls);
@@ -131,6 +141,14 @@ public sealed class SqlServerProtocolTests
         public override int ExecuteNonQuery()
         {
             var transaction = CheckParameters();
+            if (CommandText.StartsWith("INSERT INTO dbo.SpamShieldStateSeal", StringComparison.Ordinal))
+            {
+                Assert.False(_database.Sealed);
+                Assert.NotNull(transaction.Pending);
+                transaction.PendingSeal = true;
+                _database.Calls.Add("seal");
+                return 1;
+            }
             Assert.Contains("UPDATE dbo.SpamShieldState SET Payload = @payload", CommandText, StringComparison.Ordinal);
             Assert.Equal(DbType.Binary, Parameters["@payload"].DbType);
             Assert.Equal(-1, Parameters["@payload"].Size);
@@ -180,19 +198,44 @@ public sealed class SqlServerProtocolTests
     [Fact]
     public void ReadsLockedRowAndCommitsParameterizedUpdateBeforeReturning()
     {
-        var db = new Database { Payload = new byte[] { 4, 2 } };
+        var db = new Database { Payload = new byte[] { 4, 2 }, Sealed = true };
         var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 4);
         int result = adapter.Update("unit-test", 1, (previous, now) =>
         {
             Assert.Equal(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), now);
             Assert.Equal(new byte[] { 4, 2 }, previous);
-            Assert.Equal(new[] { "open", "begin", "read", "clock" }, db.Calls);
+            Assert.Equal(new[] { "open", "begin", "read", "seal-read", "clock" }, db.Calls);
             return (17, new byte[] { 8, 9 });
         });
         Assert.Equal(17, result);
         Assert.Equal(new byte[] { 8, 9 }, db.Payload);
-        Assert.Equal(new[] { "open", "begin", "read", "clock", "update", "commit", "close" }, db.Calls);
+        Assert.Equal(new[] { "open", "begin", "read", "seal-read", "clock", "update", "commit", "close" }, db.Calls);
         Assert.Equal(4, db.CommandTimeout);
+    }
+
+    [Fact]
+    public void InitializationSealsOnceAndBlankedStateCannotReinitialize()
+    {
+        var db = new Database();
+        var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
+        Assert.Equal(1, adapter.Update("unit-test", 1, (_, _) => (1, new byte[] { 2 })));
+        Assert.True(db.Sealed);
+        Assert.Contains("seal", db.Calls);
+        db.Payload = Array.Empty<byte>(); // simulate only the payload being blanked
+        db.Calls.Clear();
+        Assert.Throws<InvalidDataException>(() => adapter.Update<int>("unit-test", 1,
+            (_, _) => throw new InvalidOperationException("Must never reinitialize.")));
+        Assert.Equal(new[] { "open", "begin", "read", "seal-read", "rollback", "close" }, db.Calls);
+    }
+
+    [Fact]
+    public void NonemptyStateMissingSealIsUnavailable()
+    {
+        var db = new Database { Payload = new byte[] { 2 } };
+        var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
+        Assert.Throws<InvalidDataException>(() => adapter.Update<int>("unit-test", 1,
+            (_, _) => throw new InvalidOperationException("Must never use unsealed live state.")));
+        Assert.DoesNotContain("update", db.Calls);
     }
 
     [Fact]
@@ -234,6 +277,7 @@ public sealed class SqlServerProtocolTests
         var adapter = new SqlServerAtomicSnapshotStore(db.CreateConnection, 3);
         Assert.Throws<IOException>(() => adapter.Update("unit-test", 1, (_, _) => (1, new byte[] { 2 })));
         Assert.Empty(db.Payload);
+        Assert.False(db.Sealed);
         Assert.Contains("rollback", db.Calls);
     }
 

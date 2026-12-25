@@ -36,6 +36,7 @@ internal sealed class SqlServerAtomicSnapshotStore : IAtomicSnapshotStore
         // The rows must already exist. Hold the update lock through commit; no read/modify/write race.
         // HOLDLOCK retains range protection for a missing row as well, which is an unavailable store.
         byte[] previous;
+        bool initialized;
         using (var read = CreateCommand(connection, transaction, deployment, kind,
             "SELECT DATALENGTH(Payload), Payload FROM dbo.SpamShieldState WITH (UPDLOCK, HOLDLOCK) WHERE DeploymentId = @deployment AND StateKind = @kind;"))
         using (var reader = read.ExecuteReader(CommandBehavior.SequentialAccess))
@@ -52,6 +53,14 @@ internal sealed class SqlServerAtomicSnapshotStore : IAtomicSnapshotStore
                 offset += received;
             }
             if (reader.Read()) throw new InvalidDataException("Duplicate storage rows.");
+        }
+        // Read the seal only after obtaining the header lock, including on concurrent first use.
+        using (var sealRead = CreateCommand(connection, transaction, deployment, kind,
+            "SELECT CONVERT(bit, CASE WHEN EXISTS (SELECT 1 FROM dbo.SpamShieldStateSeal WHERE DeploymentId = @deployment AND StateKind = @kind) THEN 1 ELSE 0 END);"))
+        {
+            if (sealRead.ExecuteScalar() is not bool sealedState || sealedState != (previous.Length != 0))
+                throw new InvalidDataException("Storage initialization seal does not match payload.");
+            initialized = sealedState;
         }
         // Read the authoritative time AFTER obtaining the row lock, so waiting for a busy row
         // cannot make the timestamp older than the preceding committed transaction.
@@ -73,6 +82,14 @@ internal sealed class SqlServerAtomicSnapshotStore : IAtomicSnapshotStore
         {
             AddParameter(write, "@payload", DbType.Binary, next.Payload, -1);
             if (write.ExecuteNonQuery() != 1) throw new InvalidDataException("Storage update did not affect exactly one row.");
+        }
+        // This append-only marker is committed together with the first authenticated state.
+        // Restrict the runtime principal to SELECT/INSERT (no UPDATE/DELETE) on the seal table.
+        if (!initialized)
+        {
+            using var seal = CreateCommand(connection, transaction, deployment, kind,
+                "INSERT INTO dbo.SpamShieldStateSeal (DeploymentId, StateKind) VALUES (@deployment, @kind);");
+            if (seal.ExecuteNonQuery() != 1) throw new InvalidDataException("Storage seal was not recorded.");
         }
         // If commit fails or its outcome is uncertain, no success is returned to application code.
         transaction.Commit();
