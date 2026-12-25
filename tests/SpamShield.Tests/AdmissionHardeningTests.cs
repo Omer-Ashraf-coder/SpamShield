@@ -79,6 +79,42 @@ public sealed class AdmissionHardeningTests
     }
 
     [Fact]
+    public void ExtendedFeedbackRetentionAndThreeSuppressionWindowsFitDefaultCapacity()
+    {
+        var now = Start;
+        var guard = new VerificationGuard(clock: () => now);
+        var batch = new List<(Guid Id, string Email, string Scope)>();
+        void AdmitDay(int day)
+        {
+            for (int i = 0; i < 8_000; i++)
+            {
+                now = Start.AddDays(day).AddMilliseconds(i * 500L);
+                int index = day * 8_000 + i;
+                string email = $"retained{index}@example.org";
+                string scope = $"tenant-{i % 4}";
+                var permit = guard.TryAcquire(Request(email, $"2001:db8:{index:x}::1", scope));
+                Assert.True(permit.CanSend, $"Admission {index}: {permit.Decision}");
+                batch.Add((Assert.IsType<Guid>(permit.PermitId), email, scope));
+            }
+        }
+        void BounceBatch()
+        {
+            foreach (var permit in batch)
+                Assert.Equal(VerificationFeedbackStatus.Recorded, guard.RecordDelivery(permit.Id, permit.Email,
+                    permit.Scope, VerificationDeliveryOutcome.PermanentRecipientNotFound));
+            batch.Clear();
+        }
+        AdmitDay(0);
+        AdmitDay(1);
+        now = Start.AddDays(2).AddTicks(-1);
+        BounceBatch(); // 16,000 distinct suppressions; oldest permit is almost 48h old.
+        AdmitDay(2);
+        BounceBatch(); // 24,000 suppressions may coexist; no capacity-pressure denial.
+        Assert.Equal(VerificationDecision.RecipientSuppressed,
+            guard.TryAcquire(Request("retained0@example.org", "192.0.2.1", "tenant-0")).Decision);
+    }
+
+    [Fact]
     public void RetentionBudgetRejectsIncompatibleBuiltInCapacityAtConstruction()
     {
         Assert.Throws<ArgumentException>(() => new VerificationGuard(new VerificationGuardOptions
@@ -103,6 +139,7 @@ public sealed class AdmissionHardeningTests
         {
             ApplicationQuota = Quota(100),
             SustainedApplicationQuota = Quota(2, 24 * 60),
+            PermitFeedbackLifetime = TimeSpan.FromHours(24),
             StoreCapacity = new VerificationStoreCapacity(maxPermits: 2, maxSuppressions: 4)
         }, clock: () => now);
         var permit = Assert.IsType<Guid>(guard.TryAcquire(Request("one@example.org")).PermitId);

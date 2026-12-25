@@ -231,13 +231,13 @@
       "registrationdemo": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.10.0-preview.1, )",
-          "SpamShield.Challenges": "[0.10.0-preview.1, )",
-          "SpamShield.DomainIntelligence": "[0.10.0-preview.1, )",
-          "SpamShield.SendGrid": "[0.10.0-preview.1, )",
-          "SpamShield.SqlServer": "[0.10.0-preview.1, )",
-          "SpamShield.Turnstile": "[0.10.0-preview.1, )",
-          "SpamShield.VerificationGuard": "[0.10.0-preview.1, )"
+          "SpamShield": "[0.11.0-preview.1, )",
+          "SpamShield.Challenges": "[0.11.0-preview.1, )",
+          "SpamShield.DomainIntelligence": "[0.11.0-preview.1, )",
+          "SpamShield.SendGrid": "[0.11.0-preview.1, )",
+          "SpamShield.SqlServer": "[0.11.0-preview.1, )",
+          "SpamShield.Turnstile": "[0.11.0-preview.1, )",
+          "SpamShield.VerificationGuard": "[0.11.0-preview.1, )"
         }
       },
       "spamshield": {
@@ -246,38 +246,38 @@
       "spamshield.challenges": {
         "type": "Project",
         "dependencies": {
-          "SpamShield.VerificationGuard": "[0.10.0-preview.1, )"
+          "SpamShield.VerificationGuard": "[0.11.0-preview.1, )"
         }
       },
       "spamshield.domainintelligence": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.10.0-preview.1, )"
+          "SpamShield": "[0.11.0-preview.1, )"
         }
       },
       "spamshield.sendgrid": {
         "type": "Project",
         "dependencies": {
-          "SpamShield.VerificationGuard": "[0.10.0-preview.1, )"
+          "SpamShield.VerificationGuard": "[0.11.0-preview.1, )"
         }
       },
       "spamshield.sqlserver": {
         "type": "Project",
         "dependencies": {
-          "SpamShield.Challenges": "[0.10.0-preview.1, )",
-          "SpamShield.VerificationGuard": "[0.10.0-preview.1, )"
+          "SpamShield.Challenges": "[0.11.0-preview.1, )",
+          "SpamShield.VerificationGuard": "[0.11.0-preview.1, )"
         }
       },
       "spamshield.turnstile": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.10.0-preview.1, )"
+          "SpamShield": "[0.11.0-preview.1, )"
         }
       },
       "spamshield.verificationguard": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.10.0-preview.1, )"
+          "SpamShield": "[0.11.0-preview.1, )"
         }
       }
     }

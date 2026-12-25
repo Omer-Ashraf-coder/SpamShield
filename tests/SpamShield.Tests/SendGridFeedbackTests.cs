@@ -19,7 +19,9 @@ public sealed class SendGridFeedbackTests
     private sealed class Fixture : IDisposable
     {
         internal readonly ECDsa Key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        internal readonly VerificationGuard Guard = new(clock: () => Now);
+        internal readonly VerificationGuard Guard;
+        internal DateTimeOffset Current = Now;
+        internal Fixture() => Guard = new VerificationGuard(clock: () => Current);
         internal readonly Dictionary<Guid, string> Dispatches = new();
 
         internal string PublicKey => Convert.ToBase64String(Key.ExportSubjectPublicKeyInfo());
@@ -35,7 +37,7 @@ public sealed class SendGridFeedbackTests
         internal string? Resolve(Guid id) => Dispatches.TryGetValue(id, out var scope) ? scope : null;
         internal SendGridFeedbackProcessor Processor(SendGridFeedbackOptions? options = null,
             VerificationDispatchScopeResolver? resolver = null, IEnumerable<string>? keys = null) =>
-            new(Guard, keys ?? new[] { PublicKey }, resolver ?? Resolve, options, () => Now);
+            new(Guard, keys ?? new[] { PublicKey }, resolver ?? Resolve, options, () => Current);
         internal VerificationDecision Check(string recipient = Recipient, string scope = Scope) =>
             Guard.TryAcquire(new VerificationRequest(recipient, IPAddress.Parse("192.0.2.21"), scope: scope)).Decision;
         public void Dispose() => Key.Dispose();
@@ -60,7 +62,7 @@ public sealed class SendGridFeedbackTests
     private static SendGridFeedbackResult Submit(Fixture f, byte[] body, SendGridFeedbackProcessor? processor = null,
         string? timestamp = null, ECDsa? signingKey = null)
     {
-        string ts = timestamp ?? Timestamp(Now);
+        string ts = timestamp ?? Timestamp(f.Current);
         return (processor ?? f.Processor()).Process(body, ts, Signature(signingKey ?? f.Key, ts, body));
     }
 
@@ -252,7 +254,7 @@ public sealed class SendGridFeedbackTests
     }
 
     [Theory]
-    [InlineData(-901)]
+    [InlineData(-86_701)]
     [InlineData(121)]
     public void OutsideTimestampWindowRejected(int seconds)
     {
@@ -263,12 +265,109 @@ public sealed class SendGridFeedbackTests
     }
 
     [Theory]
-    [InlineData(-900)]
+    [InlineData(-86_700)]
     [InlineData(120)]
     public void TimestampBoundaryAccepted(int seconds)
     {
         using var f = new Fixture();
         Assert.Equal(1, Submit(f, Batch(Event(f.Issue())), timestamp: Timestamp(Now.AddSeconds(seconds))).Recorded);
+    }
+
+    [Fact]
+    public void OriginalSignedBatchCanBeRetriedAfterTwentyThreeHoursWithoutDoubleCounting()
+    {
+        using var f = new Fixture();
+        Guid first = f.Issue(), second = f.Issue("second@example.org");
+        byte[] body = Batch(Event(first), Event(second, "second@example.org"));
+        string timestamp = Timestamp(f.Current);
+        string signature = Signature(f.Key, timestamp, body);
+        bool unavailable = true;
+        var processor = f.Processor(resolver: id => id == second && unavailable ? throw new IOException() : f.Resolve(id));
+        var initial = processor.Process(body, timestamp, signature);
+        Assert.Equal(SendGridFeedbackDecision.FeedbackUnavailable, initial.Decision);
+        Assert.Equal(1, initial.Recorded);
+        Assert.Equal(1, initial.Unavailable);
+
+        f.Current = Now.AddHours(23);
+        unavailable = false;
+        var retry = processor.Process(body, timestamp, signature);
+        Assert.Equal(SendGridFeedbackDecision.Accepted, retry.Decision);
+        Assert.Equal(1, retry.Recorded);
+        Assert.Equal(1, retry.Duplicates);
+        Assert.Equal(VerificationDecision.RecipientSuppressed, f.Check("second@example.org"));
+
+        f.Current = Now.AddHours(24).AddMinutes(5);
+        var atBoundary = processor.Process(body, timestamp, signature);
+        Assert.Equal(2, atBoundary.Duplicates);
+        Assert.Equal(0, atBoundary.Recorded);
+        f.Current = f.Current.AddSeconds(1);
+        Assert.Equal(SendGridFeedbackDecision.TimestampOutsideWindow, processor.Process(body, timestamp, signature).Decision);
+    }
+
+    [Fact]
+    public void ReplayAfterSuppressionExpiresDoesNotExtendIt()
+    {
+        using var f = new Fixture();
+        byte[] body = Batch(Event(f.Issue()));
+        string timestamp = Timestamp(f.Current);
+        string signature = Signature(f.Key, timestamp, body);
+        var processor = f.Processor();
+        Assert.Equal(1, processor.Process(body, timestamp, signature).Recorded);
+        f.Current = Now.AddHours(24).AddMinutes(1);
+        var replay = processor.Process(body, timestamp, signature);
+        Assert.Equal(1, replay.Duplicates);
+        Assert.Equal(0, replay.Recorded);
+        Assert.Equal(VerificationDecision.Allowed, f.Check());
+    }
+
+    [Fact]
+    public void DelayedFirstBounceAndRetryWithinPermitRetentionAreAcceptedOnce()
+    {
+        using var f = new Fixture();
+        byte[] body = Batch(Event(f.Issue()));
+        f.Current = Now.AddHours(20);
+        string timestamp = Timestamp(f.Current);
+        string signature = Signature(f.Key, timestamp, body);
+        f.Current = f.Current.AddHours(24);
+        var processor = f.Processor();
+        Assert.Equal(1, processor.Process(body, timestamp, signature).Recorded);
+        Assert.Equal(1, processor.Process(body, timestamp, signature).Duplicates);
+    }
+
+    [Fact]
+    public void EvenFreshSignatureCannotReviveExpiredPermit()
+    {
+        using var f = new Fixture();
+        byte[] body = Batch(Event(f.Issue()));
+        f.Current = Now.AddHours(48);
+        var result = Submit(f, body);
+        Assert.Equal(SendGridFeedbackDecision.Accepted, result.Decision);
+        Assert.Equal(1, result.Unmatched);
+        Assert.Equal(0, result.Recorded);
+        Assert.Equal(VerificationDecision.Allowed, f.Check());
+    }
+
+    [Fact]
+    public void GuardRetentionMustCoverSignatureAgeAndFutureSkew()
+    {
+        using var f = new Fixture();
+        var guard = new VerificationGuard(new VerificationGuardOptions
+        {
+            PermitFeedbackLifetime = TimeSpan.FromHours(24)
+        });
+        Assert.Throws<ArgumentException>(() => new SendGridFeedbackProcessor(guard, new[] { f.PublicKey }, f.Resolve));
+        _ = new SendGridFeedbackProcessor(guard, new[] { f.PublicKey }, f.Resolve,
+            new SendGridFeedbackOptions { MaximumSignatureAge = TimeSpan.FromMinutes(15) });
+    }
+
+    [Fact]
+    public void ExplicitShorterWindowStillRejectsOlderSignatures()
+    {
+        using var f = new Fixture();
+        byte[] body = Batch(Event(f.Issue()));
+        var p = f.Processor(new SendGridFeedbackOptions { MaximumSignatureAge = TimeSpan.FromMinutes(15) });
+        Assert.Equal(SendGridFeedbackDecision.TimestampOutsideWindow,
+            Submit(f, body, p, Timestamp(Now.AddMinutes(-16))).Decision);
     }
 
     [Theory]

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <PackageId>SpamShield.SendGrid</PackageId>
-    <Version>0.10.0-preview.1</Version>
+    <Version>0.11.0-preview.1</Version>
     <Description>Authenticated SendGrid verification-email feedback for SpamShield.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>

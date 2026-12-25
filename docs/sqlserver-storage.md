@@ -18,7 +18,7 @@ dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o a
 From the host project:
 
 ```sh
-dotnet add package SpamShield.SqlServer --version 0.10.0-preview.1 --source /absolute/path/to/artifacts
+dotnet add package SpamShield.SqlServer --version 0.11.0-preview.1 --source /absolute/path/to/artifacts
 ```
 
 Use an approved, supported SQL Server ADO.NET client compatible with the host (for example Microsoft.Data.SqlClient). The library itself has no dependency on a specific client package. Deploy on a supported .NET runtime; the package targets .NET 6 for compilation compatibility only.
@@ -69,6 +69,8 @@ Route every actual verification send through the guard or through the challenge 
 Any StoreUnavailable result is a safe temporary denial, never a reason to send unguarded or activate an account. Avoid automatic fallback to local state. A commit failure can have an uncertain outcome; this may conservatively consume quota or a challenge without granting permission to send/activate. Use the existing safe recovery workflow, not an automatic retry that assumes an uncommitted operation.
 
 ## Coordinated policy changes
+
+The 0.11 preview changes the guard's default permit retention to 48 hours and default suppression capacity to 26,000. Existing initialized 0.10 state must retain its exact prior explicit configuration or undergo a separately reviewed migration; the count-only migration below cannot extend retention or capacity. Do not reset live state to adopt new defaults.
 
 Each initialized row binds its state to a keyed digest of the effective configuration. On a fresh blank staging row, the first successful transaction establishes the initial policy; initialize it with the intended policy before starting unrelated workers. Workers with different options cannot change the stored policy merely by making a request. They receive StoreUnavailable; unchanged matching workers can continue normally. The administrative methods below are **not registration endpoints**.
 
