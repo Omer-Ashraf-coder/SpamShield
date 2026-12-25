@@ -6,6 +6,7 @@ using SpamShield.Examples;
 using SpamShield.SqlServer;
 using SpamShield.Verification;
 using SpamShield.Challenges;
+using SpamShield.Turnstile;
 
 // Deliberately refuse any non-local endpoint. The CI job starts an ephemeral,
 // synthetic SQL Server. Never point this harness at a company database.
@@ -54,6 +55,30 @@ VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('tes
        ('test-seal-indexed',1,0x),('test-seal-indexed',2,0x);";
         await rows.ExecuteNonQueryAsync();
     }
+
+    await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "replay-schema.sql")));
+    await Execute(@"INSERT INTO dbo.SpamShieldTurnstileReplayState (DeploymentId, LastUtcTicks, MaxClaims)
+VALUES ('test-replay',0,20),('test-replay-bounded',0,1);");
+    await TurnstileReplaySmokeProbe.RunAsync(Connect, "test-replay");
+    var replay = new SqlServerTurnstileReplayStore(Connect, "test-replay-bounded");
+    string firstDigest = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    string nextDigest = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var before = DateTimeOffset.UtcNow;
+    Require(replay.TryClaim(firstDigest, before.AddDays(1)) == TurnstileClaimStatus.Claimed, "Skewed replay claim failed.");
+    using (var connection = Connect())
+    {
+        await connection.OpenAsync();
+        using var clock = connection.CreateCommand();
+        clock.CommandText = "SELECT LastUtcTicks FROM dbo.SpamShieldTurnstileReplayState WHERE DeploymentId='test-replay-bounded';";
+        var ticks = (long)(await clock.ExecuteScalarAsync() ?? throw new InvalidOperationException("Replay state missing."));
+        Require(Math.Abs(DateTimeOffset.UtcNow.UtcDateTime.Ticks - ticks) < TimeSpan.FromMinutes(2).Ticks,
+            "Replay store incorrectly accepted the worker clock.");
+    }
+    Require(replay.TryClaim(nextDigest, before) == TurnstileClaimStatus.Unavailable, "Replay capacity was not enforced.");
+    // Privileged synthetic expiry; no waiting or live namespace.
+    await Execute("UPDATE dbo.SpamShieldTurnstileClaims SET ExpiresUtcTicks=1 WHERE DeploymentId='test-replay-bounded';");
+    Require(replay.PruneExpired() && replay.TryClaim(nextDigest, before.AddDays(-1)) == TurnstileClaimStatus.Claimed,
+        "Database-clock replay pruning or recovery failed.");
 
     await SqlServerSmokeProbe.RunAsync(Connect, "test-snapshot");
     await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);
@@ -113,7 +138,7 @@ END;");
     // Small measured baseline only; this is not a production p99 claim.
     var loadOptions = new VerificationGuardOptions
     {
-        IpQuota = new(1000, TimeSpan.FromMinutes(5)), ScopeQuota = new(1000, TimeSpan.FromMinutes(1)),
+        IpQuota = new(1000, TimeSpan.FromMinutes(5)), SustainedSourceQuota = new(1000, TimeSpan.FromDays(1)), ScopeQuota = new(1000, TimeSpan.FromMinutes(1)),
         ApplicationQuota = new(1000, TimeSpan.FromMinutes(1))
     };
     var load = SqlServerVerificationServices.CreateIndexedGuard(Connect, "test-load", guardKey, challengeKey, loadOptions);

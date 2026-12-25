@@ -23,7 +23,9 @@ public enum VerificationDimension
     EmailFamily,
     BouncedIp,
     BouncedSession,
-    SustainedApplication
+    SustainedApplication,
+    SustainedSourceIp,
+    SustainedIpv6Network
 }
 
 public enum VerificationDeliveryOutcome
@@ -80,8 +82,8 @@ public sealed class VerificationEmailFamily
 /// <summary>Bounds for the built-in stores. Custom stores enforce their own capacity policy.</summary>
 public sealed class VerificationStoreCapacity
 {
-    public VerificationStoreCapacity(int maxBuckets = 32_000, int maxPermits = 20_000,
-        int maxSuppressions = 26_000, int maxEvents = 100_000)
+    public VerificationStoreCapacity(int maxBuckets = 80_000, int maxPermits = 20_000,
+        int maxSuppressions = 26_000, int maxEvents = 160_000)
     {
         MaxBuckets = Validate(maxBuckets, nameof(maxBuckets));
         MaxPermits = Validate(maxPermits, nameof(maxPermits));
@@ -104,6 +106,12 @@ public sealed class VerificationGuardOptions
     public Action<StorageDiagnostic>? OnStorageFailure { get; set; }
     public VerificationQuota RecipientQuota { get; set; } = new VerificationQuota(3, TimeSpan.FromMinutes(15));
     public VerificationQuota IpQuota { get; set; } = new VerificationQuota(10, TimeSpan.FromMinutes(5));
+    /// <summary>Long-window source budget across all scopes, independent of the short IP quota.</summary>
+    public VerificationQuota SustainedSourceQuota { get; set; } = new VerificationQuota(60, TimeSpan.FromDays(1));
+    /// <summary>Additional long-window quota for a broader IPv6 allocation, across all scopes.</summary>
+    public VerificationQuota SustainedIpv6NetworkQuota { get; set; } = new VerificationQuota(150, TimeSpan.FromDays(1));
+    /// <summary>IPv6 allocation grouping; effective prefix is never narrower than Ipv6PrefixLength.</summary>
+    public int Ipv6NetworkPrefixLength { get; set; } = 56;
     public VerificationQuota SessionQuota { get; set; } = new VerificationQuota(5, TimeSpan.FromMinutes(5));
     public VerificationQuota ScopeQuota { get; set; } = new VerificationQuota(30, TimeSpan.FromMinutes(1));
     public VerificationQuota ApplicationQuota { get; set; } = new VerificationQuota(120, TimeSpan.FromMinutes(1));

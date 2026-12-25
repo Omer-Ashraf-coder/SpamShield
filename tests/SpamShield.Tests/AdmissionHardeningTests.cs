@@ -12,6 +12,64 @@ public sealed class AdmissionHardeningTests
         new(email, IPAddress.Parse(ip), scope: scope);
 
     [Fact]
+    public void SustainedSourceBudgetSpansScopesAndRecoversAtBoundary()
+    {
+        var now = Start;
+        var guard = new VerificationGuard(new VerificationGuardOptions
+        {
+            IpQuota = Quota(2, 5), SustainedSourceQuota = Quota(4, 24 * 60)
+        }, clock: () => now);
+        Assert.True(guard.TryAcquire(Request("one@example.org")).CanSend);
+        Assert.True(guard.TryAcquire(Request("two@example.org")).CanSend);
+        now = Start.AddMinutes(5);
+        Assert.True(guard.TryAcquire(Request("three@example.org", scope: "other")).CanSend);
+        Assert.True(guard.TryAcquire(Request("four@example.org", scope: "other")).CanSend);
+        now = Start.AddMinutes(10);
+        var denied = guard.TryAcquire(Request("five@example.org", scope: "third"));
+        Assert.Equal(VerificationDimension.SustainedSourceIp, denied.Dimension);
+        Assert.True(guard.TryAcquire(Request("five@example.org", "192.0.2.2", "third")).CanSend);
+        now = Start.AddDays(1);
+        Assert.True(guard.TryAcquire(Request("six@example.org")).CanSend);
+    }
+
+    [Fact]
+    public void WiderIpv6BudgetGroupsSeparateSubnetsAcrossScopes()
+    {
+        var guard = new VerificationGuard(new VerificationGuardOptions
+        {
+            SustainedIpv6NetworkQuota = Quota(2, 24 * 60)
+        }, clock: () => Start);
+        Assert.True(guard.TryAcquire(Request("one@example.org", "2001:db8:1:1::1")).CanSend);
+        Assert.True(guard.TryAcquire(Request("two@example.org", "2001:db8:1:2::1", "other")).CanSend);
+        Assert.Equal(VerificationDimension.SustainedIpv6Network,
+            guard.TryAcquire(Request("three@example.org", "2001:db8:1:3::1")).Dimension);
+        Assert.True(guard.TryAcquire(Request("three@example.org", "2001:db8:1:100::1")).CanSend);
+    }
+
+    [Fact]
+    public void DefaultDailySourceBudgetsPreserveCapacityForUnrelatedUser()
+    {
+        var now = Start;
+        var guard = new VerificationGuard(clock: () => now);
+        // Simulate bounded sustained demand from a small source population.
+        for (int window = 0; window < 7; window++)
+        {
+            now = Start.AddMinutes(10 * window);
+            for (int source = 1; source <= 15; source++)
+            {
+                now = Start.AddMinutes(10 * window).AddSeconds(20 * source);
+                for (int n = 0; n < 10; n++)
+                {
+                    var result = guard.TryAcquire(Request($"member{window}-{source}-{n}@example.org", $"192.0.2.{source}"));
+                    if (window < 6) Assert.True(result.CanSend);
+                    else Assert.Equal(VerificationDimension.SustainedSourceIp, result.Dimension);
+                }
+            }
+        }
+        Assert.True(guard.TryAcquire(Request("unrelated@example.org", "192.0.2.100")).CanSend);
+    }
+
+    [Fact]
     public void DefaultSustainedBudgetStopsBeforePermitCapacityAndRecovers()
     {
         var now = Start;

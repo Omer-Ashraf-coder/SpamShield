@@ -135,7 +135,7 @@ public sealed class IndexedGuardStorageTests
         var f = new Fixture();
         var options = new VerificationGuardOptions
         {
-            StoreCapacity = new(7, 20_000, 26_000, 100_000)
+            StoreCapacity = new(9, 20_000, 26_000, 100_000)
         };
         Assert.True(f.Worker(options).Guard.TryAcquire(Request(1, 1)).CanSend);
         Assert.True(f.Worker(options).Guard.TryAcquire(Request(2, 2)).CanSend);

@@ -12,8 +12,10 @@ public sealed class SqlServerTurnstileReplayStore : ITurnstileReplayStore
     private readonly Func<DbConnection> _createConnection;
     private readonly string _deploymentId;
     private readonly int _commandTimeout;
+    private readonly Action<StorageDiagnostic>? _diagnostics;
 
-    public SqlServerTurnstileReplayStore(Func<DbConnection> createConnection, string deploymentId, int commandTimeoutSeconds = 3)
+    public SqlServerTurnstileReplayStore(Func<DbConnection> createConnection, string deploymentId, int commandTimeoutSeconds = 3,
+        Action<StorageDiagnostic>? onStorageFailure = null)
     {
         _createConnection = createConnection ?? throw new ArgumentNullException(nameof(createConnection));
         if (string.IsNullOrEmpty(deploymentId) || deploymentId.Length > 64 ||
@@ -22,6 +24,7 @@ public sealed class SqlServerTurnstileReplayStore : ITurnstileReplayStore
         if (commandTimeoutSeconds is < 1 or > 30) throw new ArgumentOutOfRangeException(nameof(commandTimeoutSeconds));
         _deploymentId = deploymentId;
         _commandTimeout = commandTimeoutSeconds;
+        _diagnostics = onStorageFailure;
     }
 
     public TurnstileClaimStatus TryClaim(string tokenFingerprint, DateTimeOffset now)
@@ -29,19 +32,27 @@ public sealed class SqlServerTurnstileReplayStore : ITurnstileReplayStore
         if (!ReplayPolicy.ValidFingerprint(tokenFingerprint)) return TurnstileClaimStatus.Unavailable;
         try
         {
-            return Update(now, Convert.FromHexString(tokenFingerprint));
+            return Update(Convert.FromHexString(tokenFingerprint));
         }
-        catch (Exception ex) when (StorageError(ex)) { return TurnstileClaimStatus.Unavailable; }
+        catch (Exception ex) when (StorageError(ex))
+        {
+            StorageFailures.Report(_diagnostics, StorageOperation.TurnstileReplay, ex);
+            return TurnstileClaimStatus.Unavailable;
+        }
     }
 
     /// <summary>Trusted scheduled maintenance only. Never expose to public visitors.</summary>
     public bool PruneExpired()
     {
-        try { return Update(DateTimeOffset.UtcNow, null) == TurnstileClaimStatus.Claimed; }
-        catch (Exception ex) when (StorageError(ex)) { return false; }
+        try { return Update(null) == TurnstileClaimStatus.Claimed; }
+        catch (Exception ex) when (StorageError(ex))
+        {
+            StorageFailures.Report(_diagnostics, StorageOperation.TurnstileReplay, ex);
+            return false;
+        }
     }
 
-    private TurnstileClaimStatus Update(DateTimeOffset now, byte[]? digest)
+    private TurnstileClaimStatus Update(byte[]? digest)
     {
         using var connection = _createConnection() ?? throw new InvalidOperationException("Missing replay database connection.");
         if (connection.State != ConnectionState.Closed) throw new InvalidOperationException("Supply a fresh closed connection.");
@@ -50,6 +61,7 @@ public sealed class SqlServerTurnstileReplayStore : ITurnstileReplayStore
 
         // All compliant workers lock the same explicitly provisioned deployment row through commit.
         // The claim table's primary key is a second uniqueness safeguard.
+        long previous;
         long effectiveTicks;
         int capacity;
         using (var select = Command(connection, transaction,
@@ -57,12 +69,24 @@ public sealed class SqlServerTurnstileReplayStore : ITurnstileReplayStore
         using (var reader = select.ExecuteReader())
         {
             if (!reader.Read()) return TurnstileClaimStatus.Unavailable;
-            long previous = reader.GetInt64(0);
+            previous = reader.GetInt64(0);
             capacity = reader.GetInt32(1);
             if (reader.Read() || previous < 0 || previous > DateTimeOffset.MaxValue.UtcDateTime.Ticks ||
                 capacity is < 1 or > 1_000_000)
                 return TurnstileClaimStatus.Unavailable;
-            effectiveTicks = Math.Max(previous, now.UtcDateTime.Ticks);
+        }
+        // Ignore caller clock (the interface parameter is only used by local stores).
+        // Sample SQL UTC after obtaining the header row lock.
+        using (var clock = Command(connection, transaction, "SELECT SYSUTCDATETIME();"))
+        {
+            if (clock.ExecuteScalar() is not DateTime utc)
+                throw new InvalidDataException("Invalid replay database UTC clock.");
+            long ticks = utc.Ticks;
+            // Refuse old preview state poisoned by a far-ahead worker or a large database
+            // clock regression. Do not reset or shorten live expiry on such a row.
+            if (previous > ticks && previous - ticks > TimeSpan.FromMinutes(2).Ticks)
+                throw new InvalidDataException("Replay state clock is too far ahead.");
+            effectiveTicks = Math.Max(previous, ticks);
         }
 
         using (var sweep = Command(connection, transaction,

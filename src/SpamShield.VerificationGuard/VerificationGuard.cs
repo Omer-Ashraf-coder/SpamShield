@@ -10,6 +10,9 @@ public sealed class VerificationGuard
 {
     private readonly VerificationQuota _recipient;
     private readonly VerificationQuota _ip;
+    private readonly VerificationQuota _sustainedSource;
+    private readonly VerificationQuota _sustainedNetwork;
+    private readonly int _ipv6NetworkPrefixLength;
     private readonly VerificationQuota _session;
     private readonly VerificationQuota _scope;
     private readonly VerificationQuota _application;
@@ -35,11 +38,14 @@ public sealed class VerificationGuard
         _diagnostics = options.OnStorageFailure;
         _recipient = options.RecipientQuota ?? throw new ArgumentNullException(nameof(options.RecipientQuota));
         _ip = options.IpQuota ?? throw new ArgumentNullException(nameof(options.IpQuota));
+        _sustainedSource = options.SustainedSourceQuota ?? throw new ArgumentNullException(nameof(options.SustainedSourceQuota));
+        _sustainedNetwork = options.SustainedIpv6NetworkQuota ?? throw new ArgumentNullException(nameof(options.SustainedIpv6NetworkQuota));
         _session = options.SessionQuota ?? throw new ArgumentNullException(nameof(options.SessionQuota));
         _scope = options.ScopeQuota ?? throw new ArgumentNullException(nameof(options.ScopeQuota));
         _application = options.ApplicationQuota ?? throw new ArgumentNullException(nameof(options.ApplicationQuota));
         _sustained = options.SustainedApplicationQuota ?? throw new ArgumentNullException(nameof(options.SustainedApplicationQuota));
         _ipv6PrefixLength = NetworkIdentity.ValidatePrefix(options.Ipv6PrefixLength);
+        _ipv6NetworkPrefixLength = Math.Min(_ipv6PrefixLength, NetworkIdentity.ValidatePrefix(options.Ipv6NetworkPrefixLength));
         _groupGmailAliases = options.GroupGmailAliases;
         _allowSessionOnly = options.AllowSessionOnlySource;
         _plusDomains = new HashSet<string>(StringComparer.Ordinal);
@@ -108,6 +114,10 @@ public sealed class VerificationGuard
             // Application-wide network budget also covers multiple tenants.
             var source = NetworkIdentity.ForBudget(ip, _ipv6PrefixLength).ToString();
             send.Add(Bucket(VerificationDimension.SourceIp, _ip, source));
+            send.Add(Bucket(VerificationDimension.SustainedSourceIp, _sustainedSource, source));
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                send.Add(Bucket(VerificationDimension.SustainedIpv6Network, _sustainedNetwork,
+                    NetworkIdentity.ForBudget(ip, _ipv6NetworkPrefixLength).ToString()));
             bounce.Add(Bucket(VerificationDimension.BouncedIp, _bounceSource, source));
         }
         if (request.ServerSessionId != null)
@@ -172,16 +182,17 @@ public sealed class VerificationGuard
     // The compatibility stamp omits quota counts only; windows and identity grouping must not change.
     internal string PolicyStamp(bool limits = true)
     {
-        var fields = new List<string> { "guard-policy-v2", limits ? "full" : "shape" };
+        var fields = new List<string> { "guard-policy-v3", limits ? "full" : "shape" };
         void Add(long value) => fields.Add(value.ToString(CultureInfo.InvariantCulture));
         void AddQuota(VerificationQuota quota)
         {
             Add(quota.Window.Ticks);
             if (limits) Add(quota.Limit);
         }
-        foreach (var quota in new[] { _recipient, _ip, _session, _scope, _application, _sustained, _bounceSource })
+        foreach (var quota in new[] { _recipient, _ip, _session, _scope, _application, _sustained, _bounceSource, _sustainedSource, _sustainedNetwork })
             AddQuota(quota);
         Add(_ipv6PrefixLength);
+        Add(_ipv6NetworkPrefixLength);
         Add(_suppressionLifetime.Ticks);
         Add(_feedbackLifetime.Ticks);
         Add(_requireSource ? 1 : 0);
