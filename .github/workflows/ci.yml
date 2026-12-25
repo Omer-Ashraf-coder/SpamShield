@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           consumer="$(mktemp -d)"
-          cp examples/AspNetCoreDemo/{AspNetCoreDemo.csproj,Program.cs} "$consumer/"
+          cp examples/AspNetCoreDemo/{AspNetCoreDemo.csproj,Program.cs,RegistrationAudit.cs,DashboardPage.cs} "$consumer/"
           cp Directory.Build.props "$consumer/"
           dotnet restore "$consumer/AspNetCoreDemo.csproj" -p:UsePackedSpamShield=true --source "$PWD/artifacts" --packages "$consumer/nuget"
           dotnet run --project "$consumer/AspNetCoreDemo.csproj" -p:UsePackedSpamShield=true -c Release --no-restore -- --self-test

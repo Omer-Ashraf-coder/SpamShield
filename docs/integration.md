@@ -80,6 +80,10 @@ If a reverse proxy sits in front of the application, configure forwarded-header 
 
 All IP-based behavioral findings alone recommend review, not rejection. A shared IP can represent multiple real users. Contact checks establish syntax or policy risk, not ownership. Actual verification must be implemented by the host.
 
+## Dashboard and controlled rejection
+
+See [dashboard and enforcement](dashboard.md) for copying the reference dashboard into an ASP.NET Core host, recording actual outcomes, and testing a narrow, reversible Enforce-mode pilot.
+
 ## Optional domain age
 
 Pass a server-verified domain creation timestamp as RegistrationContext.DomainCreatedAt. The detector scores recent dates without independently contacting registries. A missing or unknown timestamp is not a failure. For automatic exact-domain RDAP and DNS mail-routing checks, install the optional adapter and use AnalyzeAsync. See [domain intelligence](domain-intelligence.md).
