@@ -231,6 +231,34 @@ try
     using (var invalid = await client.GetAsync("/spamshield?minRisk=101"))
         if (invalid.StatusCode != HttpStatusCode.BadRequest)
             throw new InvalidOperationException("Invalid reporting filter was not rejected.");
+    using (var yearly = await client.GetAsync("/spamshield?range=1y"))
+        if (!yearly.IsSuccessStatusCode || !(await yearly.Content.ReadAsStringAsync()).Contains("Monthly activity", StringComparison.Ordinal))
+            throw new InvalidOperationException("Yearly range failed.");
+    using (var max = await client.GetAsync("/spamshield?range=max"))
+        if (!max.IsSuccessStatusCode || !(await max.Content.ReadAsStringAsync()).Contains("Max retained", StringComparison.Ordinal))
+            throw new InvalidOperationException("Max retained range failed.");
+    using (var oversized = await client.GetAsync("/spamshield?range=30d&interval=Hourly"))
+        if (oversized.StatusCode != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException("Oversized chart was not rejected.");
+    using (var zoned = await client.GetAsync("/spamshield?zone=eastern&outcome=Allowed&pageSize=50&page=1"))
+        if (!zoned.IsSuccessStatusCode || !(await zoned.Content.ReadAsStringAsync()).Contains("Eastern", StringComparison.Ordinal))
+            throw new InvalidOperationException("Time zone or page controls failed.");
+    using (var csv = await client.GetAsync("/spamshield?export=registrations&outcome=Rejected"))
+    {
+        string body = await csv.Content.ReadAsStringAsync();
+        if (!csv.IsSuccessStatusCode || csv.Content.Headers.ContentType?.MediaType != "text/csv" ||
+            csv.Headers.CacheControl?.NoStore != true ||
+            !body.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
+            body.Contains("member@example.org", StringComparison.Ordinal))
+            throw new InvalidOperationException("Filtered CSV download failed.");
+    }
+    using (var csv = await client.GetAsync("/spamshield?export=analytics&range=7d"))
+    {
+        string body = await csv.Content.ReadAsStringAsync();
+        if (!csv.IsSuccessStatusCode || !body.StartsWith("BucketStartUtc,BucketEndUtc,Total,", StringComparison.Ordinal) ||
+            body.Contains("@example.org", StringComparison.Ordinal))
+            throw new InvalidOperationException("Analytics CSV download failed.");
+    }
     // The loopback source has used eight requests; exhaust its endpoint budget
     // without issuing real or synthetic mail, then require a generic 429.
     for (int i = 0; i < 22; i++)
@@ -239,6 +267,9 @@ try
         new RegistrationInput("external@example.net", "+12022345678", null)))
         if (rateLimited.StatusCode != HttpStatusCode.TooManyRequests || sender.Count != 2)
             throw new InvalidOperationException("Source rate limiter did not reject over-budget request.");
+    using (var aggregate = await client.GetAsync("/spamshield?outcome=RateLimited"))
+        if (!aggregate.IsSuccessStatusCode || !(await aggregate.Content.ReadAsStringAsync()).Contains("1 rate-limited attempts", StringComparison.Ordinal))
+            throw new InvalidOperationException("Rate-limited aggregate view failed.");
     Console.WriteLine("Partitioned endpoint rate limit passed.");
     var snapshot = app.Services.GetRequiredService<RegistrationAudit>().Snapshot();
     if (snapshot.Counts[AuditOutcome.Admitted] != 2 ||
@@ -263,7 +294,9 @@ try
     Console.WriteLine("Dashboard: enforcement counts, full synthetic contacts, filtering and no-store passed.");
     using var anonymous = await client.GetAsync("/staff-test/spamshield");
     using var anonymousReader = await client.GetAsync("/staff-test/reporting");
-    if (anonymous.StatusCode != HttpStatusCode.Unauthorized || anonymousReader.StatusCode != HttpStatusCode.Unauthorized)
+    using var anonymousCsv = await client.GetAsync("/staff-test/reporting?export=registrations");
+    if (anonymous.StatusCode != HttpStatusCode.Unauthorized || anonymousReader.StatusCode != HttpStatusCode.Unauthorized ||
+        anonymousCsv.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Anonymous dashboard access was not denied.");
     async Task<HttpStatusCode> StaffStatus(string role, string path = "/staff-test/spamshield?outcome=Rejected")
     {
@@ -289,7 +322,9 @@ try
     if (await StaffStatus("Customer") != HttpStatusCode.Forbidden ||
         await StaffStatus("RegistrationSecurityAdmin") != HttpStatusCode.OK ||
         await StaffStatus("Customer", "/staff-test/reporting?outcome=Rejected") != HttpStatusCode.Forbidden ||
-        await StaffStatus("RegistrationSecurityAdmin", "/staff-test/reporting?outcome=Rejected") != HttpStatusCode.OK)
+        await StaffStatus("RegistrationSecurityAdmin", "/staff-test/reporting?outcome=Rejected") != HttpStatusCode.OK ||
+        await StaffStatus("Customer", "/staff-test/reporting?outcome=Rejected&export=registrations") != HttpStatusCode.Forbidden ||
+        await StaffStatus("RegistrationSecurityAdmin", "/staff-test/reporting?outcome=Rejected&export=registrations") != HttpStatusCode.OK)
         throw new InvalidOperationException("Staff dashboard role isolation failed.");
     Console.WriteLine("Protected dashboard: anonymous=401, ordinary user=403, staff=200.");
     Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 6 withheld before endpoint-budget test, identical public responses.");
