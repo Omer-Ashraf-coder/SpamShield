@@ -19,11 +19,11 @@ public static class DashboardPage
     // The host constructs this reader with server-owned scope and deployment and
     // separate read-only credentials. The caller cannot choose a different scope.
     public static RouteHandlerBuilder MapProtectedReportingDashboard(this IEndpointRouteBuilder endpoints,
-        string path, string authorizationPolicy, IRegistrationReportReader reader)
+        string path, string authorizationPolicy, IRegistrationReportReader reader, string? policyPath = null)
     {
         RequirePolicy(authorizationPolicy);
         ArgumentNullException.ThrowIfNull(reader);
-        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => RenderReportResponse(http, reader)))
+        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => RenderReportResponse(http, reader, policyPath)))
             .RequireAuthorization(authorizationPolicy);
     }
 
@@ -35,7 +35,10 @@ public static class DashboardPage
 
     public static Task<IResult> RenderResponse(HttpContext http, RegistrationAudit audit) => RenderReportResponse(http, audit);
 
-    private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader)
+    internal static Task<IResult> RenderWithPolicyLink(HttpContext http, RegistrationAudit audit, string policyPath) =>
+        RenderReportResponse(http, audit, policyPath);
+
+    private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader, string? policyPath = null)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] =
@@ -66,7 +69,7 @@ public static class DashboardPage
             if (export == "analytics")
                 return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Analytics(result, query)), "text/csv; charset=utf-8", "spamshield-analytics.csv");
             return Results.Content(Render(result, query, Theme(http.Request.Query["theme"].ToString()),
-                http.Request.Query["zone"].ToString()), "text/html; charset=utf-8");
+                http.Request.Query["zone"].ToString(), policyPath), "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
         catch (ArgumentException)
@@ -219,7 +222,7 @@ public static class DashboardPage
         return Render(RegistrationAudit.QuerySnapshot(snapshot, query), query);
     }
 
-    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc")
+    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null)
     {
         theme = Theme(theme);
         var tz = DisplayZone(zone);
@@ -266,6 +269,9 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
 .range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled{opacity:.45;cursor:default}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
 @media(max-width:900px){.chart-options{margin-left:0}.detail-content{grid-template-columns:1fr}.detail-content dl{grid-template-columns:repeat(2,minmax(100px,1fr))}.pager{flex-wrap:wrap}}
 </style></head><body><header class=""top""><div class=""brand""><span class=""brand-icon"" aria-hidden=""true"">S</span>SpamShield</div><nav class=""theme"" aria-label=""Color theme"">");
+        if (policyPath != null && policyPath.StartsWith("/", StringComparison.Ordinal) &&
+            !policyPath.StartsWith("//", StringComparison.Ordinal) && !policyPath.Contains('\\'))
+            html.Append("<a href=\"").Append(E(policyPath)).Append("\">Policies</a>");
         foreach (var mode in new[] { "auto", "light", "dark" })
             html.Append("<a href=\"").Append(Link(query.Outcome, query.Offset, mode)).Append("\"")
                 .Append(mode == theme ? " class=\"active\" aria-current=\"true\"" : "")
