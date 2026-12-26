@@ -38,6 +38,11 @@ IF EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent WITH (UPDLOCK,HOLDLOCK)
     SELECT CAST(0 AS int);
 ELSE
 BEGIN
+    -- The keyed serializable read above may have waited for retention to delete an
+    -- expired receipt. Recheck database time while the key/range is protected.
+    -- Without this, a retry crossing the cutoff could recreate a deleted receipt.
+    IF @time < DATEADD(day,-30,SYSUTCDATETIME()) OR @time > DATEADD(minute,5,SYSUTCDATETIME())
+        THROW 50011, 'Registration event outside reporting time window', 1;
     INSERT INTO dbo.SpamShieldRegistrationEvent
         (DeploymentId, Scope, AttemptId, EventUtc, SchemaVersion, PolicyVersion, Outcome, Mode, Recommendation,
          DetectorDecision, RiskScore, VerificationAdmission, BudgetDimension, Completion, MaskedEmail, MaskedPhone, MaskedCell, HasDetail, RepresentedAttempts)
