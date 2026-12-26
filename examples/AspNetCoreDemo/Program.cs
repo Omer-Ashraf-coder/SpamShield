@@ -104,7 +104,7 @@ app.UseRateLimiter();
 if (dashboardDemo && !selfTest)
 {
     app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy"));
-    app.MapDemoPolicyDashboard("/spamshield/policy", policies, ShieldMode.Enforce, app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
 }
 else app.MapGet("/spamshield", DashboardPage.RenderResponse);
 if (selfTest)
@@ -115,7 +115,7 @@ if (selfTest)
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
         app.Services.GetRequiredService<RegistrationAudit>());
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
-        ShieldMode.Enforce, app.Services.GetRequiredService<RegistrationAudit>());
+        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
 }
 app.MapPost("/registration/verification", (RegistrationInput input, HttpContext context,
     SpamDetector detector, VerificationGuard guard, FakeMailSender sender, RegistrationAudit audit, DetectorPolicyManager policyManager) =>
@@ -376,6 +376,12 @@ try
     using var editor = await PolicyRequest(HttpMethod.Get, policyRole);
     if (!editor.IsSuccessStatusCode) throw new InvalidOperationException("Policy editor unavailable.");
     string editorBody = await editor.Content.ReadAsStringAsync();
+    if (!editorBody.Contains("Host default: 35", StringComparison.Ordinal) ||
+        !editorBody.Contains("Action key", StringComparison.Ordinal) ||
+        !editorBody.Contains("Default action &amp; points", StringComparison.Ordinal) ||
+        !editorBody.Contains("About this rule", StringComparison.Ordinal) ||
+        !editorBody.Contains("null MX record", StringComparison.Ordinal))
+        throw new InvalidOperationException("Policy editor default values or explanations are missing.");
     string antiCookie = editor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
     string antiforgeryName = "__RequestVerificationToken";
     string token = Field(editorBody, antiforgeryName);

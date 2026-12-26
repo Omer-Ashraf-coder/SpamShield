@@ -19,7 +19,7 @@ The dashboard's risk coloring remains illustrative, not a probability. Explicit 
 
 ## Preview and revisions
 
-The reference UI shows host mode read-only, editable rules, the current revision and the latest 25 revisions with actor and UTC time. Preview shows proposed versus current settings and, if a same-scope reporting reader is provided, the **count of retained observations from the last 30 days** containing any changed recorded reason (all retained details if the threshold changes). It is not a prediction or replay: stripped/disabled findings and expired details are unavailable, admissions may differ from detector recommendations, and previously recorded scores reflect their original policy. No registration or email is sent, no velocity state changes, and the preview displays no contact data. Unavailable reporting is explicitly labeled rather than presented as zero.
+The reference UI reads the configured host defaults and mode from the same long-lived detector used for registration. It shows effective default action and points, the review threshold, an expandable action key and explanations with examples for each editable rule. It also shows the current revision and the latest 25 revisions with actor and UTC time. Preview shows proposed versus current settings and, if a same-scope reporting reader is provided, the **count of retained observations from the last 30 days** containing any changed recorded reason (all retained details if the threshold changes). It is not a prediction or replay: stripped/disabled findings and expired details are unavailable, admissions may differ from detector recommendations, and previously recorded scores reflect their original policy. No registration or email is sent, no velocity state changes, and the preview displays no contact data. Unavailable reporting is explicitly labeled rather than presented as zero.
 
 Publishing requires a fresh authenticated, scope-bound, 10-minute protected preview and explicit confirmation. All POSTs require antiforgery validation. SQL compares the expected latest revision inside a serializable transaction; a stale editor gets a conflict and must reload and preview again. Rollback to a prior revision or host defaults appends a **new** revision, keeping prior versions and actor/time history. There is no deletion or direct update route. At most 10,000 revisions per scope are accepted; reaching the cap needs an explicit future migration, not automatic deletion of audit history.
 
@@ -59,7 +59,7 @@ builder.Services.AddAuthorization(options => options.AddPolicy("SpamShieldPolicy
 
 // After building app and the host's authentication/authorization middleware:
 app.MapProtectedPolicyDashboard("/admin/spamshield/policy", "SpamShieldPolicyAdmin",
-    policyManager, configuredHostMode, approvedScopedReportReader);
+    policyManager, detector, approvedScopedReportReader);
 
 // In the trusted registration handler, using the existing detector singleton:
 var revision = policyManager.Current;
