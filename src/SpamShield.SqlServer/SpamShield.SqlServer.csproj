@@ -12,5 +12,6 @@
     <ProjectReference Include="../SpamShield.Challenges/SpamShield.Challenges.csproj" />
     <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="schema.sql" Pack="true" PackagePath="tools/" />
+    <None Include="registration-events-schema.sql" Pack="true" PackagePath="tools/" />
   </ItemGroup>
 </Project>

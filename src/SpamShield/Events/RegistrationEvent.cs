@@ -20,7 +20,7 @@ public sealed class RegistrationEvent
         RegistrationContext? context = null, DetectionResult? detection = null,
         VerificationAdmissionOutcome verificationAdmission = VerificationAdmissionOutcome.NotAttempted,
         string? budgetDimension = null, RegistrationCompletion completion = RegistrationCompletion.Unknown,
-        bool includeMaskedContacts = false)
+        bool includeMaskedContacts = false, long policyVersion = 0, int representedAttempts = 1)
     {
         if (attemptId == Guid.Empty) throw new ArgumentException("A stable attempt ID is required.", nameof(attemptId));
         ValidateScope(scope);
@@ -34,6 +34,13 @@ public sealed class RegistrationEvent
             budgetDimension.Any(c => !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z'))))
             throw new ArgumentException("Only a trusted categorical budget dimension is supported.", nameof(budgetDimension));
 
+        if (policyVersion < 0) throw new ArgumentOutOfRangeException(nameof(policyVersion));
+        if (representedAttempts < 1 || representedAttempts > 1_000_000 ||
+            (representedAttempts != 1 && (outcome != RegistrationOutcome.RateLimited || context != null || detection != null ||
+                verificationAdmission != VerificationAdmissionOutcome.NotAttempted || completion != RegistrationCompletion.Unknown || budgetDimension != null)))
+            throw new ArgumentOutOfRangeException(nameof(representedAttempts));
+        PolicyVersion = policyVersion;
+        RepresentedAttempts = representedAttempts;
         AttemptId = attemptId;
         Scope = scope;
         Time = time.ToUniversalTime();
@@ -55,6 +62,8 @@ public sealed class RegistrationEvent
         }
     }
 
+    public long PolicyVersion { get; }
+    public int RepresentedAttempts { get; }
     public Guid AttemptId { get; }
     public string Scope { get; }
     public DateTimeOffset Time { get; }
