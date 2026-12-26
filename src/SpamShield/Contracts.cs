@@ -9,24 +9,28 @@ public enum SpamDecision { Allow, Review, Reject }
 
 public enum ReasonCode
 {
-    RequiredEmailMissing,
-    InvalidEmailFormat,
-    UnusualEmailSyntax,
-    DisposableEmailDomain,
-    RelatedWatchedDomain,
-    RecentlyRegisteredDomain,
-    RequiredPhoneMissing,
-    InvalidPhoneFormat,
-    NonPersonalNanpNumber,
-    RegistrationVelocity,
-    WatchedIpAddress,
-    HistoryCapacityReached,
-    MissingTrustedIp,
-    DomainExplicitlyRejectsMail,
-    DomainNotFound,
-    DomainHasNoMailRoute,
-    DomainIntelligenceUnavailable,
-    UncertainPhoneFormat
+    RequiredEmailMissing = 0,
+    InvalidEmailFormat = 1,
+    UnusualEmailSyntax = 2,
+    DisposableEmailDomain = 3,
+    RelatedWatchedDomain = 4,
+    RecentlyRegisteredDomain = 5,
+    RequiredPhoneMissing = 6,
+    InvalidPhoneFormat = 7,
+    NonPersonalNanpNumber = 8,
+    RegistrationVelocity = 9,
+    WatchedIpAddress = 10,
+    HistoryCapacityReached = 11,
+    MissingTrustedIp = 12,
+    DomainExplicitlyRejectsMail = 13,
+    DomainNotFound = 14,
+    DomainHasNoMailRoute = 15,
+    DomainIntelligenceUnavailable = 16,
+    UncertainPhoneFormat = 17,
+    Nanp555Exchange = 18,
+    PossibleNanp555Exchange = 19,
+    UnrecognizedNationalFormat = 20,
+    ImplausibleNumberPattern = 21
 }
 
 public sealed class Finding
