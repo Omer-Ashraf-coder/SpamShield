@@ -145,3 +145,5 @@ Contact analysis alone cannot verify ownership of an address or number, determin
 ## Start here for a staging integration
 
 Run the [ASP.NET Core HTTP example](examples/AspNetCoreDemo/README.md) to see the pre-send gate working end to end with a synthetic sender. Follow the [staging handoff checklist](docs/staging-handoff.md) before enabling it in a real application. This preview is not an approved production release.
+
+**Optional policy administration:** [Versioned scoped detector overrides and staff-only policy editing](docs/detector-policy.md) (explicit opt-in; separate from reporting and host mode).
