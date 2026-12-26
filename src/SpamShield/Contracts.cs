@@ -76,11 +76,13 @@ public sealed class DetectionResult
         IReadOnlyList<Finding> findings)
     {
         Recommendation = recommendation;
+        Mode = mode;
         Decision = mode == ShieldMode.Monitor ? SpamDecision.Allow : recommendation;
         RiskScore = riskScore;
         Findings = findings;
     }
 
+    public ShieldMode Mode { get; }
     public SpamDecision Recommendation { get; }
     public SpamDecision Decision { get; }
     public int RiskScore { get; }
