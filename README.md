@@ -132,6 +132,7 @@ No package is automatically published.
 - [SQL Server storage and staging probe](docs/sqlserver-storage.md)
 - [Easy SQL registration reporting](docs/easy-sql-reporting.md)
 - [Registration events and analytics storage](docs/registration-events.md)
+- [Reporting retention and storage management](docs/reporting-retention.md)
 - [Turnstile CAPTCHA integration](docs/turnstile.md)
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [Security and privacy](SECURITY.md)
