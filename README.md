@@ -80,7 +80,7 @@ See [verification challenges](docs/verification-challenges.md) for the integrati
 
 **SpamShield.SqlServer** can persist the guard's send quotas, bounce suppression, permits and the challenge service's redemption state in a shared SQL Server database. It uses an application's approved SQL Server ADO.NET provider, stable protected keys and transactionally locked, size-bounded authenticated snapshots. It does not persist the core detector's advisory IP velocity state or the host's accounts or dispatch records.
 
-The adapter is experimental and designed for modest measured traffic. New staging deployments can opt into indexed guard records with CreateIndexedGuard; the challenge store still uses its snapshot. The offline tests do not establish live SQL Server reliability. CI includes a disposable real-database gate. See [SQL Server storage](docs/sqlserver-storage.md) for required provisioning, performance and security limitations, a real-database staging probe and release gates.
+Optional registration event storage is separate from enforcement state; it supports persisted attempt details and hourly totals, with no raw contacts by default. See [Easy SQL reporting](docs/easy-sql-reporting.md) for the configuration helper, least-privilege setup and read-only readiness checks. The adapter is experimental and designed for modest measured traffic. New staging deployments can opt into indexed guard records with CreateIndexedGuard; the challenge store still uses its snapshot. The offline tests do not establish live SQL Server reliability. CI includes a disposable real-database gate. See [SQL Server storage](docs/sqlserver-storage.md) for required provisioning, performance and security limitations, a real-database staging probe and release gates.
 
 ## Optional CAPTCHA / bot challenge
 
@@ -130,6 +130,8 @@ No package is automatically published.
 - [SendGrid event feedback](docs/sendgrid-feedback.md)
 - [Secure verification challenges](docs/verification-challenges.md)
 - [SQL Server storage and staging probe](docs/sqlserver-storage.md)
+- [Easy SQL registration reporting](docs/easy-sql-reporting.md)
+- [Registration events and analytics storage](docs/registration-events.md)
 - [Turnstile CAPTCHA integration](docs/turnstile.md)
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [Security and privacy](SECURITY.md)
@@ -137,7 +139,7 @@ No package is automatically published.
 
 ## Limitations
 
-Contact analysis alone cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent domain/phone reputation database, distributed detector velocity counter or durable dashboard storage in this preview. The optional Turnstile adapter requires a Cloudflare widget and host integration; it provides a bot signal, not proof of personhood. The optional SQL Server adapter persists guard and challenge state only; it requires staging validation. The optional guard limits verification sends, not all registration or authentication endpoints. Its built-in storage is process-local. The optional challenge service provides registration email proof only when securely integrated with actual host delivery and authorized account activation. The host must implement authenticated provider feedback and additional endpoint protection. Do not estimate production accuracy from synthetic tests.
+Contact analysis alone cannot verify ownership of an address or number, determine actual mailbox creation times, obtain carrier reputation, or identify all disposable domains. Live RDAP and DNS checks are available through the optional adapter, not the offline core. There is no persistent domain/phone reputation database or distributed detector velocity counter in this preview. The optional SQL reporting sink persists events and hourly totals, but the demo dashboard still uses process-local history. The optional Turnstile adapter requires a Cloudflare widget and host integration; it provides a bot signal, not proof of personhood. The optional SQL Server adapter persists guard and challenge state and, separately, registration reporting events; both require staging validation. The optional guard limits verification sends, not all registration or authentication endpoints. Its built-in storage is process-local. The optional challenge service provides registration email proof only when securely integrated with actual host delivery and authorized account activation. The host must implement authenticated provider feedback and additional endpoint protection. Do not estimate production accuracy from synthetic tests.
 
 ## Start here for a staging integration
 

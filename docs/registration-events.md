@@ -4,6 +4,8 @@ This is reporting infrastructure, not an enforcement store or dashboard release.
 
 ## Basic host integration
 
+For a configuration-based singleton and read-only setup check, see [Easy SQL reporting](easy-sql-reporting.md). The lower-level API remains available.
+
 Create one `SqlServerRegistrationEventSink` for a dedicated reporting deployment ID and use a fresh, closed `DbConnection` factory. Explicitly install `registration-events-schema.sql` using a migration identity in the chosen database. The normal writer does not need DDL or access to host registration tables. Keep enforcement state and reporting permissions separate. The writer requires SELECT/INSERT on event and finding tables and SELECT/INSERT/UPDATE on rollups. A dashboard reader should have read-only access and server-derived deployment/scope filtering in **every** query. Do not expose this API directly to callers.
 
 ```csharp
