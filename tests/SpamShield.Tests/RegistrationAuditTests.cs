@@ -107,6 +107,6 @@ public sealed class RegistrationAuditTests
         Assert.Single(snapshot.Recent.Where(e => e.Outcome == AuditOutcome.Rejected));
         Assert.Equal(2, snapshot.Recent.Count(e => e.Outcome == AuditOutcome.Admitted));
         Assert.Equal(20, snapshot.Counts[AuditOutcome.RateLimited]);
-        Assert.DoesNotContain(snapshot.Recent, e => e.Outcome == AuditOutcome.RateLimited);
+        Assert.Equal(2, snapshot.Recent.Count(e => e.Outcome == AuditOutcome.RateLimited));
     }
 }

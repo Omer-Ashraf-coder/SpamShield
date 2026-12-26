@@ -20,7 +20,7 @@ public sealed class RegistrationAudit
 {
     private readonly object _gate = new();
     // Separate per-outcome retention prevents ordinary traffic or a rate-limit flood
-    // from evicting recent rejection evidence. Rate-limit attempts are count-only.
+    // from evicting recent rejection evidence. Rate-limit entries contain no contacts.
     private readonly Dictionary<AuditOutcome, Queue<AuditEntry>> _recent = Enum.GetValues<AuditOutcome>()
         .ToDictionary(outcome => outcome, _ => new Queue<AuditEntry>());
     private readonly BufferedRegistrationEventSink? _sink;
@@ -92,7 +92,6 @@ public sealed class RegistrationAudit
                 }
                 catch (Exception) { Interlocked.Increment(ref _captureFailures); }
             }
-            if (outcome == AuditOutcome.RateLimited) return;
             var queue = _recent[outcome];
             if (queue.Count == _capacity) Evict(queue);
             queue.Enqueue(new AuditEntry(now, outcome,

@@ -3,6 +3,8 @@ using System.Net;
 using System.Security.Cryptography;
 using Microsoft.Data.SqlClient;
 using SpamShield.Examples;
+using SpamShield;
+using SpamShield.Events;
 using SpamShield.SqlServer;
 using SpamShield.Verification;
 using SpamShield.Challenges;
@@ -79,6 +81,32 @@ VALUES ('test-replay',0,20),('test-replay-bounded',0,1);");
     await Execute("UPDATE dbo.SpamShieldTurnstileClaims SET ExpiresUtcTicks=1 WHERE DeploymentId='test-replay-bounded';");
     Require(replay.PruneExpired() && replay.TryClaim(nextDigest, before.AddDays(-1)) == TurnstileClaimStatus.Claimed,
         "Database-clock replay pruning or recovery failed.");
+
+    await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-events-schema.sql")));
+    var reporting = new SqlServerRegistrationEventSink(Connect, "reporting-test");
+    var monitored = new RegistrationContext("private@yopmail.com", "2145557061", scope: "tenant-a");
+    var risk = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Monitor }).Analyze(monitored);
+    var record = new RegistrationEvent(Guid.NewGuid(), "tenant-a", DateTimeOffset.UtcNow,
+        RegistrationOutcome.Allowed, monitored, risk, VerificationAdmissionOutcome.Admitted);
+    await Task.WhenAll(reporting.RecordAsync(record), reporting.RecordAsync(record));
+    await reporting.RecordAsync(new RegistrationEvent(Guid.NewGuid(), "tenant-a", record.Time,
+        RegistrationOutcome.RateLimited, representedAttempts: 500));
+    await reporting.RecordAsync(new RegistrationEvent(record.AttemptId, "tenant-b", record.Time,
+        RegistrationOutcome.Blocked));
+    using (var connection = Connect())
+    {
+        await connection.OpenAsync();
+        using var query = connection.CreateCommand();
+        query.CommandText = @"SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='reporting-test' AND Scope='tenant-a' AND HasDetail=1 AND Outcome='Allowed' AND Recommendation='Reject' AND DetectorDecision='Allow' AND MaskedEmail IS NULL;";
+        Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Monitor event or duplicate handling failed.");
+        query.CommandText = @"SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='reporting-test' AND Scope='tenant-a';";
+        Require(Convert.ToInt64(await query.ExecuteScalarAsync()) == 501, "Hourly registration totals incorrect.");
+        query.CommandText = @"SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='reporting-test' AND Scope='tenant-a' AND Reason='DisposableEmailDomain';";
+        Require(Convert.ToInt64(await query.ExecuteScalarAsync()) == 1, "Reason rollup duplicated or missing.");
+        query.CommandText = @"SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='reporting-test' AND Scope='tenant-b';";
+        Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Scope isolation failed.");
+    }
+    Console.WriteLine("SQL registration event, scope and rollup smoke checks passed.");
 
     await SqlServerSmokeProbe.RunAsync(Connect, "test-snapshot");
     await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);
