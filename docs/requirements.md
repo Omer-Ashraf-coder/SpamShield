@@ -103,3 +103,6 @@ Live inbox/phone ownership verification, carrier data, live domain registration 
 - Sustained trusted-source/network quotas must be atomic with recipient and application admission; changing the guard policy shape must fence older initialized state.
 - SQL Turnstile replay claims and maintenance must use database UTC sampled after acquiring the row lock.
 - The HTTP sample must throttle a trusted network independently of other sources. National phone presentation and large signed feedback-batch regression tests must pass.
+
+### Velocity capacity follow-up
+Capacity pressure is recorded as `HistoryCapacityReached` even when an otherwise clean visitor is allowed. The process-local store retains the exact tracked sources and uses a separate bounded overflow table (up to a quarter of the exact capacity, minimum one) keyed by scoped IPv4 /24 or IPv6 /48. `OverflowRegistrationsPerWindow` defaults to 100; coarse activity is an imperfect review signal, not evidence of individual abuse. Zero disables overflow-based review. `ReviewOnVelocityCapacity` defaults to false; opt in only with a real challenge or recovery path. Capacity saturation may still reduce detection coverage, so retain edge rate limits and monitor capacity findings. Custom velocity stores should treat a capacity observation's count as coarse overflow activity or return zero if unknown.

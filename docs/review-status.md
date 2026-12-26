@@ -31,3 +31,11 @@ See [staging handoff](staging-handoff.md) for deployment gates. Keep raw inciden
 The second review found a shared-budget availability weakness and several integration gaps. Follow-up work adds sustained source and broader IPv6 quotas, preserves existing global circuit breakers, expands built-in counter/event capacity, normalizes common phone presentation, narrows hard 555 rejection, uses SQL UTC for replay claims, exercises the replay SQL schema in CI, accepts larger bounded signed event batches, and partitions the loopback demo limiter by trusted source. These are mitigations; distributed abuse and shared legitimate networks still need measured host-specific quotas, a validated upstream bot challenge, endpoint protection and load testing. The provider and actual host are not validated by the synthetic example.
 
 Remaining production gates include real provider/browser/load checks, durable host activation and recovery, asynchronous storage and contention testing, key rotation/recovery rehearsal, and complete operational monitoring. Before public distribution, choose and apply a license, scan the entire Git history and set up a private vulnerability-reporting contact. Review findings and any private operational details remain outside the public repository.
+
+## 0.13 security follow-up (draft PR)
+
+- R-02: capacity alone no longer forces Review by default; bounded overflow counts retain a coarse velocity signal, and hosts can explicitly opt into capacity-only Review when a recovery path exists.
+- R-01: independent scope and broader network quotas mitigate one-scope/allocation exhaustion, not arbitrary distributed exhaustion of the global ceiling. Host edge controls, alerts, measured quotas and SQL migration remain required.
+- R-04/R-12: case-folded suppression and cancellation-safe RDAP bootstrap. Suppression identity changes fence earlier initialized SQL policies.
+- R-10: regression coverage for redirect/cookie settings, DNS client-subnet suppression, scoped session cooldown, persisted pressure and record-key binding (already covered on the base). Mutation and actual CI runs remain to be performed.
+- R-03 and other outstanding review items remain open; no production readiness claim. Tenant fairness and review handling must be agreed with the host operator.
