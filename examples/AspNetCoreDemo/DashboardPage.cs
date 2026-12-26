@@ -2,49 +2,182 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.RegularExpressions;
+using SpamShield.Events;
 
 namespace SpamShield.Dashboard;
 
-// Reference UI; integrate with the host's staff access policy, not a public registration route.
+// Read-only reference UI. The HTTP route accepts filters, never a deployment or tenant identifier.
 public static class DashboardPage
 {
     public static RouteHandlerBuilder MapProtectedDashboard(this IEndpointRouteBuilder endpoints,
         string path, string authorizationPolicy)
     {
-        if (string.IsNullOrWhiteSpace(authorizationPolicy))
-            throw new ArgumentException("An explicit staff authorization policy is required.", nameof(authorizationPolicy));
+        RequirePolicy(authorizationPolicy);
         return endpoints.MapGet(path, RenderResponse).RequireAuthorization(authorizationPolicy);
     }
 
-    public static IResult RenderResponse(HttpContext http, RegistrationAudit audit)
+    // The host constructs this reader with server-owned scope and deployment and
+    // separate read-only credentials. The caller cannot choose a different scope.
+    public static RouteHandlerBuilder MapProtectedReportingDashboard(this IEndpointRouteBuilder endpoints,
+        string path, string authorizationPolicy, IRegistrationReportReader reader)
+    {
+        RequirePolicy(authorizationPolicy);
+        ArgumentNullException.ThrowIfNull(reader);
+        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => RenderReportResponse(http, reader)))
+            .RequireAuthorization(authorizationPolicy);
+    }
+
+    private static void RequirePolicy(string policy)
+    {
+        if (string.IsNullOrWhiteSpace(policy))
+            throw new ArgumentException("An explicit staff authorization policy is required.", nameof(policy));
+    }
+
+    public static Task<IResult> RenderResponse(HttpContext http, RegistrationAudit audit) => RenderReportResponse(http, audit);
+
+    private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] =
-            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         http.Response.Headers["X-Frame-Options"] = "DENY";
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
-        string filter = http.Request.Query["outcome"].ToString();
-        AuditOutcome? selected = Enum.TryParse<AuditOutcome>(filter, false, out var value)
-            && Enum.IsDefined(value) && value.ToString() == filter ? value : null;
-        return Results.Content(Render(audit.Snapshot(), selected), "text/html; charset=utf-8");
+        RegistrationReportQuery query;
+        string export = http.Request.Query["export"].ToString();
+        try
+        {
+            if (export != "" && export != "analytics" && export != "registrations") throw new ArgumentException("Invalid export.");
+            query = ParseQuery(http.Request.Query, DateTimeOffset.UtcNow, export == "registrations");
+        }
+        catch (ArgumentException)
+        { return Results.Text("Invalid dashboard filters. Choose a valid UTC range and chart interval, page size, reasons, risk and masked contact filters.", statusCode: 400); }
+        try
+        {
+            var result = await reader.ReadAsync(query, http.RequestAborted);
+            if (export == "registrations")
+            {
+                if (query.Outcome == RegistrationOutcome.RateLimited)
+                    return Results.Text("Rate-limit history is aggregate-only. Export analytics instead.", statusCode: 400);
+                if (result.HasMore || result.MatchingDetails.GetValueOrDefault() > result.Rows.Count)
+                    return Results.Text("Narrow your filters to at most 1,000 matching records before exporting.", statusCode: 400);
+                return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Details(result)), "text/csv; charset=utf-8", "spamshield-registrations.csv");
+            }
+            if (export == "analytics")
+                return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Analytics(result, query)), "text/csv; charset=utf-8", "spamshield-analytics.csv");
+            return Results.Content(Render(result, query, Theme(http.Request.Query["theme"].ToString()),
+                http.Request.Query["zone"].ToString()), "text/html; charset=utf-8");
+        }
+        catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
+        catch (ArgumentException)
+        { return Results.Text("Dashboard filter is unavailable for this data source.", statusCode: 400); }
+        catch (Exception)
+        {
+            // No provider errors, credentials or contacts in the response. A failed read is
+            // not a zero-attempt report and never falls back to a different scope.
+            return Results.Text("Registration reporting is temporarily unavailable. Please retry or contact your administrator.", statusCode: 503);
+        }
+    }
+
+    private const string DateFormat = "yyyy-MM-ddTHH:mm";
+    private static RegistrationReportQuery ParseQuery(IQueryCollection values, DateTimeOffset now, bool exportDetails = false)
+    {
+        string? Value(string name)
+        {
+            if (!values.TryGetValue(name, out var v)) return null;
+            if (v.Count != 1) throw new ArgumentException("Duplicate filter.");
+            return string.IsNullOrEmpty(v[0]) ? null : v[0];
+        }
+        int? IntValue(string name)
+        {
+            var raw = Value(name);
+            if (raw == null) return null;
+            if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int number))
+                throw new ArgumentException("Invalid number.");
+            return number;
+        }
+        DateTimeOffset? DateValue(string name)
+        {
+            var raw = Value(name);
+            if (raw == null) return null;
+            if (!DateTimeOffset.TryParseExact(raw, DateFormat, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var value))
+                throw new ArgumentException("Invalid UTC time.");
+            return value;
+        }
+
+        var end = RegistrationReportQuery.Hour(now).AddHours(1);
+        var from = DateValue("from"); var until = DateValue("until");
+        if (from.HasValue != until.HasValue) throw new ArgumentException("Both range bounds are required.");
+        string? preset = Value("range");
+        bool allRetained = preset == "max";
+        if (preset != null)
+        {
+            until = end;
+            from = preset switch
+            {
+                "24h" => end.AddHours(-24), "7d" => end.AddDays(-7), "30d" => end.AddDays(-30),
+                "90d" => end.AddDays(-90), "1y" => end.AddYears(-1),
+                "max" => end.AddMonths(-RegistrationReportQuery.MaxAnalyticsMonths),
+                _ => throw new ArgumentException("Invalid date preset.")
+            };
+        }
+        var rawInterval = Value("interval") ?? "Auto";
+        if (!Enum.TryParse<RegistrationReportInterval>(rawInterval, false, out var interval) ||
+            interval.ToString() != rawInterval || !Enum.IsDefined(typeof(RegistrationReportInterval), interval))
+            throw new ArgumentException("Invalid interval.");
+        int pageSize = IntValue("pageSize") ?? 25;
+        if (pageSize != 25 && pageSize != 50 && pageSize != 100) throw new ArgumentException("Invalid page size.");
+        int offset = IntValue("offset") ?? 0;
+        int? page = IntValue("page");
+        if (page.HasValue)
+        {
+            if (page.Value < 1 || page.Value > RegistrationReportQuery.MaxOffset / pageSize + 1)
+                throw new ArgumentException("Invalid page.");
+            offset = (page.Value - 1) * pageSize;
+        }
+        var outcome = Value("outcome") switch
+        {
+            null or "All" => (RegistrationOutcome?)null,
+            "Admitted" or "Allowed" => RegistrationOutcome.Allowed,
+            "Rejected" or "Blocked" => RegistrationOutcome.Blocked,
+            "ReviewHeld" or "Held" => RegistrationOutcome.Held,
+            "SendDenied" => RegistrationOutcome.SendDenied,
+            "RateLimited" => RegistrationOutcome.RateLimited,
+            "OutOfScope" or "OutsideScope" => RegistrationOutcome.OutsideScope,
+            _ => throw new ArgumentException("Invalid outcome.")
+        };
+        return new RegistrationReportQuery(from ?? end.AddHours(-24), until ?? end, outcome,
+            values["reason"].Select(s => s ?? ""), IntValue("minRisk"), IntValue("maxRisk"),
+            Value("emailDomain"), Value("phoneLastFour"), exportDetails ? 0 : offset,
+            exportDetails ? RegistrationReportQuery.MaxExportSize : pageSize, interval, allRetained, exportDetails);
     }
 
     private static string E(string value) => HtmlEncoder.Default.Encode(value);
     private static string Number(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
-    private static string Label(AuditOutcome value) => value switch
+    private static string DateValue(DateTimeOffset time) => time.UtcDateTime.ToString(DateFormat, CultureInfo.InvariantCulture);
+    private static string Theme(string theme) => theme is "dark" or "light" ? theme : "auto";
+    private static string Label(RegistrationOutcome value) => value switch
     {
-        AuditOutcome.Admitted => "Allowed",
-        AuditOutcome.Rejected => "Rejected",
-        AuditOutcome.ReviewHeld => "Needs review",
-        AuditOutcome.SendDenied => "Email not sent",
-        AuditOutcome.RateLimited => "Rate limited",
-        AuditOutcome.OutOfScope => "Outside demo",
+        RegistrationOutcome.Allowed => "Accepted",
+        RegistrationOutcome.Blocked => "Rejected",
+        RegistrationOutcome.Held => "Review",
+        RegistrationOutcome.SendDenied => "Email not sent",
+        RegistrationOutcome.RateLimited => "Rate limited",
+        RegistrationOutcome.OutsideScope => "Outside scope",
         _ => "Unknown"
     };
+    private static string StatusClass(RegistrationOutcome value) => value switch
+    {
+        RegistrationOutcome.Allowed => "good",
+        RegistrationOutcome.Blocked => "bad",
+        RegistrationOutcome.Held => "review",
+        RegistrationOutcome.SendDenied => "warn",
+        RegistrationOutcome.RateLimited => "limited",
+        _ => "neutral"
+    };
 
-    private static string FriendlyReason(string reason) => string.Join("; ", reason.Split(", ",
-        StringSplitOptions.RemoveEmptyEntries).Select(code => code switch
+    private static string FriendlyReason(string code) => code switch
     {
         "DisposableEmailDomain" => "Disposable email address",
         "RequiredEmailMissing" => "Email address required",
@@ -75,79 +208,359 @@ public static class DashboardPage
         "InvalidRequest" => "Invalid verification request",
         "OutOfScope" => "Outside the synthetic demo",
         _ => Regex.Replace(code, "(?<!^)([A-Z])", " $1")
-    }));
+    };
 
+    // Compatibility for existing in-memory consumers; the reference route uses ReadAsync.
     public static string Render(AuditSnapshot snapshot, AuditOutcome? selected = null)
     {
+        var end = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(1);
+        var query = new RegistrationReportQuery(end.AddHours(-24), end,
+            selected.HasValue ? RegistrationAudit.ReportOutcome(selected.Value) : null);
+        return Render(RegistrationAudit.QuerySnapshot(snapshot, query), query);
+    }
+
+    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc")
+    {
+        theme = Theme(theme);
+        var tz = DisplayZone(zone);
+        zone = tz.Key;
+        bool maxRequested = query.AllRetained;
+        query = query.ResolveRetainedRange(report.EffectiveFrom);
+        var interval = query.EffectiveInterval;
         var html = new StringBuilder();
-        html.Append(@"<!doctype html><html lang=""en""><head><meta charset=""utf-8"">
-<meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Registration activity</title>
-<style>
-:root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--line:#e0e5ec;--text:#26354a;--muted:#66758a;--blue:#235d9c;--green:#198052;--red:#ac2831;--amber:#936112}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,Helvetica,sans-serif}
-.top{height:60px;background:#23578c;color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 max(24px,calc((100% - 1500px)/2));box-shadow:0 2px 5px #1c324b26}
-.brand{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:700;letter-spacing:-.3px}.brand-icon{border:1px solid #b1c9e4;border-radius:7px;padding:1px 8px;background:#ffffff14}
-main{max-width:1500px;margin:auto;padding:25px 24px 45px}
-.heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:17px}
-h1,h2,p{margin:0}h1{font-size:24px;font-weight:600;letter-spacing:-.3px}h2{font-size:17px;font-weight:600}.period,.empty,.foot{color:var(--muted)}
-a{color:var(--blue);text-decoration:none}a:focus-visible{outline:3px solid #578ec9;outline-offset:2px}
-.refresh{background:#fff;border:1px solid #b8c7d8;border-radius:5px;padding:8px 15px;font-size:13px;font-weight:600;white-space:nowrap}
-.metrics{display:grid;grid-template-columns:repeat(5,minmax(125px,1fr));gap:13px;margin:0 0 22px}
-.metric{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:13px 16px;border-left:3px solid #7094bd;box-shadow:0 1px 2px #26354a08}
-.metric.good{border-left-color:var(--green)}.metric.bad{border-left-color:var(--red)}.metric.warn{border-left-color:#bb862d}
-.metric span{color:var(--muted);font-size:13px;display:block}.metric strong{display:block;color:var(--text);font-size:27px;line-height:1.35;font-variant-numeric:tabular-nums;font-weight:600}
-.panel{border:1px solid var(--line);border-radius:6px;background:var(--panel);overflow:hidden;box-shadow:0 2px 5px #26354a09}
-.panel-head{padding:16px 18px 0}.filter{display:flex;gap:3px;flex-wrap:wrap;margin-top:11px}.filter a{display:inline-block;padding:9px 13px;border-bottom:3px solid transparent;color:var(--muted);font-weight:600;font-size:13px}.filter a:hover{background:#f3f7fb}.filter .active{border-color:var(--blue);color:var(--blue)}
-.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;min-width:1020px}th,td{padding:11px 14px;border-top:1px solid var(--line);vertical-align:middle}th{background:#edf2f7;color:#4d6279;font-size:12px;font-weight:700;white-space:nowrap}td{overflow-wrap:anywhere;max-width:285px}tr:hover td{background:#f5f9fd}td.time{white-space:nowrap;color:#526377;font-variant-numeric:tabular-nums}td.phone{min-width:115px;font-variant-numeric:tabular-nums}td.email{min-width:205px}
-.tag{display:inline-block;border-radius:4px;padding:3px 8px;background:#eaf0f6;color:#395b7d;font-size:12px;font-weight:600;white-space:nowrap}.tag.bad{background:#fde9e9;color:var(--red)}.tag.warn{background:#fff2d8;color:var(--amber)}
-.foot{padding:12px 18px;font-size:12px;border-top:1px solid var(--line);display:flex;gap:12px;justify-content:space-between}.empty{text-align:center;padding:24px}
-@media(max-width:850px){.metrics{grid-template-columns:repeat(2,minmax(120px,1fr))}.top{padding:0 14px}main{padding:18px 12px}.foot{flex-wrap:wrap}}
-</style></head><body><header class=""top""><div class=""brand""><span class=""brand-icon"" aria-hidden=""true"">S</span>SpamShield</div></header>
-<main><div class=""heading""><div><h1>Registration activity</h1><p class=""period"">Totals since application started</p></div><a class=""refresh"" href=""?");
-        if (selected.HasValue) html.Append("outcome=").Append(selected.Value);
-        html.Append(@""">Refresh</a></div><section class=""metrics"" aria-label=""Activity totals"">");
-        Metric("Allowed", AuditOutcome.Admitted, "good");
-        Metric("Rejected", AuditOutcome.Rejected, "bad");
-        Metric("Needs review", AuditOutcome.ReviewHeld, "warn");
-        Metric("Email not sent", AuditOutcome.SendDenied, "warn");
-        Metric("Rate limited", AuditOutcome.RateLimited, "warn");
-        html.Append(@"</section><section class=""panel""><div class=""panel-head""><h2>Recent blocked and held attempts</h2>
-<nav class=""filter"" aria-label=""Filter activity"">");
-        Filter(null, "All");
-        foreach (var value in Enum.GetValues<AuditOutcome>().Where(v => v != AuditOutcome.Admitted))
-            Filter(value, Label(value));
-        html.Append(@"</nav></div><div class=""scroll""><table><thead><tr><th>Date / time (UTC)</th><th>Email</th><th>Phone</th><th>Cell</th><th>Status</th><th>Risk</th><th>Reason</th></tr></thead><tbody>");
-        // Keep the existing visible view until the dashboard redesign. Accepted attempts
-        // are now stored in the underlying audit; the future All tab can render them.
-        var visibleRecent = snapshot.Recent.Where(e => e.Outcome != AuditOutcome.Admitted).ToArray();
-        var entries = visibleRecent.Where(e => selected is null || e.Outcome == selected.Value).ToArray();
-        if (entries.Length == 0) html.Append(@"<tr><td class=""empty"" colspan=""7"">No matching attempts.</td></tr>");
-        foreach (var entry in entries)
+        var hourly = report.Hours.GroupBy(h => h.Hour).ToDictionary(g => g.Key, g => g.ToArray());
+        var totals = Enum.GetValues<RegistrationOutcome>().ToDictionary(o => o,
+            o => Sum(report.Hours.Where(h => h.Outcome == o).Select(h => h.Attempts)));
+        var buckets = query.Buckets().ToArray();
+        long peak = buckets.Max(hour => hourly.TryGetValue(hour, out var values) ? Sum(values.Select(h => h.Attempts)) : 0);
+        long axisMax = peak <= long.MaxValue - 3 ? Math.Max(4L, ((peak + 3) / 4) * 4) : peak;
+        string axisUnit = interval == RegistrationReportInterval.Hourly ? tz.Label : "UTC calendar";
+        string TimeText(DateTimeOffset value) => TimeZoneInfo.ConvertTime(value, tz.Info).ToString("MMM dd, yyyy HH:mm:ss zzz", CultureInfo.InvariantCulture);
+        string BucketLabel(DateTimeOffset bucket) => interval switch
         {
-            string css = entry.Outcome == AuditOutcome.Rejected ? "bad" : "warn";
-            html.Append("<tr><td class=\"time\">").Append(E(entry.Time.UtcDateTime.ToString("MMM dd, HH:mm:ss", CultureInfo.InvariantCulture)))
-                .Append("</td><td class=\"email\">").Append(E(entry.Email)).Append("</td><td class=\"phone\">").Append(E(entry.Phone))
-                .Append("</td><td class=\"phone\">").Append(E(entry.Cell))
-                .Append("</td><td><span class=\"tag ").Append(css).Append("\">").Append(E(Label(entry.Outcome))).Append("</span></td><td>")
-                .Append(entry.RiskScore?.ToString(CultureInfo.InvariantCulture) ?? "—").Append("</td><td>").Append(E(FriendlyReason(entry.Reason))).Append("</td></tr>");
+            RegistrationReportInterval.Hourly => TimeZoneInfo.ConvertTime(bucket, tz.Info).ToString("MMM dd HH:mm zzz", CultureInfo.InvariantCulture),
+            RegistrationReportInterval.Daily => bucket.ToString("MMM dd, yyyy", CultureInfo.InvariantCulture),
+            RegistrationReportInterval.Weekly => "Week of " + bucket.ToString("MMM dd, yyyy", CultureInfo.InvariantCulture),
+            RegistrationReportInterval.Monthly => bucket.ToString("MMM yyyy", CultureInfo.InvariantCulture),
+            _ => bucket.ToString("yyyy", CultureInfo.InvariantCulture)
+        };
+        RegistrationReportHour[] Values(DateTimeOffset bucket) => hourly.TryGetValue(bucket, out var found) ? found : Array.Empty<RegistrationReportHour>();
+        long BucketCount(DateTimeOffset bucket, RegistrationOutcome outcome) => Sum(Values(bucket).Where(h => h.Outcome == outcome).Select(h => h.Attempts));
+        html.Append("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1"">
+<title>SpamShield | Registration activity</title>
+<style>
+:root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--soft:#edf2f7;--line:#dfe5ed;--text:#26354a;--muted:#627189;--blue:#235d9c;--accent:#23578c;--green:#198052;--red:#ac2831;--amber:#936112;--purple:#6955a4;--teal:#14798b;--shadow:#26354a09;--goodbg:#e5f5eb;--badbg:#fde9e9;--reviewbg:#fff2d8;--limitedbg:#e5eefb}
+html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--soft:#263344;--line:#37465c;--text:#e7eef9;--muted:#a4b4ca;--blue:#90bbef;--accent:#1b3a5c;--green:#75d5a0;--red:#ff9298;--amber:#f3c777;--purple:#b8a5ff;--teal:#78cdd6;--shadow:#0003;--goodbg:#193c32;--badbg:#482931;--reviewbg:#43361d;--limitedbg:#293b5c}
+@media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--soft:#263344;--line:#37465c;--text:#e7eef9;--muted:#a4b4ca;--blue:#90bbef;--accent:#1b3a5c;--green:#75d5a0;--red:#ff9298;--amber:#f3c777;--purple:#b8a5ff;--teal:#78cdd6;--shadow:#0003;--goodbg:#193c32;--badbg:#482931;--reviewbg:#43361d;--limitedbg:#293b5c}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,Helvetica,sans-serif}h1,h2,p{margin:0}h1{font-size:25px;letter-spacing:-.5px}h2{font-size:17px}a{color:var(--blue);text-decoration:none}a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.top{min-height:60px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 max(24px,calc((100% - 1500px)/2 + 24px));gap:12px}.brand{font-weight:700;font-size:20px;display:flex;align-items:center;gap:10px}.brand-icon{border:1px solid #b1c9e4;border-radius:7px;padding:1px 8px;background:#ffffff14}.theme{display:flex;gap:4px;flex-wrap:wrap}.theme a{color:#fff;padding:5px 8px;border-radius:5px}.theme .active{background:#ffffff30;font-weight:bold}
+main{max-width:1500px;margin:auto;padding:25px 24px 45px}.heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:17px}.muted,.period,.foot,.empty{color:var(--muted)}.actions{display:flex;gap:8px;align-items:center}
+.metrics{display:grid;grid-template-columns:repeat(7,minmax(110px,1fr));gap:12px;margin:0 0 16px}.metric{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 15px;border-left:3px solid var(--blue);box-shadow:0 1px 2px var(--shadow)}.metric.good{border-left-color:var(--green)}.metric.bad{border-left-color:var(--red)}.metric.review,.metric.warn{border-left-color:var(--amber)}.metric.limited{border-left-color:var(--purple)}.metric span{display:block;color:var(--muted);font-size:12px}.metric strong{display:block;font-size:27px;font-weight:600;font-variant-numeric:tabular-nums}
+.panel{border:1px solid var(--line);border-radius:9px;background:var(--panel);box-shadow:0 2px 5px var(--shadow);margin-bottom:16px}.panel-head{padding:16px 18px 0}.filters{padding:14px 18px;display:flex;flex-wrap:wrap;gap:10px;align-items:end}.field{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;min-width:100px}.field small{font-weight:400;color:var(--muted)}
+input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px;min-height:36px}.field input[type=number]{width:90px}.field input[type=text]{width:170px}button,.button{cursor:pointer;white-space:nowrap;font-weight:600;display:inline-block}.primary{background:var(--accent);border-color:var(--accent);color:white}.button:hover,button:hover{filter:brightness(.95)}.reason-menu{position:relative}.reason-menu summary{cursor:pointer;list-style:none;min-width:160px;display:flex;justify-content:space-between;align-items:center;gap:8px}.reason-menu summary::after{content:""▾"";color:var(--muted)}.reason-options{position:absolute;top:100%;left:0;z-index:3;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px #0002;width:min(315px,80vw);max-height:270px;overflow:auto;padding:8px}.reason-options label{display:flex;align-items:center;gap:7px;padding:5px;font-weight:400}.reason-options input{min-height:0;accent-color:var(--blue)}
+.tabs{display:flex;gap:3px;flex-wrap:wrap;padding:0 18px;border-bottom:1px solid var(--line)}.tabs a{padding:11px 12px;border-bottom:3px solid transparent;color:var(--muted);font-weight:600;white-space:nowrap}.tabs a.active{border-color:var(--blue);color:var(--blue)}
+.chart-head{display:flex;justify-content:space-between;align-items:start;gap:10px;padding:15px 18px 0}.chart-legend{display:flex;gap:11px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.chart-legend span:before{content:"""";display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;background:var(--bar)}.good{--bar:var(--green)}.bad{--bar:var(--red)}.review{--bar:var(--amber)}.warn{--bar:var(--teal)}.limited{--bar:var(--purple)}.neutral{--bar:var(--muted)}
+.chart-scroll{overflow-x:auto;padding:12px 18px 10px}.plot{display:flex;gap:3px;align-items:stretch;min-width:100%;height:164px;background:repeating-linear-gradient(to top,transparent 0,transparent 34px,var(--line) 34px,var(--line) 35px);border-bottom:1px solid var(--line)}.hour{flex:1 0 10px;min-width:10px;display:flex;flex-direction:column;justify-content:end;position:relative;padding:0 1px 22px}.bar-stack{display:flex;flex-direction:column-reverse;justify-content:flex-start}.seg{background:var(--bar);min-height:0;width:100%}.tick{position:absolute;bottom:0;left:0;font-size:10px;color:var(--muted);white-space:nowrap}.chart-data{padding:0 18px 12px;color:var(--muted);font-size:12px}.chart-data summary{cursor:pointer}.chart-data ul{columns:3;padding-left:20px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;min-width:1080px}th,td{padding:11px 13px;border-top:1px solid var(--line);vertical-align:top}th{background:var(--soft);color:var(--muted);font-size:12px;white-space:nowrap}td{overflow-wrap:anywhere;max-width:280px}td.time{white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}.contact{min-width:185px}.numbers{min-width:170px;font-variant-numeric:tabular-nums}.tag{display:inline-block;border-radius:5px;padding:3px 8px;background:var(--soft);color:var(--text);font-size:12px;font-weight:600;white-space:nowrap}.tag.good{background:var(--goodbg);color:var(--green)}.tag.bad{background:var(--badbg);color:var(--red)}.tag.review,.tag.warn{background:var(--reviewbg);color:var(--amber)}.tag.limited{background:var(--limitedbg);color:var(--purple)}.risk{font-size:15px;font-weight:bold;font-variant-numeric:tabular-nums}.reason-list{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}.reason-chip{font-size:11px;white-space:normal;background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.entry-detail summary{cursor:pointer;color:var(--blue);font-size:12px}.entry-detail dl{margin:6px 0;font-size:12px}.entry-detail dt{font-weight:600}.entry-detail dd{margin:0 0 3px}.entry-detail ul{padding-left:15px;margin:6px 0;font-size:12px}.foot{padding:12px 18px;font-size:12px;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;justify-content:space-between}.pager{display:flex;gap:7px;align-items:center}.empty{text-align:center;padding:30px}.context-note{padding:10px 18px;font-size:12px;color:var(--muted)}
+@media(max-width:1050px){.metrics{grid-template-columns:repeat(3,minmax(100px,1fr))}.chart-head{flex-direction:column}}@media(max-width:600px){main{padding:16px 12px}.top{padding:10px 12px}.metrics{grid-template-columns:repeat(2,minmax(100px,1fr))}.heading,.foot{flex-wrap:wrap}.chart-data ul{columns:1}.theme{font-size:12px}.filters{padding:12px}.field input[type=datetime-local]{max-width:100%}}
+.range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled{opacity:.45;cursor:default}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
+@media(max-width:900px){.chart-options{margin-left:0}.detail-content{grid-template-columns:1fr}.detail-content dl{grid-template-columns:repeat(2,minmax(100px,1fr))}.pager{flex-wrap:wrap}}
+</style></head><body><header class=""top""><div class=""brand""><span class=""brand-icon"" aria-hidden=""true"">S</span>SpamShield</div><nav class=""theme"" aria-label=""Color theme"">");
+        foreach (var mode in new[] { "auto", "light", "dark" })
+            html.Append("<a href=\"").Append(Link(query.Outcome, query.Offset, mode)).Append("\"")
+                .Append(mode == theme ? " class=\"active\" aria-current=\"true\"" : "")
+                .Append(">").Append(char.ToUpperInvariant(mode[0])).Append(mode.Substring(1)).Append("</a>");
+        html.Append("</nav></header><main><div class=\"heading\"><div><h1>Registration activity</h1><p class=\"period\">")
+            .Append(E(report.Source)).Append(" · ").Append(E(tz.Label)).Append(" · ").Append(E(TimeText(query.From)))
+            .Append(" to ").Append(E(TimeText(query.Until)));
+        if (maxRequested) html.Append(" · Max retained (up to 60 months)");
+        html.Append("</p></div><a class=\"button\" href=\"").Append(Link(query.Outcome, query.Offset, theme)).Append("\">Refresh</a></div>");
+        html.Append("<section class=\"metrics\" aria-label=\"Selected period totals\">");
+        Metric(null, "All attempts", Sum(totals.Values), "neutral");
+        foreach (var outcome in Enum.GetValues<RegistrationOutcome>())
+            Metric(outcome, Label(outcome), totals[outcome], StatusClass(outcome));
+        html.Append("</section><section class=\"panel\"><div class=\"chart-head\"><div><h2>").Append(interval)
+            .Append(" activity</h2><p class=\"muted\">All outcomes in selected range · ").Append(E(axisUnit))
+            .Append(" · peak ").Append(Number(peak)).Append(" attempts per interval</p></div><div class=\"chart-legend\">");
+        foreach (var o in Enum.GetValues<RegistrationOutcome>())
+            html.Append("<span class=\"").Append(StatusClass(o)).Append("\">").Append(Label(o)).Append("</span>");
+        html.Append("</div></div><div class=\"range-controls\" aria-label=\"Date range presets\">");
+        foreach (var preset in new[] { ("24h", "24H"), ("7d", "7D"), ("30d", "30D"), ("90d", "90D"), ("1y", "1Y"), ("max", "Max") })
+            html.Append("<a class=\"button\" href=\"").Append(Link(query.Outcome, 0, theme, preset: preset.Item1)).Append("\">")
+                .Append(preset.Item2).Append("</a>");
+        html.Append("<form class=\"chart-options\" method=\"get\">");
+        WriteHiddenFilters(query.Outcome, query.Offset, includeInterval: false, includeZone: false);
+        Select("Group by", "interval", query.Interval.ToString(), Enum.GetNames<RegistrationReportInterval>().Select(v => (v, v)));
+        Select("Display time zone", "zone", zone, Zones.Select(z => (z.Key, z.Label)));
+        html.Append("<button type=\"submit\">Apply view</button></form></div>");
+        html.Append("<div class=\"chart-area\"><div class=\"axis\" aria-hidden=\"true\">");
+        for (int i = 4; i >= 0; i--) html.Append("<span>").Append(Number((long)((decimal)axisMax * i / 4))).Append("</span>");
+        html.Append("</div><div class=\"chart-scroll\"><div class=\"plot\" aria-hidden=\"true\" style=\"min-width:")
+            .Append(Math.Max(100, buckets.Length * 15)).Append("px\">");
+        for (int i = 0; i < buckets.Length; i++)
+        {
+            var bucket = buckets[i];
+            long total = Sum(Values(bucket).Select(h => h.Attempts));
+            string tooltip = BucketLabel(bucket) + ": " + Number(total) + " total" +
+                string.Concat(Enum.GetValues<RegistrationOutcome>().Where(o => BucketCount(bucket, o) > 0)
+                    .Select(o => " · " + Label(o) + " " + Number(BucketCount(bucket, o))));
+            html.Append("<div class=\"hour\" title=\"").Append(E(tooltip))
+                .Append("\"><div class=\"bar-stack\" style=\"height:").Append(Percent(total, axisMax)).Append("%\">");
+            foreach (var o in Enum.GetValues<RegistrationOutcome>())
+            {
+                long n = BucketCount(bucket, o);
+                if (n > 0) html.Append("<span class=\"seg ").Append(StatusClass(o)).Append("\" style=\"height:")
+                    .Append(Percent(n, total)).Append("%\"></span>");
+            }
+            html.Append("</div>");
+            if (i % Math.Max(1, (int)Math.Ceiling(buckets.Length / 8.0)) == 0)
+            {
+                string label = interval == RegistrationReportInterval.Hourly ?
+                    TimeZoneInfo.ConvertTime(bucket, tz.Info).ToString("HH:mm", CultureInfo.InvariantCulture) :
+                    interval == RegistrationReportInterval.Monthly ? bucket.ToString("MMM yy", CultureInfo.InvariantCulture) :
+                    interval == RegistrationReportInterval.Yearly ? bucket.ToString("yyyy", CultureInfo.InvariantCulture) :
+                    bucket.ToString("MMM dd", CultureInfo.InvariantCulture);
+                html.Append("<span class=\"tick\">").Append(E(label)).Append("</span>");
+            }
+            html.Append("</div>");
         }
-        html.Append("</tbody></table></div><div class=\"foot\"><span>Showing ").Append(Number(entries.LongLength)).Append(" of ")
-            .Append(Number(visibleRecent.Length)).Append(" recent attempts</span>");
-        if (snapshot.Evicted > 0) html.Append("<span>").Append(Number(snapshot.Evicted)).Append(" older entries removed</span>");
+        html.Append("</div></div></div><div class=\"chart-actions\"><a class=\"button\" href=\"")
+            .Append(Link(query.Outcome, 0, theme, export: "analytics")).Append("\">Export analytics CSV</a></div>");
+        html.Append("<details class=\"chart-data\"><summary>View accessible chart data (").Append(Number(buckets.Length))
+            .Append(" intervals)</summary><div class=\"scroll\"><table><thead><tr><th>Interval</th><th>Total</th>");
+        foreach (var o in Enum.GetValues<RegistrationOutcome>()) html.Append("<th>").Append(Label(o)).Append("</th>");
+        html.Append("</tr></thead><tbody>");
+        foreach (var bucket in buckets)
+        {
+            html.Append("<tr><td>").Append(E(BucketLabel(bucket))).Append("</td><td>").Append(Number(Sum(Values(bucket).Select(h => h.Attempts)))).Append("</td>");
+            foreach (var o in Enum.GetValues<RegistrationOutcome>()) html.Append("<td>").Append(Number(BucketCount(bucket, o))).Append("</td>");
+            html.Append("</tr>");
+        }
+        html.Append("</tbody></table></div></details></section><section class=\"panel\" id=\"history\"><div class=\"panel-head\"><h2>Registration history</h2></div><nav class=\"tabs\" aria-label=\"Outcome filter\">");
+        Tab(null, "All");
+        foreach (var o in Enum.GetValues<RegistrationOutcome>()) Tab(o, Label(o));
+        html.Append("</nav><form class=\"filters\" method=\"get\">");
+        Hidden("theme", theme); Hidden("zone", zone);
+        // Custom date edits return to Auto so a previously valid hourly selection cannot
+        // accidentally make a long custom date range impossible to apply.
+        Hidden("interval", "Auto"); Hidden("pageSize", Number(query.PageSize));
+        if (query.Outcome.HasValue) Hidden("outcome", query.Outcome.Value.ToString());
+        Input("From (UTC)", "from", "datetime-local", DateValue(query.From), " step=\"3600\" required");
+        Input("Until (UTC)", "until", "datetime-local", DateValue(query.Until), " step=\"3600\" required");
+        if (query.Outcome != RegistrationOutcome.RateLimited)
+        {
+            html.Append("<div class=\"field\"><span id=\"reason-label\">Reason (match any)</span><details class=\"reason-menu\"><summary aria-labelledby=\"reason-label\">")
+                .Append(query.Reasons.Count == 0 ? "All reasons" : Number(query.Reasons.Count) + " selected").Append("</summary><div class=\"reason-options\">");
+            var choices = report.AvailableReasons.Concat(query.Reasons).Distinct(StringComparer.Ordinal).OrderBy(FriendlyReason).ToArray();
+            if (choices.Length == 0) html.Append("<p class=\"muted\">No recorded reasons in this range.</p>");
+            foreach (string code in choices)
+                html.Append("<label><input type=\"checkbox\" name=\"reason\" value=\"").Append(E(code)).Append("\"")
+                    .Append(query.Reasons.Contains(code, StringComparer.Ordinal) ? " checked" : "").Append("> ")
+                    .Append(E(FriendlyReason(code))).Append(IsDiagnostic(code) ? " (diagnostic)" : "").Append("</label>");
+            html.Append("</div></details></div>");
+            Input("Min risk", "minRisk", "number", query.MinimumRisk?.ToString(CultureInfo.InvariantCulture) ?? "", " min=\"0\" max=\"100\" placeholder=\"0\"");
+            Input("Max risk", "maxRisk", "number", query.MaximumRisk?.ToString(CultureInfo.InvariantCulture) ?? "", " min=\"0\" max=\"100\" placeholder=\"100\"");
+            if (report.CanSearchContacts)
+            {
+                Input("Email domain", "emailDomain", "text", query.EmailDomain ?? "", " maxlength=\"253\" pattern=\"[A-Za-z0-9.\\-]+\" placeholder=\"example.org\"");
+                Input("Phone or cell (last 4)", "phoneLastFour", "text", query.PhoneLastFour ?? "", " maxlength=\"4\" pattern=\"[0-9]{4}\" inputmode=\"numeric\" placeholder=\"1234\"");
+            }
+        }
+        html.Append("<button type=\"submit\" class=\"primary\">Apply filters</button><a class=\"button\" href=\"?theme=").Append(theme)
+            .Append("&amp;zone=").Append(zone).Append("#history\">Reset</a></form>");
+        html.Append("<p class=\"context-note\">Accepted means registration or verification was admitted, not necessarily completed. Chart totals ignore detail-only filters.</p>");
+        if (query.Outcome == RegistrationOutcome.RateLimited)
+        {
+            html.Append("<div class=\"agg\"><p class=\"context-note\">Rate limits are aggregated by the selected chart interval. No individual contact records or batch identifiers are shown.</p><div class=\"scroll\"><table><thead><tr><th>Interval (")
+                .Append(E(axisUnit)).Append(")</th><th>Rate-limited attempts</th></tr></thead><tbody>");
+            foreach (var bucket in buckets.Where(b => BucketCount(b, RegistrationOutcome.RateLimited) > 0).Reverse())
+                html.Append("<tr><td>").Append(E(BucketLabel(bucket))).Append("</td><td>").Append(Number(BucketCount(bucket, RegistrationOutcome.RateLimited))).Append("</td></tr>");
+            if (totals[RegistrationOutcome.RateLimited] == 0) html.Append("<tr><td colspan=\"2\" class=\"empty\">No recorded rate limits in this range.</td></tr>");
+            html.Append("</tbody></table></div><div class=\"foot\"><span>").Append(Number(totals[RegistrationOutcome.RateLimited]))
+                .Append(" rate-limited attempts</span><a class=\"button\" href=\"").Append(Link(query.Outcome, 0, theme, export: "analytics"))
+                .Append("\">Export analytics CSV</a></div></div>");
+        }
+        else
+        {
+            html.Append("<div class=\"scroll history-scroll\"><table><thead><tr><th>Date / time (").Append(E(tz.Label))
+                .Append(")</th><th>Email</th><th>Phone</th><th>Cell</th><th>Actual outcome</th><th>Recommendation</th><th>Mode</th><th title=\"Detector score from 0 to 100, not a probability. Hard findings can reject at any score.\">Risk</th><th>Reasons</th></tr></thead><tbody>");
+            if (report.Rows.Count == 0) html.Append("<tr><td class=\"empty\" colspan=\"9\">No matching retained registration details.</td></tr>");
+            foreach (var row in report.Rows)
+            {
+                string Contact(string? value) => !report.CanSearchContacts ? "Hidden" : value ?? "Not stored";
+                string riskStyle = row.RiskScore >= 70 ? "bad" : row.RiskScore >= 35 ? "review" : row.RiskScore.HasValue ? "good" : "";
+                html.Append("<tr><td class=\"time\">").Append(E(TimeText(row.Time)))
+                    .Append("</td><td class=\"contact\">").Append(E(Contact(row.Email))).Append("</td><td class=\"numbers\">").Append(E(Contact(row.Phone)))
+                    .Append("</td><td class=\"numbers\">").Append(E(Contact(row.Cell))).Append("</td><td><span class=\"tag ").Append(StatusClass(row.Outcome))
+                    .Append("\">").Append(Label(row.Outcome)).Append("</span>");
+                if (row.Outcome == RegistrationOutcome.Allowed && row.Mode == "Monitor" && row.Recommendation == "Reject")
+                    html.Append("<span class=\"small-note\">Would reject in Enforce</span>");
+                html.Append("</td><td>").Append(E(row.Recommendation ?? "Not evaluated")).Append("</td><td><span class=\"mode")
+                    .Append(row.Mode == "Monitor" ? " monitor" : "").Append("\">").Append(E(row.Mode ?? "Not recorded"))
+                    .Append("</span></td><td class=\"risk ").Append(riskStyle).Append("\">")
+                    .Append(row.RiskScore?.ToString(CultureInfo.InvariantCulture) ?? "—").Append("</td><td><div class=\"reason-list\">");
+                var findings = row.Findings.Where(f => !IsDiagnostic(f.Code)).ToArray();
+                var diagnostics = row.Findings.Where(f => IsDiagnostic(f.Code)).ToArray();
+                if (findings.Length == 0) html.Append("<span class=\"muted\">No detection findings</span>");
+                foreach (var finding in findings.Take(2)) html.Append("<span class=\"reason-chip\">").Append(E(FriendlyReason(finding.Code))).Append("</span>");
+                if (findings.Length > 2) html.Append("<span class=\"reason-chip\">+").Append(Number(findings.Length - 2)).Append("</span>");
+                if (diagnostics.Length > 0) html.Append("<span class=\"diagnostic\">").Append(Number(diagnostics.Length)).Append(" diagnostic warning(s)</span>");
+                html.Append("</div></td></tr><tr class=\"detail-row\"><td colspan=\"9\"><details><summary>Details</summary><div class=\"detail-content\"><dl>");
+                Detail("Mode", row.Mode ?? "Not recorded"); Detail("Detector decision", row.DetectorDecision ?? "Not evaluated");
+                Detail("Verification admission", HumanValue(row.VerificationAdmission)); Detail("Completion", HumanValue(row.Completion));
+                if (row.BudgetDimension != null) Detail("Budget dimension", row.BudgetDimension);
+                Detail("Policy", row.PolicyVersion == 0 ? "Built-in defaults" : "Version " + Number(row.PolicyVersion));
+                html.Append("</dl><div><h3>Detection findings</h3>");
+                if (findings.Length == 0) html.Append("<p class=\"muted\">None recorded.</p>");
+                else
+                {
+                    html.Append("<ul>");
+                    foreach (var finding in findings) Finding(finding);
+                    html.Append("</ul>");
+                }
+                if (diagnostics.Length > 0)
+                {
+                    html.Append("<h3>Diagnostics</h3><ul>");
+                    foreach (var diagnostic in diagnostics) Finding(diagnostic);
+                    html.Append("</ul>");
+                }
+                html.Append("</div><div class=\"advanced\">Attempt ID: ").Append(E(row.AttemptId.ToString())).Append("</div></div></details></td></tr>");
+            }
+            html.Append("</tbody></table></div><div class=\"history-footer\"><span class=\"history-summary\">Showing ")
+                .Append(Number(report.Rows.Count == 0 ? 0 : query.Offset + 1)).Append("–").Append(Number(report.Rows.Count == 0 ? 0 : query.Offset + report.Rows.Count));
+            if (report.MatchingDetails.HasValue) html.Append(" of ").Append(Number(report.MatchingDetails.Value))
+                .Append(report.MatchingDetails.Value >= RegistrationReportQuery.MaxCount ? "+" : "");
+            html.Append(" retained records");
+            if (report.EvictedDetails is > 0) html.Append(" · ").Append(Number(report.EvictedDetails.Value)).Append(" older details removed");
+            html.Append("</span><div class=\"pager\">");
+            long matchCount = report.MatchingDetails ?? (query.Offset + report.Rows.Count + (report.HasMore ? 1 : 0));
+            int lastOffset = (int)Math.Min(RegistrationReportQuery.MaxOffset / query.PageSize * query.PageSize,
+                Math.Max(0, matchCount - 1) / query.PageSize * query.PageSize);
+            int lastPage = lastOffset / query.PageSize + 1;
+            int currentPage = query.Offset / query.PageSize + 1;
+            PagerLink("First", 0, query.Offset > 0);
+            PagerLink("Previous", Math.Max(0, query.Offset - query.PageSize), query.Offset > 0);
+            html.Append("<form method=\"get\">");
+            WriteHiddenFilters(query.Outcome, 0, includeOffset: false, includePageSize: false);
+            Select("Rows", "pageSize", query.PageSize.ToString(CultureInfo.InvariantCulture), new[] { ("25","25"), ("50","50"), ("100","100") });
+            html.Append("<label>Page <input type=\"number\" name=\"page\" min=\"1\" max=\"")
+                .Append(RegistrationReportQuery.MaxOffset / 25 + 1).Append("\" value=\"").Append(currentPage).Append("\"></label><span>of ")
+                .Append(lastPage).Append("</span><button type=\"submit\">Go</button></form>");
+            PagerLink("Next", query.Offset + query.PageSize, report.HasMore);
+            PagerLink("Last", lastOffset, lastOffset > query.Offset);
+            html.Append("</div><a class=\"button export-filtered\" aria-label=\"Export filtered registrations CSV\" href=\"")
+                .Append(Link(query.Outcome, 0, theme, export: "registrations")).Append("\">Export CSV</a></div>");
+            if (report.MatchingDetails >= RegistrationReportQuery.MaxCount) html.Append("<p class=\"context-note\">More than 10,000 matches. Narrow the date or other filters to inspect deeper history.</p>");
+        }
+        html.Append("<div class=\"footer-notes\"><span>")
+            .Append(report.EvictedDetails.HasValue ? "Local activity resets on restart. Hourly counts retain seven days; individual history may be shorter." :
+                "SQL totals reflect committed reporting only. Older receipts may have expired while analytics remain. Reads are current, not a frozen snapshot.")
+            .Append("</span>");
+        if (query.Outcome != RegistrationOutcome.RateLimited)
+            html.Append("<span>CSV export limit: 1,000 matching records.</span>");
         html.Append("</div></section></main></body></html>");
         return html.ToString();
 
-        void Metric(string label, AuditOutcome outcome, string style)
+        void Finding(RegistrationReportFinding finding)
         {
-            html.Append("<div class=\"metric ").Append(style).Append("\"><span>").Append(E(label))
-                .Append("</span><strong>").Append(Number(snapshot.Counts[outcome])).Append("</strong></div>");
+            html.Append("<li>").Append(E(FriendlyReason(finding.Code))).Append(" (").Append(E(finding.Code)).Append(")");
+            if (finding.Score.HasValue) html.Append(" · +").Append(Number(finding.Score.Value));
+            if (IsDiagnostic(finding.Code)) html.Append(" — No trusted client IP was available; source-based checks may be limited. This is not itself a spam finding.");
+            if (finding.HardReject == true) html.Append(" · Hard finding");
+            html.Append("</li>");
         }
+        void Detail(string name, string value) => html.Append("<div><dt>").Append(E(name)).Append("</dt><dd>").Append(E(value)).Append("</dd></div>");
+        void Metric(RegistrationOutcome? outcome, string name, long count, string style) => html.Append("<a class=\"metric ").Append(style)
+            .Append(outcome == query.Outcome ? " active" : "").Append("\" href=\"").Append(Link(outcome, 0, theme, clearDetailFilters: true))
+            .Append("#history\" title=\"Filter history by outcome; clears detail filters\"><span>").Append(E(name)).Append("</span><strong>").Append(Number(count)).Append("</strong></a>");
+        void PagerLink(string name, int offset, bool enabled)
+        {
+            if (enabled) html.Append("<a class=\"button\" href=\"").Append(Link(query.Outcome, offset, theme)).Append("#history\">").Append(name).Append("</a>");
+            else html.Append("<span class=\"button disabled\" aria-disabled=\"true\">").Append(name).Append("</span>");
+        }
+        void Hidden(string name, string value) => html.Append("<input type=\"hidden\" name=\"").Append(E(name)).Append("\" value=\"").Append(E(value)).Append("\">");
+        void Input(string label, string name, string type, string value, string attrs) => html.Append("<label class=\"field\">").Append(E(label))
+            .Append("<input name=\"").Append(name).Append("\" type=\"").Append(type).Append("\" value=\"").Append(E(value)).Append("\"").Append(attrs).Append("></label>");
+        void Select(string label, string name, string selected, IEnumerable<(string Value, string Label)> options)
+        {
+            html.Append("<label class=\"field\">").Append(E(label)).Append("<select name=\"").Append(E(name)).Append("\">");
+            foreach (var option in options) html.Append("<option value=\"").Append(E(option.Value)).Append("\"")
+                .Append(option.Value == selected ? " selected" : "").Append(">").Append(E(option.Label)).Append("</option>");
+            html.Append("</select></label>");
+        }
+        void Tab(RegistrationOutcome? value, string label) => html.Append("<a href=\"").Append(Link(value, 0, theme, clearDetailFilters: value == RegistrationOutcome.RateLimited))
+            .Append("#history\"").Append(value == query.Outcome ? " class=\"active\" aria-current=\"page\"" : "").Append(">").Append(label).Append("</a>");
 
-        void Filter(AuditOutcome? value, string label)
+        IEnumerable<KeyValuePair<string, string>> Filters(RegistrationOutcome? outcome, int offset, string selectedTheme,
+            bool clearDetailFilters = false, string? preset = null, string? export = null)
         {
-            html.Append("<a href=\"?").Append(value.HasValue ? "outcome=" + value.Value : "")
-                .Append("\"").Append(value == selected ? " class=\"active\" aria-current=\"page\"" : "")
-                .Append(">").Append(E(label)).Append("</a>");
+            yield return new("theme", selectedTheme); yield return new("zone", zone);
+            if (outcome.HasValue) yield return new("outcome", outcome.Value.ToString());
+            if (preset != null) yield return new("range", preset);
+            else { yield return new("from", DateValue(query.From)); yield return new("until", DateValue(query.Until)); }
+            yield return new("interval", preset == null ? query.Interval.ToString() : "Auto");
+            yield return new("pageSize", query.PageSize.ToString(CultureInfo.InvariantCulture));
+            if (!clearDetailFilters)
+            {
+                foreach (var reason in query.Reasons) yield return new("reason", reason);
+                if (query.MinimumRisk.HasValue) yield return new("minRisk", query.MinimumRisk.Value.ToString(CultureInfo.InvariantCulture));
+                if (query.MaximumRisk.HasValue) yield return new("maxRisk", query.MaximumRisk.Value.ToString(CultureInfo.InvariantCulture));
+                if (query.EmailDomain != null) yield return new("emailDomain", query.EmailDomain);
+                if (query.PhoneLastFour != null) yield return new("phoneLastFour", query.PhoneLastFour);
+            }
+            if (offset > 0) yield return new("offset", offset.ToString(CultureInfo.InvariantCulture));
+            if (export != null) yield return new("export", export);
         }
+        void WriteHiddenFilters(RegistrationOutcome? outcome, int offset, bool includeInterval = true, bool includeZone = true,
+            bool includeOffset = true, bool includePageSize = true)
+        {
+            foreach (var pair in Filters(outcome, offset, theme))
+            {
+                if (!includeInterval && pair.Key == "interval" || !includeZone && pair.Key == "zone" ||
+                    !includeOffset && pair.Key == "offset" || !includePageSize && pair.Key == "pageSize") continue;
+                Hidden(pair.Key, pair.Value);
+            }
+        }
+        string Link(RegistrationOutcome? outcome, int offset, string selectedTheme, bool clearDetailFilters = false,
+            string? preset = null, string? export = null) =>
+            E("?" + string.Join("&", Filters(outcome, offset, selectedTheme, clearDetailFilters, preset, export)
+                .Select(pair => Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value))));
     }
+
+    private static bool IsDiagnostic(string code) => code is "MissingTrustedIp" or "MissingTrustedSource";
+    private static string HumanValue(string value) => Regex.Replace(value, "(?<!^)([A-Z])", " $1");
+    private static readonly (string Key, string Label, string Iana, string Windows)[] Zones =
+    {
+        ("utc", "UTC", "UTC", "UTC"),
+        ("eastern", "Eastern (New York)", "America/New_York", "Eastern Standard Time"),
+        ("central", "Central (Chicago)", "America/Chicago", "Central Standard Time"),
+        ("mountain", "Mountain (Denver)", "America/Denver", "Mountain Standard Time"),
+        ("pacific", "Pacific (Los Angeles)", "America/Los_Angeles", "Pacific Standard Time")
+    };
+
+    private static (string Key, string Label, TimeZoneInfo Info) DisplayZone(string selection)
+    {
+        foreach (var candidate in Zones)
+        {
+            if (candidate.Key != selection) continue;
+            foreach (string id in new[] { candidate.Iana, candidate.Windows })
+            {
+                try { return (candidate.Key, candidate.Label, TimeZoneInfo.FindSystemTimeZoneById(id)); }
+                catch (TimeZoneNotFoundException) { }
+                catch (InvalidTimeZoneException) { }
+            }
+        }
+        return ("utc", "UTC", TimeZoneInfo.Utc);
+    }
+
+    private static long Sum(IEnumerable<long> values)
+    {
+        long sum = 0;
+        foreach (long value in values)
+            if (value > 0) sum = value > long.MaxValue - sum ? long.MaxValue : sum + value;
+        return sum;
+    }
+
+    private static string Percent(long count, long total) =>
+        (total <= 0 ? 0m : Math.Min(100m, (decimal)count * 100m / total)).ToString("0.##", CultureInfo.InvariantCulture);
 }

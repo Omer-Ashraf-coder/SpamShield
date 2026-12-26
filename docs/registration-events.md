@@ -25,7 +25,7 @@ _ = buffer.TryEnqueue(entry); // NEVER use this return value to grant or deny ac
 // DisposeAsync at graceful application shutdown; stop producers before draining.
 ```
 
-The demo `RegistrationAudit` now records actual accepted attempts (including Monitor findings) and can optionally send observations to this buffer. Its visible dashboard remains the prior withheld-activity view until the dashboard PR. Recent detail storage is bounded **per outcome**, 500 per outcome by default, with a 24-hour default detail retention, and remains process-local. The SQL sink is opt-in and is not enabled or deployed automatically in the demo or CompuDance. No actual host code was inspected.
+The demo `RegistrationAudit` now records actual accepted attempts (including Monitor findings) and can optionally send observations to this buffer. Its visible dashboard supports accepted and withheld attempts, independent hourly counts and bounded filtering. See [dashboard integration](dashboard.md) for the optional scoped SQL reader. Recent detail storage is bounded **per outcome**, 500 per outcome by default, with a 24-hour default detail retention, and remains process-local. The SQL sink is opt-in and is not enabled or deployed automatically in the demo or CompuDance. No actual host code was inspected.
 
 ## Events and totals
 
@@ -45,4 +45,4 @@ Nothing is deleted automatically until an administrator schedules the procedure.
 
 ## Checks before merge or pilot
 
-Run the standard locked restore, release build, official xUnit tests and disposable real SQL integration CI. The new integration smoke checks cover Monitor recommendation vs actual outcome, concurrent duplicate write, separate scope, reason totals and rate-limit batch rollup. The disposable SQL integration also checks bounded maintenance, dry-run behavior, role isolation, and stale replays. Add provider/host integration, storage-outage, scheduler and sustained-load checks in staging. The dashboard and host must use a scoped read API before production exposure. This is not production approval; no production SQL state is touched by this branch.
+Run the standard locked restore, release build, official xUnit tests and disposable real SQL integration CI. The new integration smoke checks cover Monitor recommendation vs actual outcome, concurrent duplicate write, separate scope, reason totals and rate-limit batch rollup. The disposable SQL integration also checks bounded maintenance, dry-run behavior, role isolation, and stale replays. Add provider/host integration, storage-outage, scheduler and sustained-load checks in staging. The SQL dashboard reader binds deployment and scope server-side; the host must use staff authorization and validate staging permissions before production exposure. This is not production approval; no production SQL state is touched by this branch.
