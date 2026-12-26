@@ -1,0 +1,152 @@
+using System.Data;
+using System.Data.Common;
+using SpamShield.Events;
+
+namespace SpamShield.SqlServer;
+
+/// <summary>Read-only reporting. Supply a separate authorized reader connection and a server-owned deployment and scope.
+/// Never construct these values from URL parameters or expose this interface to anonymous callers.</summary>
+public sealed class SqlServerRegistrationReportReader : IRegistrationReportReader
+{
+    private readonly Func<DbConnection> _connections;
+    private readonly string _deployment;
+    private readonly string _scope;
+    private readonly bool _includeMaskedContacts;
+    private readonly int _timeout;
+
+    public SqlServerRegistrationReportReader(Func<DbConnection> connectionFactory, string deploymentId, string trustedScope,
+        bool includeMaskedContacts = false, int commandTimeoutSeconds = 5)
+    {
+        _connections = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
+        if (string.IsNullOrEmpty(deploymentId) || deploymentId.Length > 64 || deploymentId.Any(c =>
+            !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '-' && c != '_'))
+            throw new ArgumentException("Invalid reporting deployment ID.", nameof(deploymentId));
+        RegistrationEvent.ValidateScope(trustedScope);
+        if (commandTimeoutSeconds < 1 || commandTimeoutSeconds > 30) throw new ArgumentOutOfRangeException(nameof(commandTimeoutSeconds));
+        _deployment = deploymentId; _scope = trustedScope; _includeMaskedContacts = includeMaskedContacts;
+        _timeout = commandTimeoutSeconds;
+    }
+
+    public async Task<RegistrationReportPage> ReadAsync(RegistrationReportQuery query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (!_includeMaskedContacts && (query.EmailDomain != null || query.PhoneLastFour != null))
+            throw new ArgumentException("Contact search is disabled.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(_timeout));
+        var ct = deadline.Token;
+        using var connection = _connections() ?? throw new InvalidOperationException("Missing reporting connection.");
+        if (connection.State != ConnectionState.Closed) throw new InvalidOperationException("Use fresh closed connections.");
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+
+        var hours = new List<RegistrationReportHour>();
+        using (var command = Command(connection, query, @"
+SELECT HourUtc, Outcome, SUM(AttemptCount)
+FROM dbo.SpamShieldRegistrationHourly
+WHERE DeploymentId=@deployment AND Scope=@scope AND HourUtc>=@from AND HourUtc<@until
+GROUP BY HourUtc, Outcome ORDER BY HourUtc, Outcome;"))
+        using (var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                hours.Add(new RegistrationReportHour(Utc(reader.GetDateTime(0)), Outcome(reader.GetString(1)), reader.GetInt64(2)));
+        }
+
+        var reasons = new List<string>();
+        using (var command = Command(connection, query, @"
+SELECT DISTINCT TOP (128) Reason FROM dbo.SpamShieldRegistrationReasonHourly
+WHERE DeploymentId=@deployment AND Scope=@scope AND HourUtc>=@from AND HourUtc<@until
+AND (@outcome IS NULL OR Outcome=@outcome) ORDER BY Reason;"))
+        using (var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
+            while (await reader.ReadAsync(ct).ConfigureAwait(false)) reasons.Add(reader.GetString(0));
+
+        // Only fixed SQL fragments and generated parameter names enter the command text.
+        // Rate-limited batch receipts are not individual details.
+        string reasonClause = query.Reasons.Count == 0 ? "" : @"
+AND EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationFinding f
+WHERE f.DeploymentId=e.DeploymentId AND f.Scope=e.Scope AND f.AttemptId=e.AttemptId AND f.Reason IN (" +
+            string.Join(",", Enumerable.Range(0, query.Reasons.Count).Select(i => "@reason" + i)) + "))";
+        using var details = Command(connection, query, @"
+WITH selected AS (
+ SELECT e.AttemptId,e.DeploymentId,e.Scope,e.EventUtc,e.Outcome,e.RiskScore,e.Recommendation,e.DetectorDecision,e.Mode,
+ e.VerificationAdmission,e.Completion,e.BudgetDimension,e.PolicyVersion,
+ CASE WHEN @contacts=1 THEN e.MaskedEmail END AS Email,
+ CASE WHEN @contacts=1 THEN e.MaskedPhone END AS Phone,
+ CASE WHEN @contacts=1 THEN e.MaskedCell END AS Cell
+ FROM dbo.SpamShieldRegistrationEvent e
+ WHERE e.DeploymentId=@deployment AND e.Scope=@scope AND e.HasDetail=1
+ AND e.EventUtc>=@from AND e.EventUtc<@until AND (@outcome IS NULL OR e.Outcome=@outcome)
+ AND (@minRisk IS NULL OR e.RiskScore>=@minRisk) AND (@maxRisk IS NULL OR e.RiskScore<=@maxRisk)
+ AND (@email IS NULL OR e.MaskedEmail=@email)
+ AND (@phone IS NULL OR e.MaskedPhone=@phone OR e.MaskedCell=@phone)" + reasonClause + @"
+ ORDER BY e.EventUtc DESC,e.AttemptId ASC OFFSET @offset ROWS FETCH NEXT @take ROWS ONLY
+)
+SELECT p.AttemptId,p.EventUtc,p.Outcome,p.Email,p.Phone,p.Cell,p.RiskScore,p.Recommendation,p.DetectorDecision,p.Mode,
+ p.VerificationAdmission,p.Completion,p.BudgetDimension,p.PolicyVersion,f.Reason,f.Score,f.HardReject
+FROM selected p LEFT JOIN dbo.SpamShieldRegistrationFinding f
+ON f.DeploymentId=p.DeploymentId AND f.Scope=p.Scope AND f.AttemptId=p.AttemptId
+ORDER BY p.EventUtc DESC,p.AttemptId ASC,f.Reason;");
+        Add(details, "@contacts", DbType.Boolean, _includeMaskedContacts);
+        Add(details, "@minRisk", DbType.Int32, query.MinimumRisk);
+        Add(details, "@maxRisk", DbType.Int32, query.MaximumRisk);
+        Add(details, "@email", DbType.String, query.EmailDomain == null ? null : "***@" + query.EmailDomain, 320);
+        Add(details, "@phone", DbType.String, query.PhoneLastFour == null ? null : "***" + query.PhoneLastFour, 40);
+        Add(details, "@offset", DbType.Int32, query.Offset);
+        Add(details, "@take", DbType.Int32, query.PageSize + 1);
+        for (int i = 0; i < query.Reasons.Count; i++) Add(details, "@reason" + i, DbType.AnsiString, query.Reasons[i], 64);
+
+        var rows = new List<RegistrationReportRow>();
+        using (var reader = await details.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            // The page CTE selects attempts, not findings. Keep every finding for
+            // each matching attempt, including findings other than selected reasons.
+            var findings = new List<RegistrationReportFinding>();
+            Func<RegistrationReportRow>? finish = null;
+            Guid last = Guid.Empty;
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                Guid id = reader.GetGuid(0);
+                if (finish == null || last != id)
+                {
+                    if (finish != null) rows.Add(finish());
+                    findings = new List<RegistrationReportFinding>();
+                    last = id;
+                    var time = Utc(reader.GetDateTime(1)); var outcome = Outcome(reader.GetString(2));
+                    string? email = Optional(reader, 3), phone = Optional(reader, 4), cell = Optional(reader, 5);
+                    int? risk = reader.IsDBNull(6) ? null : reader.GetInt32(6);
+                    string? rec = Optional(reader, 7), decision = Optional(reader, 8), mode = Optional(reader, 9);
+                    string admission = reader.GetString(10), completion = reader.GetString(11);
+                    string? budget = Optional(reader, 12); long policy = reader.GetInt64(13);
+                    var group = findings;
+                    finish = () => new RegistrationReportRow(id, time, outcome, email, phone, cell, risk, rec,
+                        decision, mode, admission, completion, budget, policy, group);
+                }
+                if (!reader.IsDBNull(14))
+                    findings.Add(new RegistrationReportFinding(reader.GetString(14), reader.GetInt32(15), reader.GetBoolean(16)));
+            }
+            if (finish != null) rows.Add(finish());
+        }
+        return new RegistrationReportPage(rows.Take(query.PageSize), hours, reasons,
+            rows.Count > query.PageSize && query.Offset + query.PageSize <= RegistrationReportQuery.MaxOffset,
+            "SQL reporting", canSearchContacts: _includeMaskedContacts);
+    }
+
+    private DbCommand Command(DbConnection connection, RegistrationReportQuery query, string sql)
+    {
+        var command = connection.CreateCommand();
+        command.CommandText = sql; command.CommandTimeout = _timeout;
+        Add(command, "@deployment", DbType.AnsiString, _deployment, 64);
+        Add(command, "@scope", DbType.String, _scope, 128);
+        Add(command, "@from", DbType.DateTime2, query.From.UtcDateTime);
+        Add(command, "@until", DbType.DateTime2, query.Until.UtcDateTime);
+        Add(command, "@outcome", DbType.AnsiString, query.Outcome?.ToString(), 24);
+        return command;
+    }
+
+    private static void Add(DbCommand command, string name, DbType type, object? value, int? size = null) =>
+        SqlServerAtomicSnapshotStore.AddParameter(command, name, type, value ?? DBNull.Value, size);
+    private static DateTimeOffset Utc(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
+    private static string? Optional(DbDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetString(index);
+    private static RegistrationOutcome Outcome(string value) =>
+        Enum.TryParse<RegistrationOutcome>(value, false, out var outcome) && outcome.ToString() == value && Enum.IsDefined(typeof(RegistrationOutcome), outcome)
+            ? outcome : throw new InvalidDataException("Unknown reporting outcome.");
+}

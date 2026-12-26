@@ -171,6 +171,47 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
     }
     Console.WriteLine("SQL registration event, scope and rollup smoke checks passed.");
 
+    // Read-only dashboard queries must isolate both deployment and trusted scope.
+    var dashboardWriter = new SqlServerRegistrationEventSink(Connect, "dashboard-test");
+    var dashboardTime = DateTimeOffset.UtcNow;
+    var dashboardContext = new RegistrationContext("synthetic@yopmail.com", "invalid", "+12022345679", scope: "tenant-a");
+    var dashboardRisk = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Monitor }).Analyze(dashboardContext);
+    Require(dashboardRisk.Findings.Count >= 2, "Dashboard fixture requires multiple detector reasons.");
+    var acceptedId = Guid.NewGuid();
+    await dashboardWriter.RecordAsync(new RegistrationEvent(acceptedId, "tenant-a", dashboardTime,
+        RegistrationOutcome.Allowed, dashboardContext, dashboardRisk, includeMaskedContacts: true));
+    await dashboardWriter.RecordAsync(new RegistrationEvent(Guid.NewGuid(), "tenant-a", dashboardTime.AddSeconds(-1),
+        RegistrationOutcome.Blocked, dashboardContext, dashboardRisk, includeMaskedContacts: true));
+    await dashboardWriter.RecordAsync(new RegistrationEvent(Guid.NewGuid(), "tenant-a", dashboardTime,
+        RegistrationOutcome.RateLimited, representedAttempts: 50));
+    await dashboardWriter.RecordAsync(new RegistrationEvent(acceptedId, "tenant-b", dashboardTime, RegistrationOutcome.Held));
+    await new SqlServerRegistrationEventSink(Connect, "dashboard-other").RecordAsync(
+        new RegistrationEvent(acceptedId, "tenant-a", dashboardTime, RegistrationOutcome.Held));
+    var from = RegistrationReportQuery.Hour(dashboardTime).AddHours(-1);
+    var until = from.AddHours(3);
+    var hiddenReader = new SqlServerRegistrationReportReader(Connect, "dashboard-test", "tenant-a");
+    var firstPage = await hiddenReader.ReadAsync(new RegistrationReportQuery(from, until, pageSize: 1));
+    Require(firstPage.Rows.Count == 1 && firstPage.Rows[0].AttemptId == acceptedId && firstPage.HasMore &&
+        firstPage.Rows[0].Email == null && firstPage.Rows[0].Findings.Count == dashboardRisk.Findings.Count &&
+        firstPage.Hours.Sum(h => h.Attempts) == 52 && !firstPage.CanSearchContacts,
+        "Dashboard pagination, privacy, reason grouping or scoped totals failed.");
+    var secondPage = await hiddenReader.ReadAsync(new RegistrationReportQuery(from, until, pageSize: 1, offset: 1));
+    Require(secondPage.Rows.Count == 1 && secondPage.Rows[0].Outcome == RegistrationOutcome.Blocked && !secondPage.HasMore,
+        "Dashboard second page or detail-free receipt handling failed.");
+    var maskedReader = new SqlServerRegistrationReportReader(Connect, "dashboard-test", "tenant-a", includeMaskedContacts: true);
+    var filteredPage = await maskedReader.ReadAsync(new RegistrationReportQuery(from, until, RegistrationOutcome.Allowed,
+        new[] { "DisposableEmailDomain", "UnknownReason" }, minimumRisk: 1, emailDomain: "yopmail.com", phoneLastFour: "5679"));
+    Require(filteredPage.Rows.Count == 1 && filteredPage.Rows[0].AttemptId == acceptedId &&
+        filteredPage.Rows[0].Email == "***@yopmail.com" && filteredPage.Rows[0].Cell == "***5679" &&
+        filteredPage.Rows[0].Recommendation == "Reject" && filteredPage.Rows[0].DetectorDecision == "Allow" &&
+        filteredPage.Rows[0].Mode == "Monitor" && filteredPage.Rows[0].Findings.Count == dashboardRisk.Findings.Count &&
+        filteredPage.AvailableReasons.Contains("DisposableEmailDomain") && filteredPage.Hours.Sum(h => h.Attempts) == 52,
+        "Dashboard multi-reason, contact, risk, recommendation or independent hourly filters failed.");
+    var emptyPage = await maskedReader.ReadAsync(new RegistrationReportQuery(from, until, RegistrationOutcome.Held));
+    Require(emptyPage.Rows.Count == 0 && emptyPage.Hours.Sum(h => h.Attempts) == 52,
+        "Dashboard leaked outside deployment or scope.");
+    Console.WriteLine("SQL read-only dashboard scope, filters, masked contacts and pagination checks passed.");
+
     // Retention is explicitly installed and invoked only in this disposable database.
     string maintenance = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-reporting-maintenance.sql"));
     await Execute(maintenance);
@@ -254,6 +295,11 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='ret
         throw new InvalidOperationException("Expired replay recreated a deleted receipt.");
     }
     catch (SqlException ex) when (ex.Number == 50011) { }
+    var historicalHour = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow.AddDays(-31));
+    var historical = await new SqlServerRegistrationReportReader(Connect, "retention-test", "tenant-a")
+        .ReadAsync(new RegistrationReportQuery(historicalHour.AddHours(-1), historicalHour.AddHours(2)));
+    Require(historical.Rows.Count == 0 && historical.Hours.Sum(h => h.Attempts) == 3,
+        "Dashboard lost historical hourly totals when details expired.");
     Console.WriteLine("SQL reporting maintenance, least privilege, bounded expiry and stale replay checks passed.");
 
     await SqlServerSmokeProbe.RunAsync(Connect, "test-snapshot");
