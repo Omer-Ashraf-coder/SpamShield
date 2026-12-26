@@ -71,15 +71,18 @@ public sealed class TurnstileVerifier : IDisposable
         _diagnostics = options.OnStorageFailure;
         _replays = replayStore ?? new InMemoryTurnstileReplayStore();
         _concurrency = new SemaphoreSlim(options.MaximumConcurrentValidations, options.MaximumConcurrentValidations);
-        _client = new HttpClient(handler ?? new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseCookies = false,
-            ConnectTimeout = _timeout,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            MaxConnectionsPerServer = options.MaximumConcurrentValidations
-        }, disposeHandler: true) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+        _client = new HttpClient(handler ?? CreateProductionHandler(_timeout, options.MaximumConcurrentValidations),
+            disposeHandler: true) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
     }
+
+    internal static SocketsHttpHandler CreateProductionHandler(TimeSpan timeout, int connections) => new()
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        ConnectTimeout = timeout,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        MaxConnectionsPerServer = connections
+    };
 
     /// <summary>
     /// expectedContext must be an opaque, unpredictable nonce resolved from trusted server-side session state,

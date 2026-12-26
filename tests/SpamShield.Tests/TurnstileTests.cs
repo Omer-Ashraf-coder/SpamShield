@@ -60,6 +60,15 @@ public sealed class TurnstileTests
     private static Fixture WithBody(string body) => new((_, _) => Task.FromResult(Json(body)));
 
     [Fact]
+    public void ProductionTransportDoesNotFollowRedirectsOrUseCookies()
+    {
+        using var handler = TurnstileVerifier.CreateProductionHandler(TimeSpan.FromSeconds(2), 4);
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.False(handler.UseCookies);
+        Assert.Equal(4, handler.MaxConnectionsPerServer);
+    }
+
+    [Fact]
     public async Task VerifiedTokenUsesFixedPostEndpointAndOnlyRequiredFieldsByDefault()
     {
         using var f = new Fixture(async (request, cancellation) =>

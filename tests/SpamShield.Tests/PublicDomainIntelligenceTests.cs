@@ -48,6 +48,20 @@ public sealed class PublicDomainIntelligenceTests
     private static DomainIntelligenceOptions DnsOnly() => new DomainIntelligenceOptions { EnableRdap = false };
     private static DomainIntelligenceOptions RdapOnly() => new DomainIntelligenceOptions { EnableDns = false };
 
+    [Fact]
+    public async Task ProductionTransportRejectsRedirectsAndDnsDisablesClientSubnet()
+    {
+        using var handler = PublicDomainIntelligence.CreateProductionHandler();
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.False(handler.UseCookies);
+        Assert.False(handler.UseDefaultCredentials);
+        var transport = new Transport(uri => Dns(uri, answers: new[] { "10 mx.sample.example." }));
+        using var provider = new PublicDomainIntelligence(DnsOnly(), transport, () => Now);
+        await provider.LookupAsync(Domain);
+        var request = Assert.Single(transport.Requests);
+        Assert.Contains("edns_client_subnet=0.0.0.0/0", Uri.UnescapeDataString(request.Query));
+    }
+
     [Theory]
     [InlineData("10 mail.sample.example.", MailRoutingStatus.ExplicitMx)]
     [InlineData("0 .", MailRoutingStatus.NullMx)]

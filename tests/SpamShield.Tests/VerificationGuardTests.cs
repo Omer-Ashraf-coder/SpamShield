@@ -355,6 +355,7 @@ public sealed class VerificationGuardTests
         var result = guard.TryAcquire(Request("other@example.org", IpB, "session-one"));
         Assert.Equal(VerificationDecision.SourceCoolingDown, result.Decision);
         Assert.Equal(VerificationDimension.BouncedSession, result.Dimension);
+        Permit(guard.TryAcquire(Request("other@example.org", IpB, "session-one", "tenant-b")));
     }
 
     [Fact]
@@ -370,6 +371,27 @@ public sealed class VerificationGuardTests
         now = Start.AddMinutes(2);
         Assert.Equal(VerificationFeedbackStatus.Recorded, guard.RecordDelivery(second, "second@example.org", "tenant-a", VerificationDeliveryOutcome.PermanentRecipientNotFound));
         Assert.Equal(VerificationDecision.RecipientSuppressed, guard.TryAcquire(Request("second@example.org")).Decision);
+    }
+
+    [Fact]
+    public void FeedbackPressureSurvivesSnapshotReload()
+    {
+        var now = Start;
+        var store = new InMemoryVerificationGuardStore(maxSuppressions: 1);
+        var guard = Guard(store: store, clock: () => now);
+        var first = Permit(guard.TryAcquire(Request("first@example.org")));
+        var second = Permit(guard.TryAcquire(Request("second@example.org")));
+        Assert.Equal(VerificationFeedbackStatus.Recorded, guard.RecordDelivery(first, "first@example.org", "tenant-a", VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.Equal(VerificationFeedbackStatus.StoreUnavailable, guard.RecordDelivery(second, "second@example.org", "tenant-a", VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        using var bytes = new MemoryStream();
+        using (var writer = new BinaryWriter(bytes, System.Text.Encoding.UTF8, leaveOpen: true))
+            store.WriteSnapshot(writer);
+        bytes.Position = 0;
+        using var reader = new BinaryReader(bytes);
+        var reloaded = Guard(store: InMemoryVerificationGuardStore.ReadSnapshot(reader), clock: () => now);
+        Assert.Equal(VerificationDecision.StoreUnavailable, reloaded.TryAcquire(Request("third@example.org", IpB)).Decision);
+        now = Start.AddSeconds(30);
+        Permit(reloaded.TryAcquire(Request("third@example.org", IpB)));
     }
 
     [Fact]
