@@ -17,8 +17,8 @@ public sealed class RegistrationAuditTests
         Assert.Equal(1, snapshot.Counts[AuditOutcome.Admitted]);
         Assert.Equal(0, snapshot.Counts[AuditOutcome.Rejected]);
         Assert.Equal(2, snapshot.Recent.Count);
-        var item = Assert.Single(snapshot.Recent.Where(e => e.Outcome == AuditOutcome.ReviewHeld));
-        Assert.Equal(SpamDecision.Reject, Assert.Single(snapshot.Recent.Where(e => e.Outcome == AuditOutcome.Admitted)).Recommendation);
+        var item = Assert.Single(snapshot.Recent, e => e.Outcome == AuditOutcome.ReviewHeld);
+        Assert.Equal(SpamDecision.Reject, Assert.Single(snapshot.Recent, e => e.Outcome == AuditOutcome.Admitted).Recommendation);
         Assert.Equal(AuditOutcome.ReviewHeld, item.Outcome);
         Assert.Equal(SpamDecision.Reject, item.Recommendation);
         Assert.Equal("•••@example.org", item.Email);
@@ -104,7 +104,7 @@ public sealed class RegistrationAuditTests
             audit.Record(AuditOutcome.RateLimited);
         }
         var snapshot = audit.Snapshot();
-        Assert.Single(snapshot.Recent.Where(e => e.Outcome == AuditOutcome.Rejected));
+        Assert.Single(snapshot.Recent, e => e.Outcome == AuditOutcome.Rejected);
         Assert.Equal(2, snapshot.Recent.Count(e => e.Outcome == AuditOutcome.Admitted));
         Assert.Equal(20, snapshot.Counts[AuditOutcome.RateLimited]);
         Assert.Equal(2, snapshot.Recent.Count(e => e.Outcome == AuditOutcome.RateLimited));
