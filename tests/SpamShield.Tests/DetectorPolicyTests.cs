@@ -45,7 +45,7 @@ public sealed class DetectorPolicyTests
         foreach (var code in new[] { ReasonCode.PossibleNanp555Exchange, ReasonCode.UnrecognizedNationalFormat,
             ReasonCode.RegistrationVelocity, ReasonCode.WatchedIpAddress, ReasonCode.DomainNotFound, ReasonCode.ImplausibleNumberPattern })
             Assert.Throws<ArgumentException>(() => new RuleOverride(code, RuleAction.Block, 100));
-        Assert.Throws<ArgumentException>(() => new DetectorPolicy(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DetectorPolicy(0));
         Assert.Throws<ArgumentException>(() => new RuleOverride(ReasonCode.Nanp555Exchange, RuleAction.Disabled, 1));
         Assert.Throws<ArgumentException>(() => new RuleOverride(ReasonCode.Nanp555Exchange, RuleAction.Score, 101));
         Assert.Throws<ArgumentException>(() => DetectorPolicy.Decode("1;-;InvalidPhoneFormat:Disabled:0"));
