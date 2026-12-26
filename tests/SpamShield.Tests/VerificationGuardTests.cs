@@ -271,15 +271,15 @@ public sealed class VerificationGuardTests
     }
 
     [Fact]
-    public void CorrelatedPermanentBounceSuppressesExactRecipientTemporarily()
+    public void CorrelatedPermanentBounceSuppressesCaseVariantsTemporarily()
     {
         var now = Start;
         var guard = Guard(clock: () => now);
         var id = Permit(guard.TryAcquire(Request("Exact@example.org")));
-        Assert.Equal(VerificationFeedbackStatus.Recorded, guard.RecordDelivery(id, "Exact@EXAMPLE.ORG",
+        Assert.Equal(VerificationFeedbackStatus.Recorded, guard.RecordDelivery(id, "exact@EXAMPLE.ORG",
             "tenant-a", VerificationDeliveryOutcome.PermanentRecipientNotFound));
         Assert.Equal(VerificationDecision.RecipientSuppressed, guard.TryAcquire(Request("Exact@example.org", IpB)).Decision);
-        Permit(guard.TryAcquire(Request("exact@example.org", IpB)));
+        Assert.Equal(VerificationDecision.RecipientSuppressed, guard.TryAcquire(Request("exact@example.org", IpB)).Decision);
         Permit(guard.TryAcquire(Request("Exact@example.org", IpB, scope: "tenant-b")));
         now = Start.AddMinutes(2);
         Permit(guard.TryAcquire(Request("Exact@example.org", IpB)));

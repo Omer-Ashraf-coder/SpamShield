@@ -149,6 +149,9 @@ public sealed class PublicDomainIntelligence : IDomainIntelligenceProvider, IDis
                 if (_clock() >= _bootstrapExpiry)
                 {
                     using var json = await GetJsonAsync(BootstrapUri, token).ConfigureAwait(false);
+                    // A canceled bootstrap request is not an outage observation. Do not
+                    // publish an empty map or postpone the next caller's bootstrap.
+                    token.ThrowIfCancellationRequested();
                     var fresh = json == null ? new Dictionary<string, Uri>(StringComparer.Ordinal) : RdapProtocol.ParseBootstrap(json.RootElement);
                     var now = _clock();
                     if (fresh.Count > 0)

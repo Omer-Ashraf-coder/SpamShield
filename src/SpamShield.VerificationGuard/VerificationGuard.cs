@@ -108,8 +108,8 @@ public sealed class VerificationGuard
             return new VerificationAdmission(VerificationDecision.MissingTrustedSource);
 
         string scope = request.Scope;
-        string recipientFingerprint = Fingerprint("exact-recipient", scope, email);
-        // Case-insensitive throttling is intentionally for budget grouping only, not account identity or suppression.
+        string recipientFingerprint = SuppressionFingerprint(scope, email);
+        // Budget and suppression grouping never establish account identity.
         var send = new List<VerificationBucket>
         {
             Bucket(VerificationDimension.Recipient, _recipient, scope, MailboxBudgetKey(email))
@@ -180,7 +180,7 @@ public sealed class VerificationGuard
             return VerificationFeedbackStatus.InvalidRequest;
         try
         {
-            return _store.RecordInvalidRecipient(permitId, Fingerprint("exact-recipient", scope, normalized), _clock());
+            return _store.RecordInvalidRecipient(permitId, SuppressionFingerprint(scope, normalized), _clock());
         }
         catch (Exception ex) when (StorageFailures.IsKnown(ex))
         {
@@ -227,6 +227,11 @@ public sealed class VerificationGuard
         new VerificationGuard(options, fingerprintKey: _key);
 
     internal VerificationQuota BounceQuota => _bounceSource;
+
+    // Providers can fold mailbox case in authenticated feedback. Treat case variants
+    // conservatively for suppression only; do not collapse plus tags or dots here.
+    private string SuppressionFingerprint(string scope, string email) =>
+        Fingerprint("folded-recipient-v1", scope, email.ToUpperInvariant());
 
     private string MailboxBudgetKey(string email)
     {

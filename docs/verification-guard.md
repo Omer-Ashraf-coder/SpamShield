@@ -84,7 +84,7 @@ Only a confirmed permanent recipient-not-found outcome changes state, such as an
 
 For providers with signed event webhooks, verify signatures against the raw request data, enforce replay controls, and validate the provider message and its opaque permit correlation before passing feedback to the guard. Never accept this outcome from a registration request or an unsigned public endpoint. Handle duplicate events and transient storage errors appropriately. The optional [SendGrid adapter](sendgrid-feedback.md) implements signed-request verification and correlated feedback. The host must provide the HTTP endpoint, dispatch records, and provider configuration.
 
-Feedback is correlated by permit ID and exact normalized recipient within its original scope. A confirmed invalid recipient is temporarily suppressed; multiple distinct invalid-recipient events can temporarily cool down the original source. A duplicate, mismatched, expired, or unissued permit does not add invalid-recipient counts. The store retains no raw email, IP or session identifier. Suppression does not establish that an address will remain invalid forever.
+Feedback is correlated by permit ID and case-folded normalized recipient within its original scope (no alias folding). A confirmed invalid recipient is temporarily suppressed; multiple distinct invalid-recipient events can temporarily cool down the original source. A duplicate, mismatched, expired, or unissued permit does not add invalid-recipient counts. The store retains no raw email, IP or session identifier. Suppression does not establish that an address will remain invalid forever.
 
 ## State, capacity and deployment
 

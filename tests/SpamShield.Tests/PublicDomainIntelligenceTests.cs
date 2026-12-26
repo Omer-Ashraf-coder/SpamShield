@@ -312,4 +312,28 @@ public sealed class PublicDomainIntelligenceTests
         using var provider = new PublicDomainIntelligence(DnsOnly(), transport, () => Now);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.LookupAsync(Domain, cts.Token));
     }
+
+    [Fact]
+    public async Task CancelledBootstrapDoesNotPoisonNextLookup()
+    {
+        using var cts = new CancellationTokenSource();
+        int calls = 0;
+        var transport = new Transport(async (uri, token) =>
+        {
+            if (uri.Host == "data.iana.org")
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    cts.Cancel();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                return Json("{\"services\":[[[\"example\"],[\"https://registry.example/rdap/\"]]]}");
+            }
+            return Json("{\"objectClassName\":\"domain\",\"ldhName\":\"sample.example\",\"events\":[{\"eventAction\":\"registration\",\"eventDate\":\"2020-01-01T00:00:00Z\"}]}");
+        });
+        using var provider = new PublicDomainIntelligence(RdapOnly(), transport, () => Now);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.LookupAsync(Domain, cts.Token));
+        Assert.Equal(2020, (await provider.LookupAsync(Domain)).DomainCreatedAt?.Year);
+        Assert.Equal(2, calls);
+    }
 }

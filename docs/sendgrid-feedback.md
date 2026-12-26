@@ -109,7 +109,7 @@ The default guard keeps opaque permit correlation for 48 hours from **permit iss
 
 ## 4. Feedback policy
 
-Only events with event=bounce, type=bounce (hard bounce), and enhanced status=5.1.1 qualify. Ordinary 550 responses, spam/policy blocks, temporary failures, delivery, dropped and unrelated events do not trigger suppression. An absent or malformed opaque permit is ignored. The host must resolve that permit to an original verification dispatch, and the guard requires its exact normalized recipient and scope to match. No raw provider reason string is interpreted as proof that a mailbox is nonexistent.
+Only events with event=bounce, type=bounce (hard bounce), and enhanced status=5.1.1 qualify. Ordinary 550 responses, spam/policy blocks, temporary failures, delivery, dropped and unrelated events do not trigger suppression. An absent or malformed opaque permit is ignored. The host must resolve that permit to an original verification dispatch, and the guard requires its case-folded normalized recipient and original scope to match (no alias folding). No raw provider reason string is interpreted as proof that a mailbox is nonexistent.
 
 This intentionally misses ambiguous and some legitimate invalid-recipient reports; monitor those outcomes separately instead of widening a rule to all failures. The result includes only aggregate decision counts. Duplicate feedback does not increment source counters again. Multiple distinct confirmed invalid-recipient reports can cool down a source. Suppression is temporary.
 
