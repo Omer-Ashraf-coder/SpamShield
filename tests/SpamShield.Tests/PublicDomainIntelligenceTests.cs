@@ -48,6 +48,20 @@ public sealed class PublicDomainIntelligenceTests
     private static DomainIntelligenceOptions DnsOnly() => new DomainIntelligenceOptions { EnableRdap = false };
     private static DomainIntelligenceOptions RdapOnly() => new DomainIntelligenceOptions { EnableDns = false };
 
+    [Fact]
+    public async Task ProductionTransportRejectsRedirectsAndDnsDisablesClientSubnet()
+    {
+        using var handler = PublicDomainIntelligence.CreateProductionHandler();
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.False(handler.UseCookies);
+        Assert.False(handler.UseDefaultCredentials);
+        var transport = new Transport(uri => Dns(uri, answers: new[] { "10 mx.sample.example." }));
+        using var provider = new PublicDomainIntelligence(DnsOnly(), transport, () => Now);
+        await provider.LookupAsync(Domain);
+        var request = Assert.Single(transport.Requests);
+        Assert.Contains("edns_client_subnet=0.0.0.0/0", Uri.UnescapeDataString(request.Query));
+    }
+
     [Theory]
     [InlineData("10 mail.sample.example.", MailRoutingStatus.ExplicitMx)]
     [InlineData("0 .", MailRoutingStatus.NullMx)]
@@ -311,5 +325,29 @@ public sealed class PublicDomainIntelligenceTests
         });
         using var provider = new PublicDomainIntelligence(DnsOnly(), transport, () => Now);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.LookupAsync(Domain, cts.Token));
+    }
+
+    [Fact]
+    public async Task CancelledBootstrapDoesNotPoisonNextLookup()
+    {
+        using var cts = new CancellationTokenSource();
+        int calls = 0;
+        var transport = new Transport(async (uri, token) =>
+        {
+            if (uri.Host == "data.iana.org")
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    cts.Cancel();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                return Json("{\"services\":[[[\"example\"],[\"https://registry.example/rdap/\"]]]}");
+            }
+            return Json("{\"objectClassName\":\"domain\",\"ldhName\":\"sample.example\",\"events\":[{\"eventAction\":\"registration\",\"eventDate\":\"2020-01-01T00:00:00Z\"}]}");
+        });
+        using var provider = new PublicDomainIntelligence(RdapOnly(), transport, () => Now);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.LookupAsync(Domain, cts.Token));
+        Assert.Equal(2020, (await provider.LookupAsync(Domain)).DomainCreatedAt?.Year);
+        Assert.Equal(2, calls);
     }
 }

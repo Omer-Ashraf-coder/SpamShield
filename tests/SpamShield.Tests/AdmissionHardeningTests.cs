@@ -47,6 +47,40 @@ public sealed class AdmissionHardeningTests
     }
 
     [Fact]
+    public void BroaderAllocationBudgetSpansSubnetsAndScopes()
+    {
+        var guard = new VerificationGuard(new VerificationGuardOptions
+        {
+            SustainedIpv6AllocationQuota = Quota(2, 24 * 60)
+        }, clock: () => Start);
+        Assert.True(guard.TryAcquire(Request("one@example.org", "2001:db8:1:100::1")).CanSend);
+        Assert.True(guard.TryAcquire(Request("two@example.org", "2001:db8:1:200::1", "other")).CanSend);
+        Assert.Equal(VerificationDimension.SustainedIpv6Allocation,
+            guard.TryAcquire(Request("three@example.org", "2001:db8:1:300::1", "third")).Dimension);
+        Assert.True(guard.TryAcquire(Request("three@example.org", "2001:db8:2::1", "third")).CanSend);
+    }
+
+    [Fact]
+    public void SustainedScopeQuotaLeavesGlobalRoomForOtherTrustedScope()
+    {
+        var now = Start;
+        var guard = new VerificationGuard(new VerificationGuardOptions
+        {
+            SustainedScopeQuota = Quota(2, 24 * 60), SustainedApplicationQuota = Quota(4, 24 * 60)
+        }, clock: () => now);
+        Assert.True(guard.TryAcquire(Request("one@example.org", "192.0.2.1", "one")).CanSend);
+        Assert.True(guard.TryAcquire(Request("two@example.org", "192.0.2.2", "one")).CanSend);
+        Assert.Equal(VerificationDimension.SustainedScope,
+            guard.TryAcquire(Request("three@example.org", "192.0.2.3", "one")).Dimension);
+        Assert.True(guard.TryAcquire(Request("three@example.org", "192.0.2.3", "two")).CanSend);
+        Assert.True(guard.TryAcquire(Request("four@example.org", "192.0.2.4", "two")).CanSend);
+        Assert.Equal(VerificationDimension.SustainedApplication,
+            guard.TryAcquire(Request("five@example.org", "192.0.2.5", "third")).Dimension);
+        now = Start.AddDays(1);
+        Assert.True(guard.TryAcquire(Request("five@example.org", "192.0.2.5", "one")).CanSend);
+    }
+
+    [Fact]
     public void DefaultDailySourceBudgetsPreserveCapacityForUnrelatedUser()
     {
         var now = Start;
@@ -77,7 +111,7 @@ public sealed class AdmissionHardeningTests
         for (int i = 0; i < 8_000; i++)
         {
             now = Start.AddSeconds(i * 2);
-            Assert.True(guard.TryAcquire(Request($"member{i}@example.org", $"192.0.2.{1 + i % 200}")).CanSend);
+            Assert.True(guard.TryAcquire(Request($"member{i}@example.org", $"192.0.2.{1 + i % 200}", $"tenant-{i % 4}")).CanSend);
         }
         now = Start.AddSeconds(16_000);
         var blocked = guard.TryAcquire(Request("new@example.org"));

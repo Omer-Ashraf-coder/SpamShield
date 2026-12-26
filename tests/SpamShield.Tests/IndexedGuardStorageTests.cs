@@ -135,13 +135,21 @@ public sealed class IndexedGuardStorageTests
         var f = new Fixture();
         var options = new VerificationGuardOptions
         {
-            StoreCapacity = new(9, 20_000, 26_000, 100_000)
+            // IPv4 admission uses three recipient/source counters and four shared
+            // scope/application counters, including the sustained scope budget.
+            StoreCapacity = new(10, 20_000, 26_000, 100_000)
         };
+        int CounterCount() => f.Db.Records.Values.Count(r => r.Kind == GuardRecordKind.Counter);
         Assert.True(f.Worker(options).Guard.TryAcquire(Request(1, 1)).CanSend);
+        Assert.Equal(7, CounterCount());
         Assert.True(f.Worker(options).Guard.TryAcquire(Request(2, 2)).CanSend);
+        Assert.Equal(10, CounterCount());
         Assert.Equal(VerificationDecision.StoreUnavailable, f.Worker(options).Guard.TryAcquire(Request(3, 3)).Decision);
+        Assert.Equal(10, CounterCount());
+        Assert.Equal(2, f.Db.Records.Values.Count(r => r.Kind == GuardRecordKind.Permit));
         f.Db.Now = f.Db.Now.AddMinutes(15);
         Assert.True(f.Worker(options).Guard.TryAcquire(Request(3, 3)).CanSend);
+        Assert.Equal(9, CounterCount());
     }
 
     [Theory]

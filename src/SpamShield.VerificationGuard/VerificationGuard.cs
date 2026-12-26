@@ -13,6 +13,9 @@ public sealed class VerificationGuard
     private readonly VerificationQuota _sustainedSource;
     private readonly VerificationQuota _sustainedNetwork;
     private readonly int _ipv6NetworkPrefixLength;
+    private readonly VerificationQuota _sustainedAllocation;
+    private readonly int _ipv6AllocationPrefixLength;
+    private readonly VerificationQuota _sustainedScope;
     private readonly VerificationQuota _session;
     private readonly VerificationQuota _scope;
     private readonly VerificationQuota _application;
@@ -40,12 +43,15 @@ public sealed class VerificationGuard
         _ip = options.IpQuota ?? throw new ArgumentNullException(nameof(options.IpQuota));
         _sustainedSource = options.SustainedSourceQuota ?? throw new ArgumentNullException(nameof(options.SustainedSourceQuota));
         _sustainedNetwork = options.SustainedIpv6NetworkQuota ?? throw new ArgumentNullException(nameof(options.SustainedIpv6NetworkQuota));
+        _sustainedAllocation = options.SustainedIpv6AllocationQuota ?? throw new ArgumentNullException(nameof(options.SustainedIpv6AllocationQuota));
+        _sustainedScope = options.SustainedScopeQuota ?? throw new ArgumentNullException(nameof(options.SustainedScopeQuota));
         _session = options.SessionQuota ?? throw new ArgumentNullException(nameof(options.SessionQuota));
         _scope = options.ScopeQuota ?? throw new ArgumentNullException(nameof(options.ScopeQuota));
         _application = options.ApplicationQuota ?? throw new ArgumentNullException(nameof(options.ApplicationQuota));
         _sustained = options.SustainedApplicationQuota ?? throw new ArgumentNullException(nameof(options.SustainedApplicationQuota));
         _ipv6PrefixLength = NetworkIdentity.ValidatePrefix(options.Ipv6PrefixLength);
         _ipv6NetworkPrefixLength = Math.Min(_ipv6PrefixLength, NetworkIdentity.ValidatePrefix(options.Ipv6NetworkPrefixLength));
+        _ipv6AllocationPrefixLength = Math.Min(_ipv6NetworkPrefixLength, NetworkIdentity.ValidatePrefix(options.Ipv6AllocationPrefixLength));
         _groupGmailAliases = options.GroupGmailAliases;
         _allowSessionOnly = options.AllowSessionOnlySource;
         _plusDomains = new HashSet<string>(StringComparer.Ordinal);
@@ -102,8 +108,8 @@ public sealed class VerificationGuard
             return new VerificationAdmission(VerificationDecision.MissingTrustedSource);
 
         string scope = request.Scope;
-        string recipientFingerprint = Fingerprint("exact-recipient", scope, email);
-        // Case-insensitive throttling is intentionally for budget grouping only, not account identity or suppression.
+        string recipientFingerprint = SuppressionFingerprint(scope, email);
+        // Budget and suppression grouping never establish account identity.
         var send = new List<VerificationBucket>
         {
             Bucket(VerificationDimension.Recipient, _recipient, scope, MailboxBudgetKey(email))
@@ -116,8 +122,12 @@ public sealed class VerificationGuard
             send.Add(Bucket(VerificationDimension.SourceIp, _ip, source));
             send.Add(Bucket(VerificationDimension.SustainedSourceIp, _sustainedSource, source));
             if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            {
                 send.Add(Bucket(VerificationDimension.SustainedIpv6Network, _sustainedNetwork,
                     NetworkIdentity.ForBudget(ip, _ipv6NetworkPrefixLength).ToString()));
+                send.Add(Bucket(VerificationDimension.SustainedIpv6Allocation, _sustainedAllocation,
+                    NetworkIdentity.ForBudget(ip, _ipv6AllocationPrefixLength).ToString()));
+            }
             bounce.Add(Bucket(VerificationDimension.BouncedIp, _bounceSource, source));
         }
         if (request.ServerSessionId != null)
@@ -126,6 +136,7 @@ public sealed class VerificationGuard
             bounce.Add(Bucket(VerificationDimension.BouncedSession, _bounceSource, scope, request.ServerSessionId));
         }
         send.Add(Bucket(VerificationDimension.Scope, _scope, scope));
+        send.Add(Bucket(VerificationDimension.SustainedScope, _sustainedScope, scope));
         send.Add(Bucket(VerificationDimension.Application, _application, "all"));
         send.Add(Bucket(VerificationDimension.SustainedApplication, _sustained, "all"));
 
@@ -169,7 +180,7 @@ public sealed class VerificationGuard
             return VerificationFeedbackStatus.InvalidRequest;
         try
         {
-            return _store.RecordInvalidRecipient(permitId, Fingerprint("exact-recipient", scope, normalized), _clock());
+            return _store.RecordInvalidRecipient(permitId, SuppressionFingerprint(scope, normalized), _clock());
         }
         catch (Exception ex) when (StorageFailures.IsKnown(ex))
         {
@@ -182,17 +193,18 @@ public sealed class VerificationGuard
     // The compatibility stamp omits quota counts only; windows and identity grouping must not change.
     internal string PolicyStamp(bool limits = true)
     {
-        var fields = new List<string> { "guard-policy-v3", limits ? "full" : "shape" };
+        var fields = new List<string> { "guard-policy-v4", limits ? "full" : "shape" };
         void Add(long value) => fields.Add(value.ToString(CultureInfo.InvariantCulture));
         void AddQuota(VerificationQuota quota)
         {
             Add(quota.Window.Ticks);
             if (limits) Add(quota.Limit);
         }
-        foreach (var quota in new[] { _recipient, _ip, _session, _scope, _application, _sustained, _bounceSource, _sustainedSource, _sustainedNetwork })
+        foreach (var quota in new[] { _recipient, _ip, _session, _scope, _application, _sustained, _bounceSource, _sustainedSource, _sustainedNetwork, _sustainedAllocation, _sustainedScope })
             AddQuota(quota);
         Add(_ipv6PrefixLength);
         Add(_ipv6NetworkPrefixLength);
+        Add(_ipv6AllocationPrefixLength);
         Add(_suppressionLifetime.Ticks);
         Add(_feedbackLifetime.Ticks);
         Add(_requireSource ? 1 : 0);
@@ -215,6 +227,11 @@ public sealed class VerificationGuard
         new VerificationGuard(options, fingerprintKey: _key);
 
     internal VerificationQuota BounceQuota => _bounceSource;
+
+    // Providers can fold mailbox case in authenticated feedback. Treat case variants
+    // conservatively for suppression only; do not collapse plus tags or dots here.
+    private string SuppressionFingerprint(string scope, string email) =>
+        Fingerprint("folded-recipient-v1", scope, email.ToUpperInvariant());
 
     private string MailboxBudgetKey(string email)
     {

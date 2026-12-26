@@ -29,14 +29,16 @@ public sealed class PublicDomainIntelligence : IDomainIntelligenceProvider, IDis
     private int _budgetUsed;
 
     public PublicDomainIntelligence(DomainIntelligenceOptions? options = null)
-        : this(options, new HttpClientHandler
-        {
-            AllowAutoRedirect = false,
-            UseCookies = false,
-            UseDefaultCredentials = false
-        }, () => DateTimeOffset.UtcNow)
+        : this(options, CreateProductionHandler(), () => DateTimeOffset.UtcNow)
     {
     }
+
+    internal static HttpClientHandler CreateProductionHandler() => new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        UseDefaultCredentials = false
+    };
 
     // Internal transport injection makes protocol tests deterministic and network-free.
     internal PublicDomainIntelligence(DomainIntelligenceOptions? options, HttpMessageHandler handler, Func<DateTimeOffset> clock)
@@ -149,6 +151,9 @@ public sealed class PublicDomainIntelligence : IDomainIntelligenceProvider, IDis
                 if (_clock() >= _bootstrapExpiry)
                 {
                     using var json = await GetJsonAsync(BootstrapUri, token).ConfigureAwait(false);
+                    // A canceled bootstrap request is not an outage observation. Do not
+                    // publish an empty map or postpone the next caller's bootstrap.
+                    token.ThrowIfCancellationRequested();
                     var fresh = json == null ? new Dictionary<string, Uri>(StringComparer.Ordinal) : RdapProtocol.ParseBootstrap(json.RootElement);
                     var now = _clock();
                     if (fresh.Count > 0)

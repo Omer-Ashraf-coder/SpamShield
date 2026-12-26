@@ -167,6 +167,7 @@ public sealed class SqlServerStorageTests
             case VerificationDimension.Session: options.SessionQuota = new(limit, options.SessionQuota.Window); break;
             case VerificationDimension.Scope: options.ScopeQuota = new(limit, options.ScopeQuota.Window); break;
             case VerificationDimension.Application: options.ApplicationQuota = new(limit, options.ApplicationQuota.Window); break;
+            case VerificationDimension.SustainedScope: options.SustainedScopeQuota = new(limit, options.SustainedScopeQuota.Window); break;
             case VerificationDimension.SustainedApplication: options.SustainedApplicationQuota = new(limit, options.SustainedApplicationQuota.Window); break;
             case VerificationDimension.EmailFamily:
                 options.EmailFamilies = new[] { new VerificationEmailFamily("example.org", "member", new(limit, TimeSpan.FromMinutes(2))) }; break;
@@ -182,6 +183,7 @@ public sealed class SqlServerStorageTests
     [InlineData(VerificationDimension.Scope)]
     [InlineData(VerificationDimension.Application)]
     [InlineData(VerificationDimension.SustainedApplication)]
+    [InlineData(VerificationDimension.SustainedScope)]
     [InlineData(VerificationDimension.EmailFamily)]
     public void QuotaCountMigrationPreservesHistoryAndFencesStaleWorkers(VerificationDimension dimension)
     {
