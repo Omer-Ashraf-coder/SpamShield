@@ -6,11 +6,17 @@ using System.Threading.Tasks;
 
 namespace SpamShield.Events;
 
+public enum RegistrationReportInterval { Auto, Hourly, Daily, Weekly, Monthly, Yearly }
+
 /// <summary>Bounded read-only query. Deployment and scope are fixed by the trusted reader, not the request.</summary>
 public sealed class RegistrationReportQuery
 {
     public const int MaxPageSize = 100;
     public const int MaxOffset = 10000;
+    public const int MaxCount = MaxOffset + 1;
+    public const int MaxExportSize = 1000;
+    public const int MaxBuckets = 400;
+    public const int MaxAnalyticsMonths = 60;
     public DateTimeOffset From { get; }
     public DateTimeOffset Until { get; }
     public RegistrationOutcome? Outcome { get; }
@@ -21,6 +27,14 @@ public sealed class RegistrationReportQuery
     public string? PhoneLastFour { get; }
     public int Offset { get; }
     public int PageSize { get; }
+    public RegistrationReportInterval Interval { get; }
+    public bool AllRetained { get; }
+    public bool ExportDetails { get; }
+
+    public RegistrationReportInterval EffectiveInterval => Interval != RegistrationReportInterval.Auto ? Interval :
+        Until - From <= TimeSpan.FromDays(2) ? RegistrationReportInterval.Hourly :
+        Until - From <= TimeSpan.FromDays(31) ? RegistrationReportInterval.Daily :
+        Until - From <= TimeSpan.FromDays(100) ? RegistrationReportInterval.Weekly : RegistrationReportInterval.Monthly;
 
     public static DateTimeOffset Hour(DateTimeOffset time)
     {
@@ -30,12 +44,22 @@ public sealed class RegistrationReportQuery
 
     public RegistrationReportQuery(DateTimeOffset from, DateTimeOffset until, RegistrationOutcome? outcome = null,
         IEnumerable<string>? reasons = null, int? minimumRisk = null, int? maximumRisk = null,
-        string? emailDomain = null, string? phoneLastFour = null, int offset = 0, int pageSize = 25)
+        string? emailDomain = null, string? phoneLastFour = null, int offset = 0, int pageSize = 25,
+        RegistrationReportInterval interval = RegistrationReportInterval.Auto, bool allRetained = false, bool exportDetails = false)
     {
         From = from.ToUniversalTime();
         Until = until.ToUniversalTime();
-        if (From != Hour(From) || Until != Hour(Until) || Until <= From || Until - From > TimeSpan.FromDays(7))
-            throw new ArgumentException("Choose a whole-hour UTC range of up to seven days.");
+        if (From != Hour(From) || Until != Hour(Until) || Until <= From || Until - From > TimeSpan.FromDays(1830))
+            throw new ArgumentException("Choose a whole-hour UTC range of up to 60 months.");
+        if (From.Year < 1901 || Until.Year > 9998)
+            throw new ArgumentException("Unsupported reporting date.");
+        if (!Enum.IsDefined(typeof(RegistrationReportInterval), interval) || (allRetained && interval != RegistrationReportInterval.Auto))
+            throw new ArgumentException("Invalid analytics interval.");
+        Interval = interval;
+        AllRetained = allRetained;
+        ExportDetails = exportDetails;
+        // Validate the actual bucket count, including partial calendar buckets.
+        _ = Buckets();
         if (outcome.HasValue && !Enum.IsDefined(typeof(RegistrationOutcome), outcome.Value))
             throw new ArgumentOutOfRangeException(nameof(outcome));
         if (minimumRisk < 0 || minimumRisk > 100 || maximumRisk < 0 || maximumRisk > 100 || minimumRisk > maximumRisk)
@@ -49,7 +73,7 @@ public sealed class RegistrationReportQuery
             throw new ArgumentException("Search with an email domain only.");
         if (phoneLastFour != null && (phoneLastFour.Length != 4 || phoneLastFour.Any(c => c < '0' || c > '9')))
             throw new ArgumentException("Search with exactly four phone digits.");
-        if (pageSize < 1 || pageSize > MaxPageSize || offset < 0 || offset > MaxOffset)
+        if (pageSize < 1 || pageSize > (exportDetails ? MaxExportSize : MaxPageSize) || offset < 0 || offset > MaxOffset || (exportDetails && offset != 0))
             throw new ArgumentOutOfRangeException(nameof(offset));
         Outcome = outcome;
         Reasons = Array.AsReadOnly(codes.Distinct(StringComparer.Ordinal).ToArray());
@@ -59,6 +83,53 @@ public sealed class RegistrationReportQuery
         PhoneLastFour = phoneLastFour;
         Offset = offset;
         PageSize = pageSize;
+    }
+
+    /// <summary>Resolve a Max request against the oldest retained scoped hourly observation.</summary>
+    public RegistrationReportQuery ResolveRetainedRange(DateTimeOffset? firstHour)
+    {
+        if (!AllRetained) return this;
+        var start = firstHour.HasValue && firstHour.Value >= From && firstHour.Value < Until
+            ? Hour(firstHour.Value) : Until.AddHours(-1);
+        return new RegistrationReportQuery(start, Until, Outcome, Reasons, MinimumRisk, MaximumRisk,
+            EmailDomain, PhoneLastFour, Offset, PageSize, Interval, false, ExportDetails);
+    }
+
+    public static DateTimeOffset BucketStart(DateTimeOffset time, RegistrationReportInterval interval)
+    {
+        var utc = Hour(time);
+        var day = new DateTimeOffset(utc.Year, utc.Month, utc.Day, 0, 0, 0, TimeSpan.Zero);
+        return interval switch
+        {
+            RegistrationReportInterval.Hourly => utc,
+            RegistrationReportInterval.Daily => day,
+            RegistrationReportInterval.Weekly => day.AddDays(-((int)day.DayOfWeek + 6) % 7),
+            RegistrationReportInterval.Monthly => new DateTimeOffset(day.Year, day.Month, 1, 0, 0, 0, TimeSpan.Zero),
+            RegistrationReportInterval.Yearly => new DateTimeOffset(day.Year, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            _ => throw new ArgumentException("Resolve the interval before grouping.")
+        };
+    }
+
+    public static DateTimeOffset NextBucket(DateTimeOffset bucket, RegistrationReportInterval interval) => interval switch
+    {
+        RegistrationReportInterval.Hourly => bucket.AddHours(1),
+        RegistrationReportInterval.Daily => bucket.AddDays(1),
+        RegistrationReportInterval.Weekly => bucket.AddDays(7),
+        RegistrationReportInterval.Monthly => bucket.AddMonths(1),
+        RegistrationReportInterval.Yearly => bucket.AddYears(1),
+        _ => throw new ArgumentException("Resolve the interval before grouping.")
+    };
+
+    public IReadOnlyList<DateTimeOffset> Buckets()
+    {
+        var interval = EffectiveInterval;
+        var buckets = new List<DateTimeOffset>();
+        for (var start = BucketStart(From, interval); start < Until; start = NextBucket(start, interval))
+        {
+            if (buckets.Count == MaxBuckets) throw new ArgumentException("Choose a larger chart interval for this range.");
+            buckets.Add(start);
+        }
+        return buckets.AsReadOnly();
     }
 }
 
@@ -103,6 +174,7 @@ public sealed class RegistrationReportRow
 
 public sealed class RegistrationReportHour
 {
+    // UTC start of the requested interval (hourly by default for short ranges).
     public DateTimeOffset Hour { get; }
     public RegistrationOutcome Outcome { get; }
     public long Attempts { get; }
@@ -119,13 +191,16 @@ public sealed class RegistrationReportPage
     public string Source { get; }
     public long? EvictedDetails { get; }
     public bool CanSearchContacts { get; }
+    public long? MatchingDetails { get; }
+    public DateTimeOffset? EffectiveFrom { get; }
 
     public RegistrationReportPage(IEnumerable<RegistrationReportRow> rows, IEnumerable<RegistrationReportHour> hours,
-        IEnumerable<string> availableReasons, bool hasMore, string source, long? evictedDetails = null, bool canSearchContacts = false)
+        IEnumerable<string> availableReasons, bool hasMore, string source, long? evictedDetails = null, bool canSearchContacts = false, long? matchingDetails = null, DateTimeOffset? effectiveFrom = null)
     {
         Rows = Array.AsReadOnly(rows.ToArray()); Hours = Array.AsReadOnly(hours.ToArray());
         AvailableReasons = Array.AsReadOnly(availableReasons.ToArray()); HasMore = hasMore;
         Source = source; EvictedDetails = evictedDetails; CanSearchContacts = canSearchContacts;
+        MatchingDetails = matchingDetails; EffectiveFrom = effectiveFrom;
     }
 }
 

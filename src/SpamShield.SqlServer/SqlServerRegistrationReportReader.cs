@@ -39,12 +39,32 @@ public sealed class SqlServerRegistrationReportReader : IRegistrationReportReade
         if (connection.State != ConnectionState.Closed) throw new InvalidOperationException("Use fresh closed connections.");
         await connection.OpenAsync(ct).ConfigureAwait(false);
 
+        if (query.AllRetained)
+        {
+            using var first = Command(connection, query, @"
+SELECT MIN(HourUtc) FROM dbo.SpamShieldRegistrationHourly
+WHERE DeploymentId=@deployment AND Scope=@scope AND HourUtc>=@from AND HourUtc<@until;");
+            var firstHour = await first.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            query = query.ResolveRetainedRange(firstHour is DateTime time ? Utc(time) : null);
+        }
+        // Calendar buckets are UTC. Only a constant expression selected from the
+        // validated enum enters SQL; no caller-provided expression or identifier.
+        string bucket = query.EffectiveInterval switch
+        {
+            RegistrationReportInterval.Hourly => "HourUtc",
+            RegistrationReportInterval.Daily => "CONVERT(date,HourUtc)",
+            RegistrationReportInterval.Weekly => "DATEADD(day,-(DATEDIFF(day,CONVERT(date,'19000101'),HourUtc)%7),CONVERT(date,HourUtc))",
+            RegistrationReportInterval.Monthly => "DATEFROMPARTS(YEAR(HourUtc),MONTH(HourUtc),1)",
+            RegistrationReportInterval.Yearly => "DATEFROMPARTS(YEAR(HourUtc),1,1)",
+            _ => throw new InvalidOperationException("Invalid reporting interval.")
+        };
         var hours = new List<RegistrationReportHour>();
         using (var command = Command(connection, query, @"
-SELECT HourUtc, Outcome, SUM(AttemptCount)
+SELECT BucketUtc, Outcome, SUM(AttemptCount)
+FROM (SELECT " + bucket + @" AS BucketUtc, Outcome, AttemptCount
 FROM dbo.SpamShieldRegistrationHourly
-WHERE DeploymentId=@deployment AND Scope=@scope AND HourUtc>=@from AND HourUtc<@until
-GROUP BY HourUtc, Outcome ORDER BY HourUtc, Outcome;"))
+WHERE DeploymentId=@deployment AND Scope=@scope AND HourUtc>=@from AND HourUtc<@until) h
+GROUP BY BucketUtc, Outcome ORDER BY BucketUtc, Outcome;"))
         using (var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
         {
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -65,19 +85,27 @@ AND (@outcome IS NULL OR Outcome=@outcome) ORDER BY Reason;"))
 AND EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationFinding f
 WHERE f.DeploymentId=e.DeploymentId AND f.Scope=e.Scope AND f.AttemptId=e.AttemptId AND f.Reason IN (" +
             string.Join(",", Enumerable.Range(0, query.Reasons.Count).Select(i => "@reason" + i)) + "))";
+        string filter = @"
+ FROM dbo.SpamShieldRegistrationEvent e
+ WHERE e.DeploymentId=@deployment AND e.Scope=@scope AND e.HasDetail=1
+ AND e.EventUtc>=@from AND e.EventUtc<@until AND (@outcome IS NULL OR e.Outcome=@outcome)
+ AND (@minRisk IS NULL OR e.RiskScore>=@minRisk) AND (@maxRisk IS NULL OR e.RiskScore<=@maxRisk)
+ AND (@email IS NULL OR e.MaskedEmail=@email)
+ AND (@phone IS NULL OR e.MaskedPhone=@phone OR e.MaskedCell=@phone)" + reasonClause;
+        long matching;
+        using (var count = Command(connection, query, "SELECT COUNT_BIG(*) FROM (SELECT TOP (@cap) 1 AS item" + filter + ") counted;"))
+        {
+            Add(count, "@cap", DbType.Int32, RegistrationReportQuery.MaxCount);
+            AddFilters(count);
+            matching = (long)(await count.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L);
+        }
         using var details = Command(connection, query, @"
 WITH selected AS (
  SELECT e.AttemptId,e.DeploymentId,e.Scope,e.EventUtc,e.Outcome,e.RiskScore,e.Recommendation,e.DetectorDecision,e.Mode,
  e.VerificationAdmission,e.Completion,e.BudgetDimension,e.PolicyVersion,
  CASE WHEN @contacts=1 THEN e.MaskedEmail END AS Email,
  CASE WHEN @contacts=1 THEN e.MaskedPhone END AS Phone,
- CASE WHEN @contacts=1 THEN e.MaskedCell END AS Cell
- FROM dbo.SpamShieldRegistrationEvent e
- WHERE e.DeploymentId=@deployment AND e.Scope=@scope AND e.HasDetail=1
- AND e.EventUtc>=@from AND e.EventUtc<@until AND (@outcome IS NULL OR e.Outcome=@outcome)
- AND (@minRisk IS NULL OR e.RiskScore>=@minRisk) AND (@maxRisk IS NULL OR e.RiskScore<=@maxRisk)
- AND (@email IS NULL OR e.MaskedEmail=@email)
- AND (@phone IS NULL OR e.MaskedPhone=@phone OR e.MaskedCell=@phone)" + reasonClause + @"
+ CASE WHEN @contacts=1 THEN e.MaskedCell END AS Cell" + filter + @"
  ORDER BY e.EventUtc DESC,e.AttemptId ASC OFFSET @offset ROWS FETCH NEXT @take ROWS ONLY
 )
 SELECT p.AttemptId,p.EventUtc,p.Outcome,p.Email,p.Phone,p.Cell,p.RiskScore,p.Recommendation,p.DetectorDecision,p.Mode,
@@ -86,13 +114,18 @@ FROM selected p LEFT JOIN dbo.SpamShieldRegistrationFinding f
 ON f.DeploymentId=p.DeploymentId AND f.Scope=p.Scope AND f.AttemptId=p.AttemptId
 ORDER BY p.EventUtc DESC,p.AttemptId ASC,f.Reason;");
         Add(details, "@contacts", DbType.Boolean, _includeMaskedContacts);
-        Add(details, "@minRisk", DbType.Int32, query.MinimumRisk);
-        Add(details, "@maxRisk", DbType.Int32, query.MaximumRisk);
-        Add(details, "@email", DbType.String, query.EmailDomain == null ? null : "***@" + query.EmailDomain, 320);
-        Add(details, "@phone", DbType.String, query.PhoneLastFour == null ? null : "***" + query.PhoneLastFour, 40);
+        AddFilters(details);
         Add(details, "@offset", DbType.Int32, query.Offset);
         Add(details, "@take", DbType.Int32, query.PageSize + 1);
-        for (int i = 0; i < query.Reasons.Count; i++) Add(details, "@reason" + i, DbType.AnsiString, query.Reasons[i], 64);
+
+        void AddFilters(DbCommand command)
+        {
+            Add(command, "@minRisk", DbType.Int32, query.MinimumRisk);
+            Add(command, "@maxRisk", DbType.Int32, query.MaximumRisk);
+            Add(command, "@email", DbType.String, query.EmailDomain == null ? null : "***@" + query.EmailDomain, 320);
+            Add(command, "@phone", DbType.String, query.PhoneLastFour == null ? null : "***" + query.PhoneLastFour, 40);
+            for (int i = 0; i < query.Reasons.Count; i++) Add(command, "@reason" + i, DbType.AnsiString, query.Reasons[i], 64);
+        }
 
         var rows = new List<RegistrationReportRow>();
         using (var reader = await details.ExecuteReaderAsync(ct).ConfigureAwait(false))
@@ -127,7 +160,7 @@ ORDER BY p.EventUtc DESC,p.AttemptId ASC,f.Reason;");
         }
         return new RegistrationReportPage(rows.Take(query.PageSize), hours, reasons,
             rows.Count > query.PageSize && query.Offset + query.PageSize <= RegistrationReportQuery.MaxOffset,
-            "SQL reporting", canSearchContacts: _includeMaskedContacts);
+            "SQL reporting", canSearchContacts: _includeMaskedContacts, matchingDetails: matching, effectiveFrom: query.From);
     }
 
     private DbCommand Command(DbConnection connection, RegistrationReportQuery query, string sql)

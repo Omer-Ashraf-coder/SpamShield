@@ -146,6 +146,12 @@ public sealed class RegistrationAudit : IRegistrationReportReader
 
     internal static RegistrationReportPage QuerySnapshot(AuditSnapshot snapshot, RegistrationReportQuery query)
     {
+        if (query.AllRetained)
+        {
+            var first = snapshot.Hours.Where(h => h.Hour >= query.From && h.Hour < query.Until)
+                .OrderBy(h => h.Hour).FirstOrDefault();
+            query = query.ResolveRetainedRange(first?.Hour);
+        }
         var inRange = snapshot.Recent.Where(e => e.Time >= query.From && e.Time < query.Until &&
             (query.Outcome == null || ReportOutcome(e.Outcome) == query.Outcome) && e.Outcome != AuditOutcome.RateLimited).ToArray();
         var reasons = inRange.SelectMany(e => e.Findings.Select(f => f.Code)).Distinct(StringComparer.Ordinal)
@@ -156,13 +162,18 @@ public sealed class RegistrationAudit : IRegistrationReportReader
             (!query.MaximumRisk.HasValue || e.RiskScore <= query.MaximumRisk) &&
             (query.EmailDomain == null || e.Email.EndsWith("@" + query.EmailDomain, StringComparison.OrdinalIgnoreCase)) &&
             (query.PhoneLastFour == null || EndsWithPhone(e.Phone, query.PhoneLastFour) || EndsWithPhone(e.Cell, query.PhoneLastFour)))
-            .OrderByDescending(e => e.Time).ThenBy(e => e.AttemptId).Skip(query.Offset).Take(query.PageSize + 1).ToArray();
-        var rows = matches.Take(query.PageSize).Select(e => new RegistrationReportRow(e.AttemptId, e.Time, ReportOutcome(e.Outcome),
+            .OrderByDescending(e => e.Time).ThenBy(e => e.AttemptId).ToArray();
+        var rows = matches.Skip(query.Offset).Take(query.PageSize).Select(e => new RegistrationReportRow(e.AttemptId, e.Time, ReportOutcome(e.Outcome),
             e.Email, e.Phone, e.Cell, e.RiskScore, e.Recommendation?.ToString(), e.DetectorDecision, e.Mode,
             e.VerificationAdmission, "Unknown", e.BudgetDimension, 0, e.Findings));
-        return new RegistrationReportPage(rows, snapshot.Hours.Where(h => h.Hour >= query.From && h.Hour < query.Until),
-            reasons, matches.Length > query.PageSize && query.Offset + query.PageSize <= RegistrationReportQuery.MaxOffset,
-            "Local memory", snapshot.Evicted, canSearchContacts: true);
+        var hours = snapshot.Hours.Where(h => h.Hour >= query.From && h.Hour < query.Until)
+            .GroupBy(h => (Bucket: RegistrationReportQuery.BucketStart(h.Hour, query.EffectiveInterval), h.Outcome))
+            .Select(g => new RegistrationReportHour(g.Key.Bucket, g.Key.Outcome,
+                g.Aggregate(0L, (sum, h) => h.Attempts > long.MaxValue - sum ? long.MaxValue : sum + h.Attempts)));
+        return new RegistrationReportPage(rows, hours,
+            reasons, matches.Length > query.Offset + query.PageSize && query.Offset + query.PageSize <= RegistrationReportQuery.MaxOffset,
+            "Local memory", snapshot.Evicted, canSearchContacts: true,
+            matchingDetails: Math.Min(matches.Length, RegistrationReportQuery.MaxCount), effectiveFrom: query.From);
     }
 
     private static bool EndsWithPhone(string value, string suffix)

@@ -193,7 +193,7 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
     var firstPage = await hiddenReader.ReadAsync(new RegistrationReportQuery(from, until, pageSize: 1));
     Require(firstPage.Rows.Count == 1 && firstPage.Rows[0].AttemptId == acceptedId && firstPage.HasMore &&
         firstPage.Rows[0].Email == null && firstPage.Rows[0].Findings.Count == dashboardRisk.Findings.Count &&
-        firstPage.Hours.Sum(h => h.Attempts) == 52 && !firstPage.CanSearchContacts,
+        firstPage.Hours.Sum(h => h.Attempts) == 52 && firstPage.MatchingDetails == 2 && !firstPage.CanSearchContacts,
         "Dashboard pagination, privacy, reason grouping or scoped totals failed.");
     var secondPage = await hiddenReader.ReadAsync(new RegistrationReportQuery(from, until, pageSize: 1, offset: 1));
     Require(secondPage.Rows.Count == 1 && secondPage.Rows[0].Outcome == RegistrationOutcome.Blocked && !secondPage.HasMore,
@@ -205,11 +205,20 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
         filteredPage.Rows[0].Email == "***@yopmail.com" && filteredPage.Rows[0].Cell == "***5679" &&
         filteredPage.Rows[0].Recommendation == "Reject" && filteredPage.Rows[0].DetectorDecision == "Allow" &&
         filteredPage.Rows[0].Mode == "Monitor" && filteredPage.Rows[0].Findings.Count == dashboardRisk.Findings.Count &&
-        filteredPage.AvailableReasons.Contains("DisposableEmailDomain") && filteredPage.Hours.Sum(h => h.Attempts) == 52,
+        filteredPage.AvailableReasons.Contains("DisposableEmailDomain") && filteredPage.MatchingDetails == 1 && filteredPage.Hours.Sum(h => h.Attempts) == 52,
         "Dashboard multi-reason, contact, risk, recommendation or independent hourly filters failed.");
     var emptyPage = await maskedReader.ReadAsync(new RegistrationReportQuery(from, until, RegistrationOutcome.Held));
     Require(emptyPage.Rows.Count == 0 && emptyPage.Hours.Sum(h => h.Attempts) == 52,
         "Dashboard leaked outside deployment or scope.");
+    foreach (var interval in new[] { RegistrationReportInterval.Daily, RegistrationReportInterval.Weekly,
+        RegistrationReportInterval.Monthly, RegistrationReportInterval.Yearly })
+    {
+        var groupedQuery = new RegistrationReportQuery(from, until, interval: interval);
+        var grouped = await hiddenReader.ReadAsync(groupedQuery);
+        Require(grouped.Hours.Sum(h => h.Attempts) == 52 && grouped.MatchingDetails == 2 &&
+            grouped.Hours.All(h => groupedQuery.Buckets().Contains(h.Hour)),
+            "Calendar aggregation or scoped matching count failed.");
+    }
     Console.WriteLine("SQL read-only dashboard scope, filters, masked contacts and pagination checks passed.");
 
     // Retention is explicitly installed and invoked only in this disposable database.
@@ -300,6 +309,12 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='ret
         .ReadAsync(new RegistrationReportQuery(historicalHour.AddHours(-1), historicalHour.AddHours(2)));
     Require(historical.Rows.Count == 0 && historical.Hours.Sum(h => h.Attempts) == 3,
         "Dashboard lost historical hourly totals when details expired.");
+    var maxEnd = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(1);
+    var maxHistory = await new SqlServerRegistrationReportReader(Connect, "retention-test", "tenant-a")
+        .ReadAsync(new RegistrationReportQuery(maxEnd.AddMonths(-60), maxEnd, allRetained: true));
+    Require(maxHistory.EffectiveFrom.HasValue && maxHistory.EffectiveFrom.Value < maxEnd.AddMonths(-11) &&
+        maxHistory.Hours.Sum(h => h.Attempts) == 5 && maxHistory.MatchingDetails == 1,
+        "Max reporting lost retained history or exposed another deployment.");
     Console.WriteLine("SQL reporting maintenance, least privilege, bounded expiry and stale replay checks passed.");
 
     await SqlServerSmokeProbe.RunAsync(Connect, "test-snapshot");
