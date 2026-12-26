@@ -38,10 +38,13 @@ public sealed class InMemoryVelocityStore : IVelocityStore
 
     private readonly object _gate = new object();
     private readonly Dictionary<string, Entry> _entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
+    // Separate bounded overflow history preserves the exact keys already tracked.
+    private readonly Dictionary<string, Entry> _overflow = new Dictionary<string, Entry>(StringComparer.Ordinal);
     private readonly byte[] _key = new byte[32];
     private readonly TimeSpan _window;
     private readonly int _capacity;
     private readonly int _ipv6PrefixLength;
+    private readonly int _overflowCapacity;
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
 
     public InMemoryVelocityStore(TimeSpan window, int capacity) : this(window, capacity, 64) { }
@@ -54,6 +57,7 @@ public sealed class InMemoryVelocityStore : IVelocityStore
             throw new ArgumentOutOfRangeException(nameof(capacity));
         _window = window;
         _capacity = capacity;
+        _overflowCapacity = Math.Max(1, capacity / 4);
         _ipv6PrefixLength = NetworkIdentity.ValidatePrefix(ipv6PrefixLength);
         using var rng = RandomNumberGenerator.Create();
         rng.GetBytes(_key);
@@ -66,18 +70,14 @@ public sealed class InMemoryVelocityStore : IVelocityStore
         if (ip is null) throw new ArgumentNullException(nameof(ip));
 
         ip = NetworkIdentity.ForBudget(ip, _ipv6PrefixLength);
-        string digest;
-        using (var hmac = new HMACSHA256(_key))
-            digest = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(scope.Length + ":" + scope + ":" + ip)));
+        var digest = Digest(scope, ip);
 
         lock (_gate)
         {
             if (now >= _nextSweep)
             {
-                var expired = new List<string>();
-                foreach (var entry in _entries)
-                    if (entry.Value.Expires <= now) expired.Add(entry.Key);
-                foreach (var key in expired) _entries.Remove(key);
+                Sweep(_entries, now);
+                Sweep(_overflow, now);
                 _nextSweep = now + (_window < TimeSpan.FromMinutes(1) ? _window : TimeSpan.FromMinutes(1));
             }
 
@@ -88,9 +88,45 @@ public sealed class InMemoryVelocityStore : IVelocityStore
                 return new VelocityObservation(VelocityStatus.Available, existing.Count);
             }
             if (_entries.Count >= _capacity)
-                return new VelocityObservation(VelocityStatus.CapacityReached, 0);
+            {
+                var network = CoarseNetwork(ip);
+                var key = Digest(scope, network);
+                if (_overflow.TryGetValue(key, out var overflow))
+                {
+                    if (overflow.Expires <= now) _overflow[key] = overflow = new Entry(now + _window);
+                    else if (overflow.Count < int.MaxValue) overflow.Count++;
+                    return new VelocityObservation(VelocityStatus.CapacityReached, overflow.Count);
+                }
+                if (_overflow.Count >= _overflowCapacity)
+                    return new VelocityObservation(VelocityStatus.CapacityReached, 0);
+                _overflow.Add(key, new Entry(now + _window));
+                return new VelocityObservation(VelocityStatus.CapacityReached, 1);
+            }
             _entries.Add(digest, new Entry(now + _window));
             return new VelocityObservation(VelocityStatus.Available, 1);
         }
+    }
+
+    private string Digest(string scope, IPAddress ip)
+    {
+        using var hmac = new HMACSHA256(_key);
+        return Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(scope.Length + ":" + scope + ":" + ip)));
+    }
+
+    private static IPAddress CoarseNetwork(IPAddress ip)
+    {
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            return NetworkIdentity.ForBudget(ip, 48);
+        var bytes = ip.GetAddressBytes();
+        bytes[3] = 0;
+        return new IPAddress(bytes);
+    }
+
+    private static void Sweep(Dictionary<string, Entry> entries, DateTimeOffset now)
+    {
+        var expired = new List<string>();
+        foreach (var entry in entries)
+            if (entry.Value.Expires <= now) expired.Add(entry.Key);
+        foreach (var key in expired) entries.Remove(key);
     }
 }

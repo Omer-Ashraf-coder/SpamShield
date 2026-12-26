@@ -96,6 +96,10 @@ public sealed class ShieldOptions
     public TimeSpan VelocityWindow { get; set; } = TimeSpan.FromMinutes(5);
     public int Ipv6PrefixLength { get; set; } = 64;
     public int MaxTrackedIps { get; set; } = 10_000;
+    /// <summary>Opt in only if the host has a usable review or challenge path. Capacity alone is a diagnostic by default.</summary>
+    public bool ReviewOnVelocityCapacity { get; set; }
+    /// <summary>Review threshold for a coarse overflow network; zero disables overflow-based review.</summary>
+    public int OverflowRegistrationsPerWindow { get; set; } = 100;
     public TimeSpan RecentDomainAge { get; set; } = TimeSpan.FromDays(14);
     public IEnumerable<string> AdditionalDisposableDomains { get; set; } = Array.Empty<string>();
     public IEnumerable<string> AllowedDisposableDomains { get; set; } = Array.Empty<string>();

@@ -17,6 +17,8 @@ public sealed class SpamDetector
     private readonly bool _rejectDisposable;
     private readonly int _reviewThreshold;
     private readonly int _velocityThreshold;
+    private readonly int _overflowThreshold;
+    private readonly bool _reviewOnCapacity;
     private readonly int _ipv6PrefixLength;
     private readonly TimeSpan _recentDomainAge;
     private readonly DomainCatalog _domains;
@@ -34,6 +36,8 @@ public sealed class SpamDetector
             throw new ArgumentOutOfRangeException(nameof(options.ReviewThreshold));
         if (options.RegistrationsPerWindow < 1)
             throw new ArgumentOutOfRangeException(nameof(options.RegistrationsPerWindow));
+        if (options.OverflowRegistrationsPerWindow < 0)
+            throw new ArgumentOutOfRangeException(nameof(options.OverflowRegistrationsPerWindow));
         if (options.RecentDomainAge < TimeSpan.Zero || options.RecentDomainAge > TimeSpan.FromDays(365))
             throw new ArgumentOutOfRangeException(nameof(options.RecentDomainAge));
 
@@ -44,6 +48,8 @@ public sealed class SpamDetector
         _rejectDisposable = options.RejectKnownDisposableDomains;
         _reviewThreshold = options.ReviewThreshold;
         _velocityThreshold = options.RegistrationsPerWindow;
+        _overflowThreshold = options.OverflowRegistrationsPerWindow;
+        _reviewOnCapacity = options.ReviewOnVelocityCapacity;
         _ipv6PrefixLength = NetworkIdentity.ValidatePrefix(options.Ipv6PrefixLength);
         _recentDomainAge = options.RecentDomainAge;
         _domains = new DomainCatalog(options);
@@ -185,7 +191,11 @@ public sealed class SpamDetector
                 findings.Add(new Finding(ReasonCode.WatchedIpAddress, 35));
             var observation = _history.Record(registration.Scope, NetworkIdentity.ForBudget(ip, _ipv6PrefixLength), now);
             if (observation.Status == VelocityStatus.CapacityReached)
+            {
                 findings.Add(new Finding(ReasonCode.HistoryCapacityReached, 0));
+                if (_overflowThreshold > 0 && observation.Count >= _overflowThreshold)
+                    findings.Add(new Finding(ReasonCode.RegistrationVelocity, 40));
+            }
             else if (observation.Count >= _velocityThreshold)
                 findings.Add(new Finding(ReasonCode.RegistrationVelocity, 40));
         }
@@ -197,7 +207,7 @@ public sealed class SpamDetector
         int score = Math.Min(100, findings.Sum(f => f.Score));
         // Weak signals never add up to a hard rejection. That requires an explicit hard rule.
         var recommendation = findings.Any(f => f.HardReject) ? SpamDecision.Reject
-            : score >= _reviewThreshold || findings.Any(f => f.Code == ReasonCode.HistoryCapacityReached)
+            : score >= _reviewThreshold || (_reviewOnCapacity && findings.Any(f => f.Code == ReasonCode.HistoryCapacityReached))
                 ? SpamDecision.Review : SpamDecision.Allow;
         return new DetectionResult(recommendation, _mode, score, findings.AsReadOnly());
     }

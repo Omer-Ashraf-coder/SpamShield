@@ -48,13 +48,43 @@ public sealed class VelocityTests
     }
 
     [Fact]
-    public void CapacityRequiresReviewWithoutFabricatingAbuse()
+    public void CapacityAloneDoesNotHoldNewVisitor()
     {
         var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, MaxTrackedIps = 1 });
         detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: Ip));
         var result = detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("192.0.2.11")));
-        Assert.Equal(SpamDecision.Review, result.Decision);
+        Assert.Equal(SpamDecision.Allow, result.Decision);
         Assert.Equal(0, result.RiskScore);
         Assert.Contains(result.Findings, f => f.Code == ReasonCode.HistoryCapacityReached);
+    }
+
+    [Fact]
+    public void OverflowCountsWithinNetworkWithoutEvictingTrackedKeys()
+    {
+        var store = new InMemoryVelocityStore(TimeSpan.FromMinutes(1), 4);
+        for (int n = 1; n <= 4; n++) store.Record("a", IPAddress.Parse($"192.0.2.{n}"), Now);
+        Assert.Equal(1, store.Record("a", IPAddress.Parse("198.51.100.1"), Now).Count);
+        Assert.Equal(2, store.Record("a", IPAddress.Parse("198.51.100.2"), Now).Count);
+        Assert.Equal(0, store.Record("b", IPAddress.Parse("198.51.100.2"), Now).Count);
+        Assert.Equal(2, store.Record("a", IPAddress.Parse("192.0.2.1"), Now).Count);
+        Assert.Equal(VelocityStatus.Available, store.Record("b", IPAddress.Parse("198.51.100.2"), Now.AddMinutes(1)).Status);
+    }
+
+    [Fact]
+    public void CapacityCanUseExplicitReviewPolicy()
+    {
+        var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, MaxTrackedIps = 1, ReviewOnVelocityCapacity = true });
+        detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: Ip));
+        Assert.Equal(SpamDecision.Review, detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("198.51.100.1"))).Decision);
+    }
+
+    [Fact]
+    public void OverflowVelocityAndHardRulesStillApply()
+    {
+        var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, MaxTrackedIps = 1, OverflowRegistrationsPerWindow = 2 });
+        detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: Ip));
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("198.51.100.1"))).Decision);
+        Assert.Equal(SpamDecision.Review, detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("198.51.100.2"))).Decision);
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("invalid", trustedClientIp: IPAddress.Parse("203.0.113.1"))).Decision);
     }
 }
