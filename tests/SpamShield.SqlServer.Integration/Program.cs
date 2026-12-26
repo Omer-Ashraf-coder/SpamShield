@@ -84,7 +84,7 @@ VALUES ('test-replay',0,20),('test-replay-bounded',0,1);");
 
     var configuredReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
     {
-        Enabled = true, DeploymentId = "configured-reporting", IncludeMaskedContacts = true
+        Enabled = true, DeploymentId = "configured-reporting", IncludeMaskedContacts = true, RateLimitAggregationSeconds = 300
     }, name => name == "SpamShield" ? connectionString : null, SqlClientFactory.Instance);
     try
     {
@@ -119,12 +119,18 @@ REVERT;");
         var context = new RegistrationContext("private@example.org", "2145557061", scope: "tenant-a");
         Require(configuredReporting.Capture(Guid.NewGuid(), context.Scope, DateTimeOffset.UtcNow,
             RegistrationOutcome.Allowed, context) == ReportingCaptureStatus.Queued, "Configured reporting did not enqueue.");
+        var limitedTime = DateTimeOffset.UtcNow;
+        for (int i = 0; i < 10; i++)
+            Require(configuredReporting.CaptureRateLimited("tenant-a", limitedTime) == ReportingCaptureStatus.Queued,
+                "Rate-limit reporting did not aggregate.");
     }
     finally
     {
         await configuredReporting.DisposeAsync();
     }
-    Require(configuredReporting.GetCounters() == new ReportingCounters(1, 0, 0, 0), "Configured reporting did not drain successfully.");
+    Require(configuredReporting.GetCounters() == new ReportingCounters(2, 0, 0, 0), "Configured reporting did not drain successfully.");
+    Require(configuredReporting.GetAttemptCounters() == new ReportingAttemptCounters(11, 0, 0, 0),
+        "Weighted reporting counters did not drain successfully.");
     using (var connection = Connect())
     {
         await connection.OpenAsync();
@@ -132,6 +138,12 @@ REVERT;");
         query.CommandText = @"SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent
 WHERE DeploymentId='configured-reporting' AND Scope='tenant-a' AND MaskedEmail='***@example.org' AND MaskedPhone='***7061';";
         Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Reporting configuration did not preserve masked contact opt-in.");
+        query.CommandText = @"SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='configured-reporting'
+AND Scope='tenant-a' AND Outcome='RateLimited' AND HasDetail=0 AND RepresentedAttempts=10 AND MaskedEmail IS NULL;";
+        Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Rate limits were not stored as one detail-free receipt.");
+        query.CommandText = @"SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='configured-reporting'
+AND Scope='tenant-a' AND Outcome='RateLimited';";
+        Require(Convert.ToInt64(await query.ExecuteScalarAsync()) == 10, "Aggregated rate-limit totals were incorrect.");
     }
     Console.WriteLine("Configured reporting, explicit SQL roles and read-only readiness checks passed.");
     var reporting = new SqlServerRegistrationEventSink(Connect, "reporting-test");

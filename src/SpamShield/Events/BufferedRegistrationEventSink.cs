@@ -22,6 +22,9 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
     private long _dropped;
     private long _failed;
     private long _written;
+    private long _droppedAttempts;
+    private long _failedAttempts;
+    private long _writtenAttempts;
 
     public BufferedRegistrationEventSink(IRegistrationEventSink sink, int capacity = 1024, TimeSpan? writeTimeout = null)
         : this(sink, capacity, writeTimeout, null) { }
@@ -43,6 +46,10 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
     public long Dropped => Interlocked.Read(ref _dropped);
     public long Failed => Interlocked.Read(ref _failed);
     public long Written => Interlocked.Read(ref _written);
+    // A rate-limit receipt can represent many attempts. Observe both dimensions.
+    public long DroppedAttempts => Interlocked.Read(ref _droppedAttempts);
+    public long FailedAttempts => Interlocked.Read(ref _failedAttempts);
+    public long WrittenAttempts => Interlocked.Read(ref _writtenAttempts);
 
     /// <summary>False means reporting was dropped, NOT that admission was denied.</summary>
     public bool TryEnqueue(RegistrationEvent entry)
@@ -55,6 +62,7 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
             if (_closed || queue.Count >= limit)
             {
                 Interlocked.Increment(ref _dropped);
+                Interlocked.Add(ref _droppedAttempts, entry.RepresentedAttempts);
                 return false;
             }
             queue.Enqueue(entry);
@@ -75,6 +83,10 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
                 if (_shutdown.IsCancellationRequested)
                 {
                     Interlocked.Add(ref _dropped, _queue.Count + _limited.Count);
+                    long attempts = 0;
+                    foreach (var abandoned in _queue) attempts += abandoned.RepresentedAttempts;
+                    foreach (var abandoned in _limited) attempts += abandoned.RepresentedAttempts;
+                    Interlocked.Add(ref _droppedAttempts, attempts);
                     _queue.Clear();
                     _limited.Clear();
                     return;
@@ -88,11 +100,13 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
                 timeout.CancelAfter(_writeTimeout);
                 await _sink.RecordAsync(entry, timeout.Token).ConfigureAwait(false);
                 Interlocked.Increment(ref _written);
+                Interlocked.Add(ref _writtenAttempts, entry.RepresentedAttempts);
             }
             catch (Exception)
             {
                 // No exception payloads or contact data in reporting diagnostics.
                 Interlocked.Increment(ref _failed);
+                Interlocked.Add(ref _failedAttempts, entry.RepresentedAttempts);
             }
         }
     }
