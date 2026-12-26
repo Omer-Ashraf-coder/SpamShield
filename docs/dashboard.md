@@ -89,3 +89,5 @@ Call `Record` exactly once per observed attempt for the actual outcome; do not c
 - **Needs review:** suspicious or uncertain input was held for further verification/review; not an outright hard rejection.
 - **Email not sent:** the verification guard denied email dispatch (for example, too many requests, a previous permanent bounce, or unavailable state), even if the contact passed detector checks.
 - **Rate limited:** the HTTP endpoint withheld a request before normal processing.
+
+The registration-event infrastructure PR prepares an optional independent SQL reporting sink. Its process-local audit retains allowed attempts in a separate bounded outcome queue, but the existing visible dashboard still excludes them pending the read-only UI redesign. See [registration events](registration-events.md) for the reporting contracts, retention, privacy and integration limits.
