@@ -15,6 +15,33 @@ public sealed class DetectorPolicyTests
         new(Scope, version, policy, "staff-1", DateTimeOffset.UnixEpoch.AddDays(1));
 
     [Fact]
+    public void DisplayedDefaultsFollowTheActualHostAndActiveThreshold()
+    {
+        var defaults = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce });
+        Assert.Equal(35, defaults.DefaultReviewThreshold);
+        Assert.Equal(RuleAction.Block, defaults.GetDefaultRule(ReasonCode.DisposableEmailDomain).Action);
+        Assert.Equal(65, defaults.GetDefaultRule(ReasonCode.DisposableEmailDomain).Score);
+        var custom = new SpamDetector(new ShieldOptions
+        {
+            Mode = ShieldMode.Monitor, ReviewThreshold = 61, RejectKnownDisposableDomains = false
+        });
+        Assert.Equal(ShieldMode.Monitor, custom.Mode);
+        Assert.Equal(61, custom.DefaultReviewThreshold);
+        Assert.Equal(RuleAction.Score, custom.GetDefaultRule(ReasonCode.DisposableEmailDomain).Action);
+        Assert.Equal(61, custom.GetDefaultRule(ReasonCode.Nanp555Exchange).Score);
+        Assert.Equal(72, custom.GetDefaultRule(ReasonCode.Nanp555Exchange, new DetectorPolicy(72)).Score);
+        foreach (var reason in DetectorPolicy.EditableReasons)
+            Assert.Equal(reason, custom.GetDefaultRule(reason).Reason);
+        var result = custom.Analyze(Context(phone: "+12025552345"));
+        foreach (var finding in result.Findings.Where(f => DetectorPolicy.CanEdit(f.Code)))
+        {
+            var rule = custom.GetDefaultRule(finding.Code);
+            Assert.Equal(rule.Score, finding.Score);
+            Assert.Equal(rule.Action == RuleAction.Block, finding.HardReject);
+        }
+    }
+
+    [Fact]
     public void DefaultRevisionPreservesExistingDecisionsAndHostMode()
     {
         var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce });

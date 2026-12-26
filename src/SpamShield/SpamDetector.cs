@@ -64,6 +64,31 @@ public sealed class SpamDetector
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
+    /// <summary>The immutable host settings used when no scoped override is present.</summary>
+    public ShieldMode Mode => _mode;
+    public int DefaultReviewThreshold => _reviewThreshold;
+
+    /// <summary>Describe an editable rule's host baseline without evaluating a registration.
+    /// Phone uncertainty points follow the active review threshold and share one maximum contribution.</summary>
+    public RuleOverride GetDefaultRule(ReasonCode reason, DetectorPolicy? policy = null)
+        => new RuleOverride(reason,
+            reason == ReasonCode.DisposableEmailDomain && _rejectDisposable ? RuleAction.Block : RuleAction.Score,
+            IsUncertainPhone(reason) ? policy?.ReviewThreshold ?? _reviewThreshold : DefaultPoints(reason));
+
+    private static bool IsUncertainPhone(ReasonCode reason) => reason is ReasonCode.Nanp555Exchange
+        or ReasonCode.PossibleNanp555Exchange or ReasonCode.UnrecognizedNationalFormat or ReasonCode.ImplausibleNumberPattern;
+
+    private int DefaultPoints(ReasonCode reason) => reason switch
+    {
+        ReasonCode.DisposableEmailDomain => 65,
+        ReasonCode.RecentlyRegisteredDomain => 20,
+        ReasonCode.RegistrationVelocity => 40,
+        ReasonCode.UnusualEmailSyntax or ReasonCode.RelatedWatchedDomain or ReasonCode.WatchedIpAddress
+            or ReasonCode.DomainExplicitlyRejectsMail or ReasonCode.DomainNotFound or ReasonCode.DomainHasNoMailRoute => 35,
+        _ when IsUncertainPhone(reason) => _reviewThreshold,
+        _ => throw new ArgumentOutOfRangeException(nameof(reason))
+    };
+
     private static IPAddress CanonicalIp(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
 
     public DetectionResult Analyze(RegistrationContext registration) => AnalyzeCore(registration, null);
@@ -164,14 +189,14 @@ public sealed class SpamDetector
         if (status == EmailStatus.Invalid)
             findings.Add(new Finding(ReasonCode.InvalidEmailFormat, 100, true));
         if (status == EmailStatus.Unusual)
-            findings.Add(new Finding(ReasonCode.UnusualEmailSyntax, 35));
+            findings.Add(new Finding(ReasonCode.UnusualEmailSyntax, DefaultPoints(ReasonCode.UnusualEmailSyntax)));
 
         if (domain != null)
         {
             if (_domains.IsDisposable(domain))
-                findings.Add(new Finding(ReasonCode.DisposableEmailDomain, 65, _rejectDisposable));
+                findings.Add(new Finding(ReasonCode.DisposableEmailDomain, DefaultPoints(ReasonCode.DisposableEmailDomain), _rejectDisposable));
             else if (_domains.IsRelated(domain))
-                findings.Add(new Finding(ReasonCode.RelatedWatchedDomain, 35));
+                findings.Add(new Finding(ReasonCode.RelatedWatchedDomain, DefaultPoints(ReasonCode.RelatedWatchedDomain)));
         }
 
         var phone = PhoneRules.Check(registration.Phone, _assumeNanp);
@@ -196,7 +221,7 @@ public sealed class SpamDetector
             };
             if (code.HasValue)
             {
-                findings.Add(new Finding(code.Value, countedUncertainPhone ? 0 : _reviewThreshold));
+                findings.Add(new Finding(code.Value, countedUncertainPhone ? 0 : DefaultPoints(code.Value)));
                 countedUncertainPhone = true;
             }
         }
@@ -211,18 +236,18 @@ public sealed class SpamDetector
     {
         if (domain == null) return;
         if (created.HasValue && created.Value <= now && now - created.Value < _recentDomainAge)
-            findings.Add(new Finding(ReasonCode.RecentlyRegisteredDomain, 20));
+            findings.Add(new Finding(ReasonCode.RecentlyRegisteredDomain, DefaultPoints(ReasonCode.RecentlyRegisteredDomain)));
         // DNS answers describe a domain, not a user's identity. Treat negative observations as review signals.
         switch (mailRouting)
         {
             case MailRoutingStatus.NullMx:
-                findings.Add(new Finding(ReasonCode.DomainExplicitlyRejectsMail, 35));
+                findings.Add(new Finding(ReasonCode.DomainExplicitlyRejectsMail, DefaultPoints(ReasonCode.DomainExplicitlyRejectsMail)));
                 break;
             case MailRoutingStatus.DomainNotFound:
-                findings.Add(new Finding(ReasonCode.DomainNotFound, 35));
+                findings.Add(new Finding(ReasonCode.DomainNotFound, DefaultPoints(ReasonCode.DomainNotFound)));
                 break;
             case MailRoutingStatus.NoMailRoute:
-                findings.Add(new Finding(ReasonCode.DomainHasNoMailRoute, 35));
+                findings.Add(new Finding(ReasonCode.DomainHasNoMailRoute, DefaultPoints(ReasonCode.DomainHasNoMailRoute)));
                 break;
         }
     }
@@ -236,16 +261,16 @@ public sealed class SpamDetector
         else
         {
             if (_watchedIps.Contains(ip.ToString()))
-                findings.Add(new Finding(ReasonCode.WatchedIpAddress, 35));
+                findings.Add(new Finding(ReasonCode.WatchedIpAddress, DefaultPoints(ReasonCode.WatchedIpAddress)));
             var observation = _history.Record(registration.Scope, NetworkIdentity.ForBudget(ip, _ipv6PrefixLength), now);
             if (observation.Status == VelocityStatus.CapacityReached)
             {
                 findings.Add(new Finding(ReasonCode.HistoryCapacityReached, 0));
                 if (_overflowThreshold > 0 && observation.Count >= _overflowThreshold)
-                    findings.Add(new Finding(ReasonCode.RegistrationVelocity, 40));
+                    findings.Add(new Finding(ReasonCode.RegistrationVelocity, DefaultPoints(ReasonCode.RegistrationVelocity)));
             }
             else if (observation.Count >= _velocityThreshold)
-                findings.Add(new Finding(ReasonCode.RegistrationVelocity, 40));
+                findings.Add(new Finding(ReasonCode.RegistrationVelocity, DefaultPoints(ReasonCode.RegistrationVelocity)));
         }
 
     }
@@ -260,8 +285,7 @@ public sealed class SpamDetector
             int bestPhoneScore = -1, bestPhoneIndex = -1;
             foreach (var finding in findings)
             {
-                bool uncertainPhone = finding.Code is ReasonCode.Nanp555Exchange or ReasonCode.PossibleNanp555Exchange
-                    or ReasonCode.UnrecognizedNationalFormat or ReasonCode.ImplausibleNumberPattern;
+                bool uncertainPhone = IsUncertainPhone(finding.Code);
                 int points = uncertainPhone ? threshold : finding.Score;
                 bool hard = finding.HardReject;
                 if (revision.Policy.Overrides.TryGetValue(finding.Code, out var rule))
