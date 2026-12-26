@@ -73,19 +73,21 @@ public sealed class RegistrationContext
 public sealed class DetectionResult
 {
     internal DetectionResult(SpamDecision recommendation, ShieldMode mode, int riskScore,
-        IReadOnlyList<Finding> findings)
+        IReadOnlyList<Finding> findings, long policyVersion = 0)
     {
         Recommendation = recommendation;
         Mode = mode;
         Decision = mode == ShieldMode.Monitor ? SpamDecision.Allow : recommendation;
         RiskScore = riskScore;
         Findings = findings;
+        PolicyVersion = policyVersion;
     }
 
     public ShieldMode Mode { get; }
     public SpamDecision Recommendation { get; }
     public SpamDecision Decision { get; }
     public int RiskScore { get; }
+    public long PolicyVersion { get; }
     public IReadOnlyList<Finding> Findings { get; }
 }
 

@@ -39,7 +39,10 @@ public sealed class RegistrationEvent
             (representedAttempts != 1 && (outcome != RegistrationOutcome.RateLimited || context != null || detection != null ||
                 verificationAdmission != VerificationAdmissionOutcome.NotAttempted || completion != RegistrationCompletion.Unknown || budgetDimension != null)))
             throw new ArgumentOutOfRangeException(nameof(representedAttempts));
-        PolicyVersion = policyVersion;
+        if (detection != null && detection.PolicyVersion != 0 &&
+            policyVersion != 0 && policyVersion != detection.PolicyVersion)
+            throw new ArgumentException("Policy version does not match the detector result.", nameof(policyVersion));
+        PolicyVersion = detection != null && detection.PolicyVersion != 0 ? detection.PolicyVersion : policyVersion;
         RepresentedAttempts = representedAttempts;
         AttemptId = attemptId;
         Scope = scope;

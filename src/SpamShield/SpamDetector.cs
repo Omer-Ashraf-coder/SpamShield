@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using SpamShield.Policies;
 
 namespace SpamShield;
 
@@ -65,21 +66,43 @@ public sealed class SpamDetector
 
     private static IPAddress CanonicalIp(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
 
-    public DetectionResult Analyze(RegistrationContext registration)
+    public DetectionResult Analyze(RegistrationContext registration) => AnalyzeCore(registration, null);
+
+    /// <summary>Use one trusted immutable scoped revision for the entire attempt. Velocity state stays on this detector.</summary>
+    public DetectionResult AnalyzeWithPolicy(RegistrationContext registration, DetectorPolicyRevision revision)
+    {
+        if (revision == null) throw new ArgumentNullException(nameof(revision));
+        return AnalyzeCore(registration, revision);
+    }
+
+    private DetectionResult AnalyzeCore(RegistrationContext registration, DetectorPolicyRevision? revision)
     {
         ValidateContext(registration);
+        ValidatePolicyScope(registration, revision);
         var now = _clock();
         var (findings, domain) = EvaluateLocal(registration);
         RecordSource(registration, findings, now);
         ApplyDomainEvidence(findings, domain, registration.DomainCreatedAt, MailRoutingStatus.Unknown, now);
-        return FinalizeResult(findings);
+        return FinalizeResult(findings, revision);
     }
 
     /// <summary>Optionally enrich a registration with domain-only information. Hard local failures skip the provider.</summary>
-    public async Task<DetectionResult> AnalyzeAsync(RegistrationContext registration,
-        IDomainIntelligenceProvider provider, CancellationToken cancellationToken = default)
+    public Task<DetectionResult> AnalyzeAsync(RegistrationContext registration,
+        IDomainIntelligenceProvider provider, CancellationToken cancellationToken = default) =>
+        AnalyzeAsyncCore(registration, provider, null, cancellationToken);
+
+    public Task<DetectionResult> AnalyzeAsyncWithPolicy(RegistrationContext registration,
+        IDomainIntelligenceProvider provider, DetectorPolicyRevision revision, CancellationToken cancellationToken = default)
+    {
+        if (revision == null) throw new ArgumentNullException(nameof(revision));
+        return AnalyzeAsyncCore(registration, provider, revision, cancellationToken);
+    }
+
+    private async Task<DetectionResult> AnalyzeAsyncCore(RegistrationContext registration,
+        IDomainIntelligenceProvider provider, DetectorPolicyRevision? revision, CancellationToken cancellationToken)
     {
         ValidateContext(registration);
+        ValidatePolicyScope(registration, revision);
         if (provider is null) throw new ArgumentNullException(nameof(provider));
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -87,7 +110,8 @@ public sealed class SpamDetector
         var (findings, domain) = EvaluateLocal(registration);
         RecordSource(registration, findings, now);
         var evidence = DomainIntelligenceResult.Unknown;
-        if (domain != null && !findings.Any(f => f.HardReject))
+        if (domain != null && !findings.Any(f => revision != null && revision.Policy.Overrides.TryGetValue(f.Code, out var rule)
+            ? rule.Action == RuleAction.Block : f.HardReject))
         {
             try
             {
@@ -115,7 +139,13 @@ public sealed class SpamDetector
 
         ApplyDomainEvidence(findings, domain, registration.DomainCreatedAt ?? evidence.DomainCreatedAt,
             evidence.MailRouting, now);
-        return FinalizeResult(findings);
+        return FinalizeResult(findings, revision);
+    }
+
+    private static void ValidatePolicyScope(RegistrationContext registration, DetectorPolicyRevision? revision)
+    {
+        if (revision != null && !string.Equals(revision.Scope, registration.Scope, StringComparison.Ordinal))
+            throw new ArgumentException("Detector policy scope mismatch.", nameof(revision));
     }
 
     private static void ValidateContext(RegistrationContext registration)
@@ -220,13 +250,48 @@ public sealed class SpamDetector
 
     }
 
-    private DetectionResult FinalizeResult(List<Finding> findings)
+    private DetectionResult FinalizeResult(List<Finding> findings, DetectorPolicyRevision? revision)
     {
+        int threshold = revision?.Policy.ReviewThreshold ?? _reviewThreshold;
+        bool forcedReview = false;
+        if (revision != null && (revision.Policy.Overrides.Count != 0 || revision.Policy.ReviewThreshold.HasValue))
+        {
+            var effective = new List<Finding>();
+            int bestPhoneScore = -1, bestPhoneIndex = -1;
+            foreach (var finding in findings)
+            {
+                bool uncertainPhone = finding.Code is ReasonCode.Nanp555Exchange or ReasonCode.PossibleNanp555Exchange
+                    or ReasonCode.UnrecognizedNationalFormat or ReasonCode.ImplausibleNumberPattern;
+                int points = uncertainPhone ? threshold : finding.Score;
+                bool hard = finding.HardReject;
+                if (revision.Policy.Overrides.TryGetValue(finding.Code, out var rule))
+                {
+                    if (rule.Action == RuleAction.Disabled) continue;
+                    points = rule.Score;
+                    hard = rule.Action == RuleAction.Block;
+                    forcedReview |= rule.Action == RuleAction.Review;
+                }
+                if (uncertainPhone)
+                {
+                    // Do not double count phone/cell uncertainty. Allocate only the largest eligible
+                    // contribution, while retaining every non-disabled reason and its explicit action.
+                    if (points > bestPhoneScore) { bestPhoneScore = points; bestPhoneIndex = effective.Count; }
+                    points = 0;
+                }
+                effective.Add(new Finding(finding.Code, points, hard));
+            }
+            if (bestPhoneIndex >= 0)
+            {
+                var best = effective[bestPhoneIndex];
+                effective[bestPhoneIndex] = new Finding(best.Code, bestPhoneScore, best.HardReject);
+            }
+            findings = effective;
+        }
         int score = Math.Min(100, findings.Sum(f => f.Score));
         // Weak signals never add up to a hard rejection. That requires an explicit hard rule.
         var recommendation = findings.Any(f => f.HardReject) ? SpamDecision.Reject
-            : score >= _reviewThreshold || (_reviewOnCapacity && findings.Any(f => f.Code == ReasonCode.HistoryCapacityReached))
+            : forcedReview || score >= threshold || (_reviewOnCapacity && findings.Any(f => f.Code == ReasonCode.HistoryCapacityReached))
                 ? SpamDecision.Review : SpamDecision.Allow;
-        return new DetectionResult(recommendation, _mode, score, findings.AsReadOnly());
+        return new DetectionResult(recommendation, _mode, score, findings.AsReadOnly(), revision?.Version ?? 0);
     }
 }
