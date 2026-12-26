@@ -169,20 +169,43 @@ public sealed class DetectorTests
     }
 
     [Theory]
-    [InlineData("020 7946 0958")]
-    [InlineData("0412 345 678")]
-    [InlineData("2021234567")]
-    [InlineData("2222222222")]
-    [InlineData("9112345678")]
-    [InlineData("9825551234")]
-    [InlineData("2025550100")]
-    [InlineData("+12025558000")]
-    [InlineData("+12025551212")]
-    public void UncertainNationalOrUnusualPhoneFormatsRecommendReview(string phone)
+    [InlineData("020 7946 0958", ReasonCode.UnrecognizedNationalFormat)]
+    [InlineData("0412 345 678", ReasonCode.UnrecognizedNationalFormat)]
+    [InlineData("2021234567", ReasonCode.UnrecognizedNationalFormat)]
+    [InlineData("2222222222", ReasonCode.ImplausibleNumberPattern)]
+    [InlineData("9112345678", ReasonCode.ImplausibleNumberPattern)]
+    [InlineData("9825551234", ReasonCode.PossibleNanp555Exchange)]
+    [InlineData("2025550100", ReasonCode.PossibleNanp555Exchange)]
+    [InlineData("+12025558000", ReasonCode.Nanp555Exchange)]
+    [InlineData("+12025551212", ReasonCode.Nanp555Exchange)]
+    public void UncertainNationalOrUnusualPhoneFormatsRecommendReview(string phone, ReasonCode reason)
     {
         var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
         Assert.Equal(SpamDecision.Review, result.Decision);
-        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UncertainPhoneFormat && !f.HardReject);
+        Assert.Contains(result.Findings, f => f.Code == reason && !f.HardReject);
+        Assert.DoesNotContain(result.Findings, f => f.Code == ReasonCode.UncertainPhoneFormat);
+    }
+
+    [Fact]
+    public void DistinctPhoneReasonsRetainSingleDefaultScoreContribution()
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", "+12025558000", "020 7946 0958"));
+        Assert.Equal(SpamDecision.Review, result.Decision);
+        Assert.Equal(35, result.RiskScore);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.Nanp555Exchange);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat);
+        Assert.Equal(17, (int)ReasonCode.UncertainPhoneFormat);
+        Assert.Equal(18, (int)ReasonCode.Nanp555Exchange);
+    }
+
+    [Fact]
+    public void TrustedNanpRegionDistinguishesConfirmedExchangeFromFictionalRange()
+    {
+        var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, AssumeNanpForNationalPhone = true });
+        var review = detector.Analyze(new RegistrationContext("u@example.org", "2145557061"));
+        Assert.Equal(SpamDecision.Review, review.Decision);
+        Assert.Contains(review.Findings, f => f.Code == ReasonCode.Nanp555Exchange);
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("u@example.org", "2145550100")).Decision);
     }
 
     [Theory]

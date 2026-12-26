@@ -150,8 +150,26 @@ public sealed class SpamDetector
             findings.Add(new Finding(ReasonCode.RequiredPhoneMissing, 100, true));
         if (phone == PhoneStatus.Invalid || cell == PhoneStatus.Invalid)
             findings.Add(new Finding(ReasonCode.InvalidPhoneFormat, 100, true));
-        if (phone == PhoneStatus.UncertainFormat || cell == PhoneStatus.UncertainFormat)
-            findings.Add(new Finding(ReasonCode.UncertainPhoneFormat, _reviewThreshold));
+        // The former broad uncertainty reason added the review threshold once, even
+        // when both contact fields were uncertain. Preserve the default risk score
+        // while emitting every distinct reason for future filtering and policy work.
+        bool countedUncertainPhone = false;
+        foreach (var status in new[] { phone, cell }.Distinct())
+        {
+            ReasonCode? code = status switch
+            {
+                PhoneStatus.Nanp555Exchange => ReasonCode.Nanp555Exchange,
+                PhoneStatus.PossibleNanp555Exchange => ReasonCode.PossibleNanp555Exchange,
+                PhoneStatus.UnrecognizedNationalFormat => ReasonCode.UnrecognizedNationalFormat,
+                PhoneStatus.ImplausibleNumberPattern => ReasonCode.ImplausibleNumberPattern,
+                _ => null
+            };
+            if (code.HasValue)
+            {
+                findings.Add(new Finding(code.Value, countedUncertainPhone ? 0 : _reviewThreshold));
+                countedUncertainPhone = true;
+            }
+        }
         if (phone == PhoneStatus.NonPersonalNanp || cell == PhoneStatus.NonPersonalNanp)
             findings.Add(new Finding(ReasonCode.NonPersonalNanpNumber, 90, true));
 

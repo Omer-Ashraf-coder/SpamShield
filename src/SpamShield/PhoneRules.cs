@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace SpamShield;
 
-internal enum PhoneStatus { Missing, Invalid, NonPersonalNanp, ValidFormat, UncertainFormat }
+internal enum PhoneStatus { Missing, Invalid, NonPersonalNanp, ValidFormat, Nanp555Exchange, PossibleNanp555Exchange, UnrecognizedNationalFormat, ImplausibleNumberPattern }
 
 internal static class PhoneRules
 {
@@ -53,21 +53,23 @@ internal static class PhoneRules
         if (number.Length < 7 || number.Length > 15) return PhoneStatus.Invalid;
         if (international && number[0] == '0') return PhoneStatus.Invalid;
         if (international && number[0] != '1')
-            return AllSame(number) ? PhoneStatus.UncertainFormat : PhoneStatus.ValidFormat;
+            return AllSame(number) ? PhoneStatus.ImplausibleNumberPattern : PhoneStatus.ValidFormat;
 
         bool explicitNanp = international;
         if (number.Length == 11 && number[0] == '1') number = number.Substring(1);
         else if (explicitNanp) return PhoneStatus.Invalid;
 
         if (number.Length != 10 || number[0] < '2' || number[3] < '2')
-            return explicitNanp ? PhoneStatus.Invalid : PhoneStatus.UncertainFormat;
+            return explicitNanp ? PhoneStatus.Invalid : PhoneStatus.UnrecognizedNationalFormat;
         // NANPA reserves 555-0100 through 555-0199 for fictional use; other
         // 555 numbers are review signals. National formats may belong elsewhere.
         if (number.Substring(3, 3) == "555")
-            return (explicitNanp || assumeNanpForNational) && number.Substring(6, 2) == "01"
-                ? PhoneStatus.NonPersonalNanp : PhoneStatus.UncertainFormat;
+        {
+            if (!explicitNanp && !assumeNanpForNational) return PhoneStatus.PossibleNanp555Exchange;
+            return number.Substring(6, 2) == "01" ? PhoneStatus.NonPersonalNanp : PhoneStatus.Nanp555Exchange;
+        }
         if (AllSame(number) || number.Substring(1, 2) == "11")
-            return PhoneStatus.UncertainFormat;
+            return PhoneStatus.ImplausibleNumberPattern;
         return PhoneStatus.ValidFormat;
     }
 
