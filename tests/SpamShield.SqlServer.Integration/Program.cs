@@ -84,7 +84,7 @@ VALUES ('test-replay',0,20),('test-replay-bounded',0,1);");
 
     var configuredReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
     {
-        Enabled = true, DeploymentId = "configured-reporting", IncludeMaskedContacts = true
+        Enabled = true, DeploymentId = "configured-reporting", IncludeMaskedContacts = true, RateLimitAggregationSeconds = 300
     }, name => name == "SpamShield" ? connectionString : null, SqlClientFactory.Instance);
     try
     {
@@ -119,12 +119,18 @@ REVERT;");
         var context = new RegistrationContext("private@example.org", "2145557061", scope: "tenant-a");
         Require(configuredReporting.Capture(Guid.NewGuid(), context.Scope, DateTimeOffset.UtcNow,
             RegistrationOutcome.Allowed, context) == ReportingCaptureStatus.Queued, "Configured reporting did not enqueue.");
+        var limitedTime = DateTimeOffset.UtcNow;
+        for (int i = 0; i < 10; i++)
+            Require(configuredReporting.CaptureRateLimited("tenant-a", limitedTime) == ReportingCaptureStatus.Queued,
+                "Rate-limit reporting did not aggregate.");
     }
     finally
     {
         await configuredReporting.DisposeAsync();
     }
-    Require(configuredReporting.GetCounters() == new ReportingCounters(1, 0, 0, 0), "Configured reporting did not drain successfully.");
+    Require(configuredReporting.GetCounters() == new ReportingCounters(2, 0, 0, 0), "Configured reporting did not drain successfully.");
+    Require(configuredReporting.GetAttemptCounters() == new ReportingAttemptCounters(11, 0, 0, 0),
+        "Weighted reporting counters did not drain successfully.");
     using (var connection = Connect())
     {
         await connection.OpenAsync();
@@ -132,6 +138,12 @@ REVERT;");
         query.CommandText = @"SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent
 WHERE DeploymentId='configured-reporting' AND Scope='tenant-a' AND MaskedEmail='***@example.org' AND MaskedPhone='***7061';";
         Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Reporting configuration did not preserve masked contact opt-in.");
+        query.CommandText = @"SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='configured-reporting'
+AND Scope='tenant-a' AND Outcome='RateLimited' AND HasDetail=0 AND RepresentedAttempts=10 AND MaskedEmail IS NULL;";
+        Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Rate limits were not stored as one detail-free receipt.");
+        query.CommandText = @"SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='configured-reporting'
+AND Scope='tenant-a' AND Outcome='RateLimited';";
+        Require(Convert.ToInt64(await query.ExecuteScalarAsync()) == 10, "Aggregated rate-limit totals were incorrect.");
     }
     Console.WriteLine("Configured reporting, explicit SQL roles and read-only readiness checks passed.");
     var reporting = new SqlServerRegistrationEventSink(Connect, "reporting-test");
@@ -158,6 +170,91 @@ WHERE DeploymentId='configured-reporting' AND Scope='tenant-a' AND MaskedEmail='
         Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Scope isolation failed.");
     }
     Console.WriteLine("SQL registration event, scope and rollup smoke checks passed.");
+
+    // Retention is explicitly installed and invoked only in this disposable database.
+    string maintenance = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-reporting-maintenance.sql"));
+    await Execute(maintenance);
+    await Execute(maintenance);
+    await Execute(@"CREATE USER [SpamShieldMaintenanceProbe] WITHOUT LOGIN;
+ALTER ROLE [SpamShieldReportingMaintenance] ADD MEMBER [SpamShieldMaintenanceProbe];
+DECLARE @now datetime2(7) = SYSUTCDATETIME();
+DECLARE @base datetime2(7) = '2000-01-01T00:00:00';
+DECLARE @hour datetime2(7) = DATEADD(hour,DATEDIFF(hour,@base,@now),@base);
+INSERT INTO dbo.SpamShieldRegistrationEvent
+    (DeploymentId,Scope,AttemptId,EventUtc,SchemaVersion,PolicyVersion,Outcome,VerificationAdmission,Completion,HasDetail,RepresentedAttempts)
+VALUES ('retention-test','tenant-a','00000000-0000-0000-0000-000000000001',DATEADD(day,-32,@now),1,0,'Blocked','NotAttempted','Unknown',1,1),
+       ('retention-test','tenant-a','00000000-0000-0000-0000-000000000002',DATEADD(day,-31,@now),1,0,'Blocked','NotAttempted','Unknown',1,1),
+       ('retention-test','tenant-a','00000000-0000-0000-0000-000000000003',DATEADD(day,-29,@now),1,0,'Blocked','NotAttempted','Unknown',1,1),
+       ('retention-other','tenant-a','00000000-0000-0000-0000-000000000001',DATEADD(day,-40,@now),1,0,'Blocked','NotAttempted','Unknown',1,1);
+INSERT INTO dbo.SpamShieldRegistrationFinding (DeploymentId,Scope,AttemptId,Reason,Score,HardReject)
+SELECT DeploymentId,Scope,AttemptId,'DisposableEmailDomain',65,1 FROM dbo.SpamShieldRegistrationEvent
+WHERE DeploymentId IN ('retention-test','retention-other');
+INSERT INTO dbo.SpamShieldRegistrationHourly (DeploymentId,Scope,HourUtc,Outcome,Recommendation,AttemptCount)
+VALUES ('retention-test','tenant-a',DATEADD(month,-14,@hour),'Blocked','Reject',1),
+       ('retention-test','tenant-a',DATEADD(month,-12,@hour),'Blocked','Reject',2),
+       ('retention-test','tenant-a',DATEADD(day,-31,@hour),'Blocked','Reject',3),
+       ('retention-other','tenant-a',DATEADD(month,-14,@hour),'Blocked','Reject',4);
+INSERT INTO dbo.SpamShieldRegistrationReasonHourly (DeploymentId,Scope,HourUtc,Outcome,Reason,AttemptCount)
+SELECT DeploymentId,Scope,HourUtc,Outcome,'DisposableEmailDomain',AttemptCount FROM dbo.SpamShieldRegistrationHourly
+WHERE DeploymentId IN ('retention-test','retention-other');");
+    // The application writer cannot run or impersonate maintenance. The dedicated
+    // role can execute only the procedure, not issue arbitrary deletes or read state.
+    await Execute(@"EXECUTE AS USER = 'SpamShieldWriterProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldPruneRegistrationReporting','OBJECT','EXECUTE'),0) <> 0
+    THROW 50027, 'Writer unexpectedly has maintenance access.', 1;
+REVERT;
+EXECUTE AS USER = 'SpamShieldMaintenanceProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldPruneRegistrationReporting','OBJECT','EXECUTE'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','DELETE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','SELECT'),0) <> 0
+    THROW 50028, 'Incorrect maintenance privileges.', 1;
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test';
+REVERT;
+IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test') <> 3
+ OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='retention-test') <> 3
+ OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='retention-test') <> 3
+    THROW 50029, 'Dry-run changed reporting tables.', 1;");
+    try
+    {
+        await Execute("EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @DetailRetentionDays=29, @DryRun=0;");
+        throw new InvalidOperationException("Unsafe retention window was accepted.");
+    }
+    catch (SqlException ex) when (ex.Number == 50025) { }
+    try
+    {
+        await Execute("EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @DetailRetentionDays=365, @AnalyticsRetentionMonths=2, @DryRun=0;");
+        throw new InvalidOperationException("Inconsistent analytics retention was accepted.");
+    }
+    catch (SqlException ex) when (ex.Number == 50026) { }
+    await Execute(@"EXECUTE AS USER = 'SpamShieldMaintenanceProbe';
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @BatchSize=1, @MaxBatchesPerTable=1, @DryRun=0;
+REVERT;
+IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test') <> 2
+ OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationFinding WHERE DeploymentId='retention-test') <> 2
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='retention-test') <> 5
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='retention-test') <> 5
+    THROW 50030, 'Bounded retention or independent rollups failed.', 1;
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @DryRun=0;
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @DryRun=0;
+IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test') <> 1
+ OR NOT EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test' AND AttemptId='00000000-0000-0000-0000-000000000003')
+ OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationFinding WHERE DeploymentId='retention-test') <> 1
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='retention-test') <> 5
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='retention-test') <> 5
+ OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-other') <> 1
+ OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationFinding WHERE DeploymentId='retention-other') <> 1
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='retention-other') <> 4
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='retention-other') <> 4
+    THROW 50031, 'Receipt, finding, rollup or deployment retention failed.', 1;");
+    try
+    {
+        await new SqlServerRegistrationEventSink(Connect, "retention-test").RecordAsync(
+            new RegistrationEvent(Guid.Parse("00000000-0000-0000-0000-000000000001"),
+                "tenant-a", DateTimeOffset.UtcNow.AddDays(-32), RegistrationOutcome.Blocked));
+        throw new InvalidOperationException("Expired replay recreated a deleted receipt.");
+    }
+    catch (SqlException ex) when (ex.Number == 50011) { }
+    Console.WriteLine("SQL reporting maintenance, least privilege, bounded expiry and stale replay checks passed.");
 
     await SqlServerSmokeProbe.RunAsync(Connect, "test-snapshot");
     await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);

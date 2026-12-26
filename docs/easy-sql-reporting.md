@@ -25,7 +25,9 @@ Example `appsettings.json` section (off by default; no passwords or connection s
       "BufferCapacity": 1024,
       "CommandTimeoutSeconds": 5,
       "WriteTimeoutSeconds": 5,
-      "ShutdownTimeoutSeconds": 10
+      "ShutdownTimeoutSeconds": 10,
+      "RateLimitAggregationSeconds": 60,
+      "MaxRateLimitAggregationBuckets": 256
     }
   }
 }
@@ -65,7 +67,7 @@ _ = reporting.Capture(attemptId, trustedScope, DateTimeOffset.UtcNow,
     actualOutcome, registrationContext, detectionResult, verificationAdmission);
 ```
 
-Derive scope and attempt ID on the server, keep one observation per attempt, use a stable ID for replay, and use the actual host outcome rather than equating a detector recommendation with a rejected registration. This call only builds a bounded observation and tries to enqueue it; it never waits for or queries the database. Its Disabled/Queued/Dropped/InvalidEvent result is **not** an admission decision or delivery confirmation. Only asynchronous writes that commit contribute to stored totals. Use trusted rate-limit aggregation with stable per-batch IDs and representedAttempts for high-volume edge rejections (see [registration events](registration-events.md)). Never call the reporting helper for verification resends as though they are registrations.
+Derive scope and attempt ID on the server, keep one observation per attempt, use a stable ID for replay, and use the actual host outcome rather than equating a detector recommendation with a rejected registration. This call only builds a bounded observation and tries to enqueue it; it never waits for or queries the database. Its Disabled/Queued/Dropped/InvalidEvent result is **not** an admission decision or delivery confirmation. Only asynchronous writes that commit contribute to stored totals. Use the explicit `CaptureRateLimited(trustedScope, DateTimeOffset.UtcNow)` API instead of Capture for high-volume edge rejections when one observation per attempt is guaranteed (see [reporting retention and storage management](reporting-retention.md)). Never call the reporting helper for verification resends as though they are registrations.
 
 ## 3. Verify without inserting data
 
@@ -74,6 +76,7 @@ From a trusted operator console or a staff-only operational health check, run:
 ```csharp
 var status = await reporting.CheckAsync(cancellationToken);
 var counters = reporting.GetCounters();
+var attemptCounters = reporting.GetAttemptCounters();
 ```
 
 The probe checks that a connection opens, the four user tables are visible, the configured database identity has the required table-level permissions, and the required columns can be selected without fetching any data. It writes no test row and installs nothing. Results are fixed categorical values:
@@ -84,13 +87,13 @@ The probe checks that a connection opens, the four user tables are visible, the 
 - InsufficientWriterPermissions: visible tables but missing required writer permissions.
 - SchemaAndWriterPermissionsAvailable: the limited read-only probe passed. **Not a guarantee of compatible types, constraints, successful transactions, appropriate permissions, retention, or production readiness.**
 
-Do not expose this diagnostic or metrics directly to anonymous callers or run it on the signup request path. The configured command timeout applies to probe commands; the write timeout also bounds the probe cancellation budget. Cancellation is cooperative and dependent on the provider. Caller cancellation propagates. Check counters periodically, alert when Failed, Dropped or InvalidEvents increase, and monitor last successful writes separately in the host. Counters are process-local observations (not persisted aggregate totals); an ambiguous commit can be counted as failed even if a row was committed. No exception payload, secret, or raw contact is returned by the diagnostic.
+Do not expose this diagnostic or metrics directly to anonymous callers or run it on the signup request path. The configured command timeout applies to probe commands; the write timeout also bounds the probe cancellation budget. Cancellation is cooperative and dependent on the provider. Caller cancellation propagates. Check counters periodically, alert when Failed, Dropped or InvalidEvents increase, and monitor last successful writes separately in the host. Use the weighted attempt counters to detect loss of aggregated batches, including pre-dispatch bucket overflow. Counters are process-local observations (not persisted aggregate totals); an ambiguous commit can be counted as failed even if a row was committed. No exception payload, secret, or raw contact is returned by the diagnostic.
 
 ## 4. Outages, privacy and shutdown
 
-During a SQL outage, registration enforcement remains independent of reporting; bounded queues absorb modest pressure and record losses instead of waiting on SQL. Reporting may undercount. The worker has separate bounded ordinary and rate-limit queues and no durable retry log. Each write receives a cancellation deadline. After producers stop on shutdown, the configured helper drains admitted reports for up to the shutdown cancellation deadline, requests cancellation of any active write and counts queued abandoned events as dropped. Actual shutdown time depends on provider cancellation and I/O timeouts; it is not a hard process deadline. Abrupt termination may lose queued events. A host must monitor these limitations and measure representative load before enabling reporting.
+During a SQL outage, registration enforcement remains independent of reporting; bounded queues absorb modest pressure and record losses instead of waiting on SQL. Reporting may undercount. The worker has separate bounded ordinary and rate-limit queues and no durable retry log. Each write receives a cancellation deadline. After producers stop on shutdown, the configured helper flushes rate-limit aggregation and drains admitted reports for up to the shutdown cancellation deadline, requests cancellation of any active write and counts queued abandoned events as dropped. Actual shutdown time depends on provider cancellation and I/O timeouts; it is not a hard process deadline. Abrupt termination may lose queued events. A host must monitor these limitations and measure representative load before enabling reporting.
 
-Default SQL events contain no contact values; masked contact opt-in stores only the email domain and phone/cell last four digits, still personal data. It does not honor or change the separate demo dashboard's IncludeContactDetailsInDashboard setting. No raw email, phone, address, IP, token, code, or password is stored by this helper. Keep scope IDs opaque. Configure retention and cleanup before real traffic as described in [registration events](registration-events.md).
+Default SQL events contain no contact values; masked contact opt-in stores only the email domain and phone/cell last four digits, still personal data. It does not honor or change the separate demo dashboard's IncludeContactDetailsInDashboard setting. No raw email, phone, address, IP, token, code, or password is stored by this helper. Keep scope IDs opaque. Configure retention and cleanup before real traffic as described in [reporting retention and storage management](reporting-retention.md). Cleanup is an explicit DBA-managed procedure and schedule, never application startup work.
 
 ## 5. Validate locally before CompuDance integration
 

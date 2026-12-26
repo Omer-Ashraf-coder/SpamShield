@@ -27,7 +27,9 @@ public sealed class SqlServerRegistrationReportingTests
         Assert.Equal(ReportingProbeStatus.Disabled, await reporting.CheckAsync());
         Assert.Equal(ReportingCaptureStatus.Disabled,
             reporting.Capture(Guid.Empty, "", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed));
+        Assert.Equal(ReportingCaptureStatus.Disabled, reporting.CaptureRateLimited("tenant-a", DateTimeOffset.UtcNow));
         Assert.Equal(new ReportingCounters(0, 0, 0, 0), reporting.GetCounters());
+        Assert.Equal(new ReportingAttemptCounters(0, 0, 0, 0), reporting.GetAttemptCounters());
         Assert.Equal(0, provider.Calls);
     }
 
@@ -43,6 +45,9 @@ public sealed class SqlServerRegistrationReportingTests
         options.BufferCapacity = 0;
         Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
         options.BufferCapacity = 1;
+        options.RateLimitAggregationSeconds = 0;
+        Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
+        options.RateLimitAggregationSeconds = 60;
         options.DeploymentId = "invalid deployment";
         Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
         Assert.Equal(0, provider.Calls);
@@ -80,6 +85,30 @@ public sealed class SqlServerRegistrationReportingTests
         Assert.Equal(ReportingCaptureStatus.Dropped,
             reporting.Capture(Guid.NewGuid(), "test", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed));
         Assert.Equal(1, reporting.GetCounters().Dropped);
+    }
+
+    [Fact]
+    public async Task ConfiguredAggregationIsBoundedAndCountsRepresentedLossOnOutage()
+    {
+        var provider = new UnavailableFactory();
+        var reporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
+        {
+            Enabled = true, DeploymentId = "test", MaxRateLimitAggregationBuckets = 1,
+            RateLimitAggregationSeconds = 300
+        }, _ => "synthetic", provider);
+        try
+        {
+            var time = DateTimeOffset.UtcNow;
+            for (int i = 0; i < 500; i++)
+                Assert.Equal(ReportingCaptureStatus.Queued, reporting.CaptureRateLimited("tenant-a", time));
+            Assert.Equal(ReportingCaptureStatus.Dropped, reporting.CaptureRateLimited("tenant-b", time));
+            Assert.Equal(ReportingCaptureStatus.InvalidEvent, reporting.CaptureRateLimited("", time));
+            Assert.Equal(new ReportingAttemptCounters(0, 0, 1, 500), reporting.GetAttemptCounters());
+        }
+        finally { await reporting.DisposeAsync(); }
+        Assert.Equal(new ReportingCounters(0, 1, 0, 1), reporting.GetCounters());
+        Assert.Equal(new ReportingAttemptCounters(0, 500, 1, 0), reporting.GetAttemptCounters());
+        Assert.Equal(1, provider.Calls);
     }
 
     private sealed class WaitingSink : IRegistrationEventSink

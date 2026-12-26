@@ -14,5 +14,7 @@
     <None Include="schema.sql" Pack="true" PackagePath="tools/" />
     <None Include="registration-events-schema.sql" Pack="true" PackagePath="tools/" />
     <None Include="registration-reporting-roles.sql" Pack="true" PackagePath="tools/" />
+    <None Include="registration-reporting-maintenance.sql" Pack="true" PackagePath="tools/" />
+    <None Include="registration-reporting-usage.sql" Pack="true" PackagePath="tools/" />
   </ItemGroup>
 </Project>

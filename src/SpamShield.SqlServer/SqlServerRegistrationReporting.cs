@@ -15,6 +15,9 @@ public sealed class RegistrationReportingOptions
     public int CommandTimeoutSeconds { get; set; } = 5;
     public int WriteTimeoutSeconds { get; set; } = 5;
     public int ShutdownTimeoutSeconds { get; set; } = 10;
+    // Used only by the explicit aggregate-only CaptureRateLimited API.
+    public int RateLimitAggregationSeconds { get; set; } = 60;
+    public int MaxRateLimitAggregationBuckets { get; set; } = 256;
 }
 
 public enum ReportingProbeStatus
@@ -27,6 +30,10 @@ public enum ReportingCaptureStatus { Disabled, Queued, Dropped, InvalidEvent }
 
 public sealed record ReportingCounters(long Written, long Failed, long Dropped, long InvalidEvents);
 
+/// <summary>Weighted process-local attempt observations, not authoritative persisted totals.
+/// PendingRateLimited counts only attempts still in the aggregator, not the dispatch queue.</summary>
+public sealed record ReportingAttemptCounters(long Written, long Failed, long Dropped, long PendingRateLimited);
+
 /// <summary>
 /// Host-owned singleton for optional SQL reporting. Create does not open a database or
 /// install tables. Capture is best-effort and must never drive enforcement.
@@ -35,6 +42,7 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
 {
     private readonly Func<DbConnection>? _connections;
     private readonly BufferedRegistrationEventSink? _buffer;
+    private readonly RateLimitReportingBatcher? _rateLimits;
     private readonly bool _includeMaskedContacts;
     private readonly int _commandTimeout;
     private readonly int _probeTimeout;
@@ -51,6 +59,8 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
         var sink = new SqlServerRegistrationEventSink(connections, options.DeploymentId, _commandTimeout);
         _buffer = new BufferedRegistrationEventSink(sink, options.BufferCapacity,
             TimeSpan.FromSeconds(options.WriteTimeoutSeconds), TimeSpan.FromSeconds(options.ShutdownTimeoutSeconds));
+        _rateLimits = new RateLimitReportingBatcher(_buffer.TryEnqueue, options.MaxRateLimitAggregationBuckets,
+            TimeSpan.FromSeconds(options.RateLimitAggregationSeconds));
     }
 
     /// <summary>
@@ -72,7 +82,9 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
         if (options.BufferCapacity < 1 || options.BufferCapacity > 100_000 ||
             options.CommandTimeoutSeconds < 1 || options.CommandTimeoutSeconds > 30 ||
             options.WriteTimeoutSeconds < 1 || options.WriteTimeoutSeconds > 60 ||
-            options.ShutdownTimeoutSeconds < 1 || options.ShutdownTimeoutSeconds > 60)
+            options.ShutdownTimeoutSeconds < 1 || options.ShutdownTimeoutSeconds > 60 ||
+            options.RateLimitAggregationSeconds < 1 || options.RateLimitAggregationSeconds > 300 ||
+            options.MaxRateLimitAggregationBuckets < 1 || options.MaxRateLimitAggregationBuckets > 4096)
             throw new ArgumentException("Invalid registration reporting limits.", nameof(options));
 
         string? connectionString;
@@ -126,8 +138,31 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
         return _buffer.TryEnqueue(entry) ? ReportingCaptureStatus.Queued : ReportingCaptureStatus.Dropped;
     }
 
+    /// <summary>
+    /// Aggregate one trusted endpoint-rate-limit observation. Call exactly once per attempt;
+    /// this API does not deduplicate individual attempts or capture personal data.
+    /// The existing Capture API remains available for stable-ID events and explicit batches.
+    /// </summary>
+    public ReportingCaptureStatus CaptureRateLimited(string trustedScope, DateTimeOffset occurredAt)
+    {
+        if (_rateLimits == null) return ReportingCaptureStatus.Disabled;
+        try
+        {
+            return _rateLimits.TryAdd(trustedScope, occurredAt) ? ReportingCaptureStatus.Queued : ReportingCaptureStatus.Dropped;
+        }
+        catch (ArgumentException)
+        {
+            Interlocked.Increment(ref _invalidEvents);
+            return ReportingCaptureStatus.InvalidEvent;
+        }
+    }
+
     public ReportingCounters GetCounters() => new(_buffer?.Written ?? 0, _buffer?.Failed ?? 0,
         _buffer?.Dropped ?? 0, Interlocked.Read(ref _invalidEvents));
+
+    public ReportingAttemptCounters GetAttemptCounters() => new(_buffer?.WrittenAttempts ?? 0,
+        _buffer?.FailedAttempts ?? 0, (_buffer?.DroppedAttempts ?? 0) + (_rateLimits?.UnbatchedDroppedAttempts ?? 0),
+        _rateLimits?.PendingAttempts ?? 0);
 
     /// <summary>
     /// Explicit read-only diagnostic for trusted operators. Never use this on the signup path.
@@ -192,5 +227,17 @@ SELECT TOP (0) DeploymentId, Scope, HourUtc, Outcome, Reason, AttemptCount FROM 
         }
     }
 
-    public ValueTask DisposeAsync() => _buffer?.DisposeAsync() ?? default;
+    public async ValueTask DisposeAsync()
+    {
+        // Stop producers first. Flush aggregation into the bounded dispatcher before
+        // starting its shutdown deadline; SQL failures/drops remain observable.
+        try
+        {
+            if (_rateLimits != null) await _rateLimits.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_buffer != null) await _buffer.DisposeAsync().ConfigureAwait(false);
+        }
+    }
 }
