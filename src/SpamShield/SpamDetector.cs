@@ -154,9 +154,9 @@ public sealed class SpamDetector
         // when both contact fields were uncertain. Preserve the default risk score
         // while emitting every distinct reason for future filtering and policy work.
         bool countedUncertainPhone = false;
-        foreach (var status in new[] { phone, cell }.Distinct())
+        foreach (var phoneStatus in new[] { phone, cell }.Distinct())
         {
-            ReasonCode? code = status switch
+            ReasonCode? code = phoneStatus switch
             {
                 PhoneStatus.Nanp555Exchange => ReasonCode.Nanp555Exchange,
                 PhoneStatus.PossibleNanp555Exchange => ReasonCode.PossibleNanp555Exchange,
