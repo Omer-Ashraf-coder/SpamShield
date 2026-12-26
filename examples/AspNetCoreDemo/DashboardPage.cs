@@ -117,7 +117,10 @@ a{color:var(--blue);text-decoration:none}a:focus-visible{outline:3px solid #578e
         foreach (var value in Enum.GetValues<AuditOutcome>().Where(v => v != AuditOutcome.Admitted))
             Filter(value, Label(value));
         html.Append(@"</nav></div><div class=""scroll""><table><thead><tr><th>Date / time (UTC)</th><th>Email</th><th>Phone</th><th>Cell</th><th>Status</th><th>Risk</th><th>Reason</th></tr></thead><tbody>");
-        var entries = snapshot.Recent.Where(e => selected is null || e.Outcome == selected.Value).ToArray();
+        // Keep the existing visible view until the dashboard redesign. Accepted attempts
+        // are now stored in the underlying audit; the future All tab can render them.
+        var visibleRecent = snapshot.Recent.Where(e => e.Outcome != AuditOutcome.Admitted).ToArray();
+        var entries = visibleRecent.Where(e => selected is null || e.Outcome == selected.Value).ToArray();
         if (entries.Length == 0) html.Append(@"<tr><td class=""empty"" colspan=""7"">No matching attempts.</td></tr>");
         foreach (var entry in entries)
         {
@@ -129,7 +132,7 @@ a{color:var(--blue);text-decoration:none}a:focus-visible{outline:3px solid #578e
                 .Append(entry.RiskScore?.ToString(CultureInfo.InvariantCulture) ?? "—").Append("</td><td>").Append(E(FriendlyReason(entry.Reason))).Append("</td></tr>");
         }
         html.Append("</tbody></table></div><div class=\"foot\"><span>Showing ").Append(Number(entries.LongLength)).Append(" of ")
-            .Append(Number(snapshot.Recent.Count)).Append(" recent attempts</span>");
+            .Append(Number(visibleRecent.Length)).Append(" recent attempts</span>");
         if (snapshot.Evicted > 0) html.Append("<span>").Append(Number(snapshot.Evicted)).Append(" older entries removed</span>");
         html.Append("</div></section></main></body></html>");
         return html.ToString();

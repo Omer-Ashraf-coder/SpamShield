@@ -10,6 +10,7 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
 {
     private readonly object _gate = new object();
     private readonly Queue<RegistrationEvent> _queue = new Queue<RegistrationEvent>();
+    private readonly Queue<RegistrationEvent> _limited = new Queue<RegistrationEvent>();
     private readonly SemaphoreSlim _ready = new SemaphoreSlim(0);
     private readonly IRegistrationEventSink _sink;
     private readonly int _capacity;
@@ -40,12 +41,14 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
         if (entry is null) throw new ArgumentNullException(nameof(entry));
         lock (_gate)
         {
-            if (_closed || _queue.Count >= _capacity)
+            var queue = entry.Outcome == RegistrationOutcome.RateLimited ? _limited : _queue;
+            int limit = entry.Outcome == RegistrationOutcome.RateLimited ? Math.Max(1, _capacity / 4) : _capacity;
+            if (_closed || queue.Count >= limit)
             {
                 Interlocked.Increment(ref _dropped);
                 return false;
             }
-            _queue.Enqueue(entry);
+            queue.Enqueue(entry);
             _ready.Release();
             return true;
         }
@@ -59,8 +62,8 @@ public sealed class BufferedRegistrationEventSink : IAsyncDisposable
             RegistrationEvent entry;
             lock (_gate)
             {
-                if (_queue.Count == 0 && _closed) return;
-                entry = _queue.Dequeue();
+                if (_queue.Count == 0 && _limited.Count == 0 && _closed) return;
+                entry = _queue.Count > 0 ? _queue.Dequeue() : _limited.Dequeue();
             }
             try
             {

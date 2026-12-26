@@ -12,6 +12,7 @@ using SpamShield;
 using SpamShield.Verification;
 using SpamShield.SendGrid;
 using SpamShield.Dashboard;
+using SpamShield.Events;
 
 // Loopback-only teaching example. No real email, accounts, credentials or proxy trust.
 bool selfTest = args.Contains("--self-test", StringComparer.Ordinal);
@@ -43,7 +44,7 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 // Explicit full-contact display for synthetic local preview data only.
-builder.Services.AddSingleton(new RegistrationAudit(includeContactDetails: true));
+builder.Services.AddSingleton(new RegistrationAudit(includeContactDetails: true, scope: "example-staging"));
 builder.Services.AddSingleton(new SpamDetector(new ShieldOptions
 {
     // Explicit enforcement for this synthetic test. Never auto-enable in an unknown host.
@@ -118,9 +119,11 @@ app.MapPost("/registration/verification", (RegistrationInput input, HttpContext 
             if (permit.CanSend)
             {
                 sender.Record(SendGridVerificationMetadata.Create(permit));
-                audit.Record(AuditOutcome.Admitted, registration, risk);
+                audit.Record(AuditOutcome.Admitted, registration, risk, verificationAdmission: VerificationAdmissionOutcome.Admitted);
             }
-            else audit.Record(AuditOutcome.SendDenied, registration, risk, permit.Decision);
+            else audit.Record(AuditOutcome.SendDenied, registration, risk, permit.Decision,
+                verificationAdmission: permit.Decision == VerificationDecision.RateLimited ? VerificationAdmissionOutcome.Throttled : VerificationAdmissionOutcome.Refused,
+                budgetDimension: permit.Dimension?.ToString());
         }
     }
     else audit.Record(AuditOutcome.OutOfScope);

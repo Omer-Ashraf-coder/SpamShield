@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using SpamShield;
+using SpamShield.Events;
 
 namespace SpamShield.Dashboard;
 
@@ -18,7 +19,13 @@ public sealed record AuditSnapshot(IReadOnlyDictionary<AuditOutcome, long> Count
 public sealed class RegistrationAudit
 {
     private readonly object _gate = new();
-    private readonly Queue<AuditEntry> _recent = new();
+    // Separate per-outcome retention prevents ordinary traffic or a rate-limit flood
+    // from evicting recent rejection evidence. Rate-limit attempts are count-only.
+    private readonly Dictionary<AuditOutcome, Queue<AuditEntry>> _recent = Enum.GetValues<AuditOutcome>()
+        .ToDictionary(outcome => outcome, _ => new Queue<AuditEntry>());
+    private readonly BufferedRegistrationEventSink? _sink;
+    private readonly string _scope;
+    private long _captureFailures;
     private readonly Dictionary<AuditOutcome, long> _counts = Enum.GetValues<AuditOutcome>()
         .ToDictionary(outcome => outcome, _ => 0L);
     private readonly int _capacity;
@@ -30,22 +37,29 @@ public sealed class RegistrationAudit
     private long _evicted;
 
     public RegistrationAudit(int capacity = 500, TimeSpan? retention = null,
-        Func<DateTimeOffset>? clock = null, bool includeContactDetails = false)
+        Func<DateTimeOffset>? clock = null, bool includeContactDetails = false,
+        BufferedRegistrationEventSink? eventSink = null, string scope = "default")
     {
         if (capacity < 1 || capacity > 10_000) throw new ArgumentOutOfRangeException(nameof(capacity));
         _retention = retention ?? TimeSpan.FromHours(24);
         if (_retention <= TimeSpan.Zero || _retention > TimeSpan.FromDays(7))
             throw new ArgumentOutOfRangeException(nameof(retention));
+        RegistrationEvent.ValidateScope(scope);
+        _scope = scope;
+        _sink = eventSink;
         _capacity = capacity;
         _includeContactDetails = includeContactDetails;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _startedAt = _lastTime = _clock();
     }
 
+    public long CaptureFailures => Interlocked.Read(ref _captureFailures);
+
     // The host must pass the actual outcome, not just the detector recommendation.
     // Only fixed enum-derived reason labels should be passed; arbitrary provider text is not accepted.
     public void Record(AuditOutcome outcome, RegistrationContext? context = null,
-        DetectionResult? detection = null, Enum? reasonCode = null)
+        DetectionResult? detection = null, Enum? reasonCode = null, Guid? attemptId = null,
+        VerificationAdmissionOutcome verificationAdmission = VerificationAdmissionOutcome.NotAttempted, string? budgetDimension = null)
     {
         if (!Enum.IsDefined(outcome)) throw new ArgumentOutOfRangeException(nameof(outcome));
         string reason = string.Join(", ", detection?.Findings.Select(f => f.Code.ToString()).Distinct()
@@ -59,10 +73,29 @@ public sealed class RegistrationAudit
             var now = Now();
             Prune(now);
             if (_counts[outcome] < long.MaxValue) _counts[outcome]++;
-            // Keep the recent activity budget for withheld requests, not ordinary traffic.
-            if (outcome == AuditOutcome.Admitted) return;
-            if (_recent.Count == _capacity) Evict();
-            _recent.Enqueue(new AuditEntry(now, outcome,
+            if (_sink != null)
+            {
+                try
+                {
+                    // Never persist demo full contacts. Capture only the default non-contact event.
+                    var reportingOutcome = outcome switch
+                    {
+                        AuditOutcome.Admitted => RegistrationOutcome.Allowed,
+                        AuditOutcome.Rejected => RegistrationOutcome.Blocked,
+                        AuditOutcome.ReviewHeld => RegistrationOutcome.Held,
+                        AuditOutcome.SendDenied => RegistrationOutcome.SendDenied,
+                        AuditOutcome.RateLimited => RegistrationOutcome.RateLimited,
+                        _ => RegistrationOutcome.OutsideScope
+                    };
+                    _sink.TryEnqueue(new RegistrationEvent(attemptId ?? Guid.NewGuid(), context?.Scope ?? _scope,
+                        now, reportingOutcome, context, detection, verificationAdmission, budgetDimension));
+                }
+                catch (Exception) { Interlocked.Increment(ref _captureFailures); }
+            }
+            if (outcome == AuditOutcome.RateLimited) return;
+            var queue = _recent[outcome];
+            if (queue.Count == _capacity) Evict(queue);
+            queue.Enqueue(new AuditEntry(now, outcome,
                 _includeContactDetails ? FullContact(context?.Email, 320) : MaskEmail(context?.Email),
                 _includeContactDetails ? FullContact(context?.Phone, 40) : MaskPhone(context?.Phone),
                 _includeContactDetails ? FullContact(context?.Cell, 40) : MaskPhone(context?.Cell),
@@ -77,7 +110,7 @@ public sealed class RegistrationAudit
         {
             Prune(Now());
             return new AuditSnapshot(new ReadOnlyDictionary<AuditOutcome, long>(
-                new Dictionary<AuditOutcome, long>(_counts)), Array.AsReadOnly(_recent.Reverse().ToArray()),
+                new Dictionary<AuditOutcome, long>(_counts)), Array.AsReadOnly(_recent.Values.SelectMany(q => q.Reverse()).OrderByDescending(e => e.Time).ToArray()),
                 _startedAt, _evicted);
         }
     }
@@ -91,12 +124,13 @@ public sealed class RegistrationAudit
 
     private void Prune(DateTimeOffset now)
     {
-        while (_recent.TryPeek(out var entry) && now - entry.Time >= _retention) Evict();
+        foreach (var queue in _recent.Values)
+            while (queue.TryPeek(out var entry) && now - entry.Time >= _retention) Evict(queue);
     }
 
-    private void Evict()
+    private void Evict(Queue<AuditEntry> queue)
     {
-        _recent.Dequeue();
+        queue.Dequeue();
         if (_evicted < long.MaxValue) _evicted++;
     }
 
