@@ -10,7 +10,7 @@ From the repository root:
 dotnet run --project examples/AspNetCoreDemo -c Release -- --dashboard
 ```
 
-Navigate to http://127.0.0.1:5080/spamshield. The demo seeds actual synthetic HTTP attempts against the enforcing detector and fake mail sender. Refresh to see additional activity; filter by outcome. Stop with Ctrl+C. No provider, real credentials, real accounts or public listener.
+Navigate to http://127.0.0.1:5080/spamshield. The demo seeds synthetic hourly history and actual synthetic HTTP attempts against the enforcing detector and fake mail sender. The synthetic history is deliberately illustrative, not measured attack data. Filter by actual outcome, reasons and time range; refresh to see additional activity. Stop with Ctrl+C. No provider, real credentials, real accounts or public listener.
 
 ## Integrate a narrow enforcement pilot
 
@@ -22,12 +22,12 @@ Navigate to http://127.0.0.1:5080/spamshield. The demo seeds actual synthetic HT
 
 ## Add the dashboard to an existing ASP.NET Core host
 
-These source files in the demo are designed to be copied together into a compatible modern ASP.NET Core project (the reference is tested on .NET 10):
+These source files in the demo are designed to be copied together into a compatible modern ASP.NET Core project (the reference targets .NET 10; validate your own host runtime):
 
 - `examples/AspNetCoreDemo/RegistrationAudit.cs`
 - `examples/AspNetCoreDemo/DashboardPage.cs`
 
-They reference the core package. The host does **not** need to copy its demo server, fake mail sender, or hardcoded test domains.
+They reference the updated core package, including the read-only reporting query contracts. The host does **not** need to copy its demo server, fake mail sender, or hardcoded test domains.
 
 Register the audit singleton. Use the host's existing authentication and a verified *platform-wide staff-only* authorization policy; the dashboard is process-wide, not tenant-scoped. The role below is a placeholder for the host's actual authorized role and must not be granted to regular customers.
 
@@ -79,15 +79,50 @@ Call `Record` exactly once per observed attempt for the actual outcome; do not c
 
 - The dashboard is internal-only. Use an authenticated platform staff policy, HTTPS and the host's normal access logging. Test unauthenticated and ordinary-customer access; **both must be denied**. Do not use the public loopback demo mapping in a real host.
 - The reference defaults to masked contacts. Explicit `includeContactDetails: true` keeps the submitted email, phone and cell separately for authorized staff investigation. The synthetic preview enables this option; the host must choose it deliberately, use HTTPS and restrict the dashboard, memory dumps and access logs. Values exceeding the field limits are not stored in full; control and formatting characters are neutralized and HTML is escaped. No codes, tokens, IP addresses, passwords or provider responses should be put in the audit. Never put actual contacts in Git or diagnostic logs.
-- The table retains up to 500 withheld events for 24 hours by default. Expiry is applied on writes and reads, admitted events are counted but not stored, and counters reset on restart. Eviction and restart are visible; the dashboard counts one process, not all servers. Masked mode cannot reconstruct an exact rejected email address. Full-contact mode is still temporary. For durable investigation use an access-controlled, retention-limited audit record owned by the host, with approved access and privacy policy.
+- Local memory retains up to 500 details per outcome for 24 hours by default, including accepted attempts. Independent seven-day hourly counts survive detail eviction. Expiry is applied on writes and reads, and counters reset on restart. The memory dashboard aggregates the process, not all servers or an individual tenant. Masked mode cannot reconstruct an exact rejected email. Full-contact mode is still temporary. For durable investigation use the scoped SQL reader below.
 - The sample dashboard does not change configuration, unblock contacts, or grant any registration permission. Its counters are not complete delivery statistics, and framework-level failures outside recorded outcomes are not counted. For a multi-worker rollout, aggregate durable, authorized host telemetry and monitor capacity, missing observations and false positives.
 
 ### Dashboard status labels
 
-- **Allowed:** the registration or verification send was admitted; this does not prove an account was activated or an email delivered.
+- **Accepted:** the registration or verification send was admitted; this does not prove an account was activated or an email delivered.
 - **Rejected:** a hard detector decision stopped the registration attempt.
-- **Needs review:** suspicious or uncertain input was held for further verification/review; not an outright hard rejection.
+- **Review:** suspicious or uncertain input was held for further verification/review; not an outright hard rejection.
 - **Email not sent:** the verification guard denied email dispatch (for example, too many requests, a previous permanent bounce, or unavailable state), even if the contact passed detector checks.
 - **Rate limited:** the HTTP endpoint withheld a request before normal processing.
 
-The registration-event infrastructure PR prepares an optional independent SQL reporting sink. Its process-local audit retains allowed attempts in a separate bounded outcome queue, but the existing visible dashboard still excludes them pending the read-only UI redesign. See [registration events](registration-events.md) for the reporting contracts, retention, privacy and integration limits.
+## Read-only dashboard filters
+
+The All tab includes both admitted and withheld attempts. Accepted means the host admitted the request or verification, not that someone completed registration. Actual outcome, detector recommendation, detector decision and mode are separate; an accepted Monitor attempt may have a Reject recommendation. Expand a row to inspect the recorded reason codes, scores, hard findings, verification admission and completion state. A blank risk or recommendation means the detector outcome was not recorded, not a zero score.
+
+- The time range uses UTC and whole hours (inclusive start, exclusive end, up to seven days at a time). Defaults to the most recent 24 hourly buckets; Reset returns to a rolling range. Select earlier windows to inspect available history. The chart and metrics count **all outcomes in the selected time range** independently of tab, contact, reason and risk filters. A zero is only zero recorded observations, not proof that no traffic occurred.
+- Select one or multiple reason checkboxes in the dropdown, then Apply filters. Multiple reasons match **any** selected code; all recorded findings on matching rows remain visible. SQL reason choices come from the detector-finding rollups for the period/outcome, while local choices come from retained observations. Host guard reasons recorded only in local audit may be absent from SQL, and older reports may have no detector finding.
+- Risk bounds include known scores only when applied. Contact search is intentionally restricted to an exact email domain and phone/cell last four digits, not exact email or phone, so it works with masked contacts. Do not enter raw contacts. The search values are GET parameters: configure request logging to omit dashboard query strings and prohibit shared links with contact-derived filters.
+- Individual details are paged 25 at a time with a maximum offset of 10,000; narrow dates or filters for deeper history. No unbounded export or total detail count. Pages reflect live data, so concurrent inserts/retention can change results between requests.
+- Rate-limited observations are represented in hourly totals rather than individual contact history. Outside-scope observations have no contacts. Use the Auto, Light or Dark links to choose a theme for the view.
+- This UI uses server-rendered HTML with encoded values, no scripts or external assets, and GET forms restricted to the same origin. No settings editing or enforcement changes are included.
+
+## Read persisted SQL reporting history
+
+The local preview continues to use the in-memory reader, with no SQL dependency. To enable SQL-backed history in your existing ASP.NET Core host, update the referenced core and SQL Server libraries, copy the two updated dashboard source files, and use the separate read-only mapping. The writer remains the existing independently configured reporting helper. No extra reporting tables or migrations are required.
+
+Provision the `SpamShieldReportingReader` role as documented in [Easy SQL reporting](easy-sql-reporting.md), and supply a separate server-owned read-only connection factory. Keep credentials in the host's protected configuration. Specify the **exact deployed reporting ID and authorized scope used when writing events**, not a new scope or a user-provided URL parameter. The following example uses an application-owned fixed scope:
+
+```csharp
+using SpamShield.Dashboard;
+using SpamShield.SqlServer;
+
+var reportReader = new SqlServerRegistrationReportReader(
+    () => OpenFreshClosedReportingReaderConnection(),
+    deploymentId: "staging-reporting",
+    trustedScope: "approved-staging-scope",
+    includeMaskedContacts: false);
+
+// After the host's existing authentication and authorization middleware:
+app.MapProtectedReportingDashboard("/admin/spamshield", "SpamShieldStaff", reportReader);
+```
+
+Here `OpenFreshClosedReportingReaderConnection` is a placeholder for the host's approved factory that returns a **new, closed** DbConnection; do not share the writer or administrator credentials. The role has SELECT access to the four reporting tables across deployments, so the reader's deployment and scope binding is essential, not a substitute for database/host authorization. The reference mapping is for authorized staff with access to that fixed scope. A tenant-specific host must separately check the staff member's permitted scope before constructing any scoped reader; never bind scope from query/form values. The route is GET-only and does not execute schema or maintenance scripts.
+
+The SQL reader defaults to hiding even stored masked contacts; enable `includeMaskedContacts` only after approval and only if the writer had opted into masked storage. The dashboard then shows/searches the stored masked data, never reconstructs raw contacts, and cannot make old unstored contacts appear. A failed SQL read returns an unavailable response (not zero counts or a fallback to other scope). Read commands have a bounded timeout and cooperative cancellation. Measure query load and restrict/rate-limit staff access using the host's operational controls. Reads of details and totals are separate committed queries, not a single snapshot. Retained hourly totals survive detail cleanup. See [reporting retention](reporting-retention.md).
+
+Test the actual reader identity on synthetic data in staging, including different deployment/scope values, anonymous and non-staff denial, invalid filters, unavailable database, masked/unavailable contact fields, historic rollups, and pagination. The disposable SQL integration job checks scoped filters and rolling totals; it does not establish production workload safety or deploy this UI to CompuDance.
