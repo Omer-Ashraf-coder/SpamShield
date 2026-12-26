@@ -1,0 +1,118 @@
+using System.Data.Common;
+using SpamShield.Events;
+using SpamShield.SqlServer;
+using Xunit;
+
+namespace SpamShield.Tests;
+
+public sealed class SqlServerRegistrationReportingTests
+{
+    private sealed class UnavailableFactory : DbProviderFactory
+    {
+        public int Calls;
+        public override DbConnection CreateConnection()
+        {
+            Interlocked.Increment(ref Calls);
+            throw new InvalidOperationException("Sensitive synthetic connection failure");
+        }
+    }
+
+    [Fact]
+    public async Task DisabledReportingDoesNotResolveSecretsOrUseProvider()
+    {
+        var provider = new UnavailableFactory();
+        await using var reporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions(),
+            _ => throw new InvalidOperationException("Disabled must not resolve configuration"), provider);
+        Assert.False(reporting.Enabled);
+        Assert.Equal(ReportingProbeStatus.Disabled, await reporting.CheckAsync());
+        Assert.Equal(ReportingCaptureStatus.Disabled,
+            reporting.Capture(Guid.Empty, "", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed));
+        Assert.Equal(new ReportingCounters(0, 0, 0, 0), reporting.GetCounters());
+        Assert.Equal(0, provider.Calls);
+    }
+
+    [Fact]
+    public void EnabledConfigurationRequiresNamedSecretAndValidLimits()
+    {
+        var provider = new UnavailableFactory();
+        var options = new RegistrationReportingOptions { Enabled = true, DeploymentId = "test" };
+        Assert.Throws<InvalidOperationException>(() => SqlServerRegistrationReporting.Create(options, _ => null, provider));
+        var error = Assert.Throws<InvalidOperationException>(() => SqlServerRegistrationReporting.Create(options,
+            _ => throw new InvalidOperationException("Synthetic secret"), provider));
+        Assert.DoesNotContain("Synthetic secret", error.ToString());
+        options.BufferCapacity = 0;
+        Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
+        options.BufferCapacity = 1;
+        options.DeploymentId = "invalid deployment";
+        Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
+        Assert.Equal(0, provider.Calls);
+    }
+
+    [Fact]
+    public async Task ConnectionFailureDoesNotEscapeCaptureAndCountersExposeLoss()
+    {
+        var provider = new UnavailableFactory();
+        string? requestedName = null;
+        var options = new RegistrationReportingOptions { Enabled = true, DeploymentId = "test", ConnectionStringName = "Reporting" };
+        var reporting = SqlServerRegistrationReporting.Create(options, name =>
+        {
+            requestedName = name;
+            return "synthetic secret";
+        }, provider);
+        try
+        {
+            Assert.Equal("Reporting", requestedName);
+            Assert.True(reporting.Enabled);
+            Assert.Equal(0, provider.Calls);
+            Assert.Equal(ReportingProbeStatus.ConnectionUnavailable, await reporting.CheckAsync());
+            Assert.Equal(ReportingCaptureStatus.InvalidEvent,
+                reporting.Capture(Guid.NewGuid(), "other", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed,
+                    new RegistrationContext("private@example.org", scope: "original")));
+            Assert.Equal(ReportingCaptureStatus.Queued,
+                reporting.Capture(Guid.NewGuid(), "test", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed));
+        }
+        finally
+        {
+            await reporting.DisposeAsync();
+        }
+        Assert.Equal(new ReportingCounters(0, 1, 0, 1), reporting.GetCounters());
+        Assert.Equal(2, provider.Calls);
+        Assert.Equal(ReportingCaptureStatus.Dropped,
+            reporting.Capture(Guid.NewGuid(), "test", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed));
+        Assert.Equal(1, reporting.GetCounters().Dropped);
+    }
+
+    private sealed class WaitingSink : IRegistrationEventSink
+    {
+        internal readonly TaskCompletionSource<bool> Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task RecordAsync(RegistrationEvent entry, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult(true);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task ConfiguredShutdownDeadlineCancelsActiveWriteAndCountsAbandonedQueue()
+    {
+        var sink = new WaitingSink();
+        var buffer = new BufferedRegistrationEventSink(sink, 2, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(100));
+        RegistrationEvent Event() => new(Guid.NewGuid(), "test", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed);
+        try
+        {
+            Assert.True(buffer.TryEnqueue(Event()));
+            await sink.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(buffer.TryEnqueue(Event()));
+            Assert.True(buffer.TryEnqueue(Event()));
+        }
+        finally
+        {
+            await buffer.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(1, buffer.Failed);
+        Assert.Equal(2, buffer.Dropped);
+        Assert.Equal(0, buffer.Written);
+        // Multiple shutdown calls are safe.
+        await buffer.DisposeAsync();
+    }
+}
