@@ -9,6 +9,7 @@
     <PackageReference Include="Microsoft.Data.SqlClient" Version="[6.1.8]" />
     <ProjectReference Include="../../examples/RegistrationDemo/RegistrationDemo.csproj" />
     <None Include="../../src/SpamShield.Turnstile/replay-schema.sql" Link="replay-schema.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/SpamShield.SqlServer/registration-events-schema.sql" Link="registration-events-schema.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../src/SpamShield.SqlServer/schema.sql" Link="schema.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
