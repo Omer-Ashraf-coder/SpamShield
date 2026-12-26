@@ -25,7 +25,9 @@ public enum VerificationDimension
     BouncedSession,
     SustainedApplication,
     SustainedSourceIp,
-    SustainedIpv6Network
+    SustainedIpv6Network,
+    SustainedIpv6Allocation,
+    SustainedScope
 }
 
 public enum VerificationDeliveryOutcome
@@ -112,6 +114,11 @@ public sealed class VerificationGuardOptions
     public VerificationQuota SustainedIpv6NetworkQuota { get; set; } = new VerificationQuota(150, TimeSpan.FromDays(1));
     /// <summary>IPv6 allocation grouping; effective prefix is never narrower than Ipv6PrefixLength.</summary>
     public int Ipv6NetworkPrefixLength { get; set; } = 56;
+    /// <summary>Additional broad IPv6 allocation budget across trusted scopes.</summary>
+    public VerificationQuota SustainedIpv6AllocationQuota { get; set; } = new VerificationQuota(300, TimeSpan.FromDays(1));
+    public int Ipv6AllocationPrefixLength { get; set; } = 48;
+    /// <summary>Independent sustained budget for each host-derived tenant/scope. Not a guaranteed reservation.</summary>
+    public VerificationQuota SustainedScopeQuota { get; set; } = new VerificationQuota(4_000, TimeSpan.FromDays(1));
     public VerificationQuota SessionQuota { get; set; } = new VerificationQuota(5, TimeSpan.FromMinutes(5));
     public VerificationQuota ScopeQuota { get; set; } = new VerificationQuota(30, TimeSpan.FromMinutes(1));
     public VerificationQuota ApplicationQuota { get; set; } = new VerificationQuota(120, TimeSpan.FromMinutes(1));
