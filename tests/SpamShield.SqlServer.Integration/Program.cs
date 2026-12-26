@@ -82,7 +82,58 @@ VALUES ('test-replay',0,20),('test-replay-bounded',0,1);");
     Require(replay.PruneExpired() && replay.TryClaim(nextDigest, before.AddDays(-1)) == TurnstileClaimStatus.Claimed,
         "Database-clock replay pruning or recovery failed.");
 
-    await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-events-schema.sql")));
+    var configuredReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
+    {
+        Enabled = true, DeploymentId = "configured-reporting", IncludeMaskedContacts = true
+    }, name => name == "SpamShield" ? connectionString : null, SqlClientFactory.Instance);
+    try
+    {
+        Require(await configuredReporting.CheckAsync() == ReportingProbeStatus.SchemaMissingOrInaccessible,
+            "Uninstalled reporting schema was reported as available.");
+        await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-events-schema.sql")));
+        string roles = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-reporting-roles.sql"));
+        await Execute(roles);
+        await Execute(roles); // explicit setup is idempotent
+        await Execute(@"CREATE USER [SpamShieldWriterProbe] WITHOUT LOGIN;
+ALTER ROLE [SpamShieldReportingWriter] ADD MEMBER [SpamShieldWriterProbe];
+CREATE USER [SpamShieldReaderProbe] WITHOUT LOGIN;
+ALTER ROLE [SpamShieldReportingReader] ADD MEMBER [SpamShieldReaderProbe];");
+        // These users exist only inside the disposable test database.
+        await Execute(@"EXECUTE AS USER = 'SpamShieldWriterProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','INSERT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationHourly','OBJECT','UPDATE'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','DELETE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','SELECT'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE TABLE'),0) <> 0
+    THROW 50014, 'Incorrect writer privileges.', 1;
+REVERT;
+EXECUTE AS USER = 'SpamShieldReaderProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','SELECT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','INSERT'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationHourly','OBJECT','UPDATE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','SELECT'),0) <> 0
+    THROW 50015, 'Incorrect reader privileges.', 1;
+REVERT;");
+        Require(await configuredReporting.CheckAsync() == ReportingProbeStatus.SchemaAndWriterPermissionsAvailable,
+            "Installed reporting schema did not pass the read-only readiness probe.");
+        var context = new RegistrationContext("private@example.org", "2145557061", scope: "tenant-a");
+        Require(configuredReporting.Capture(Guid.NewGuid(), context.Scope, DateTimeOffset.UtcNow,
+            RegistrationOutcome.Allowed, context) == ReportingCaptureStatus.Queued, "Configured reporting did not enqueue.");
+    }
+    finally
+    {
+        await configuredReporting.DisposeAsync();
+    }
+    Require(configuredReporting.GetCounters() == new ReportingCounters(1, 0, 0, 0), "Configured reporting did not drain successfully.");
+    using (var connection = Connect())
+    {
+        await connection.OpenAsync();
+        using var query = connection.CreateCommand();
+        query.CommandText = @"SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent
+WHERE DeploymentId='configured-reporting' AND Scope='tenant-a' AND MaskedEmail='***@example.org' AND MaskedPhone='***7061';";
+        Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Reporting configuration did not preserve masked contact opt-in.");
+    }
+    Console.WriteLine("Configured reporting, explicit SQL roles and read-only readiness checks passed.");
     var reporting = new SqlServerRegistrationEventSink(Connect, "reporting-test");
     var monitored = new RegistrationContext("private@yopmail.com", "2145557061", scope: "tenant-a");
     var risk = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Monitor }).Analyze(monitored);
