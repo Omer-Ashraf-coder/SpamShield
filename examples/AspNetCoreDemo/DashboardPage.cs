@@ -10,7 +10,7 @@ namespace SpamShield.Dashboard;
 // Read-only reference UI. The HTTP route accepts filters, never a deployment or tenant identifier.
 public static class DashboardPage
 {
-    // Only this fixed enhancement is allowed by CSP. The same form works without scripts.
+    // Fixed enhancements are allowed by their exact CSP hashes. The export form works without scripts.
     private static readonly string ExportDialogScript = @"(() => {
     const popup = document.getElementById('registration-export-dialog');
     const trigger = document.getElementById('registration-export-open');
@@ -38,21 +38,35 @@ public static class DashboardPage
     private static readonly string ExportScriptHash =
         Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(ExportDialogScript)));
 
+    // Keep chronological order. Scroll the chart (not the page) to its newest bucket on load.
+    private static readonly string ChartScript = @"(() => {
+    const chart = document.getElementById('activity-chart-scroll');
+    if (chart && chart.scrollWidth > chart.clientWidth) chart.scrollLeft = chart.scrollWidth - chart.clientWidth;
+})();".Replace("\r\n", "\n");
+    private static readonly string ChartScriptHash =
+        Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(ChartScript)));
+
     public static RouteHandlerBuilder MapProtectedDashboard(this IEndpointRouteBuilder endpoints,
-        string path, string authorizationPolicy)
+        string path, string authorizationPolicy, DashboardExportOptions? exports = null)
     {
         RequirePolicy(authorizationPolicy);
-        return endpoints.MapGet(path, RenderResponse).RequireAuthorization(authorizationPolicy);
+        RequireSeparateExportPolicy(authorizationPolicy, exports);
+        return endpoints.MapGet(path, (HttpContext http, RegistrationAudit audit) =>
+            RenderReportResponse(http, audit, exports: exports)).RequireAuthorization(authorizationPolicy);
     }
 
     // The host constructs this reader with server-owned scope and deployment and
     // separate read-only credentials. The caller cannot choose a different scope.
     public static RouteHandlerBuilder MapProtectedReportingDashboard(this IEndpointRouteBuilder endpoints,
-        string path, string authorizationPolicy, IRegistrationReportReader reader, string? policyPath = null, string? operationsPath = null)
+        string path, string authorizationPolicy, IRegistrationReportReader reader, string? policyPath = null,
+        string? operationsPath = null, DashboardExportOptions? exports = null,
+        Func<ReportingDeliveryStatus?>? deliveryStatus = null)
     {
         RequirePolicy(authorizationPolicy);
+        RequireSeparateExportPolicy(authorizationPolicy, exports);
         ArgumentNullException.ThrowIfNull(reader);
-        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => RenderReportResponse(http, reader, policyPath, operationsPath)))
+        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
+            RenderReportResponse(http, reader, policyPath, operationsPath, exports, deliveryStatus)))
             .RequireAuthorization(authorizationPolicy);
     }
 
@@ -62,16 +76,26 @@ public static class DashboardPage
             throw new ArgumentException("An explicit staff authorization policy is required.", nameof(policy));
     }
 
+    private static void RequireSeparateExportPolicy(string readPolicy, DashboardExportOptions? exports)
+    {
+        if (exports != null && string.Equals(readPolicy, exports.AuthorizationPolicy, StringComparison.Ordinal))
+            throw new ArgumentException("Export requires a separate authorization policy.", nameof(exports));
+    }
+
+    // Rendering helper only; hosts must map the authenticated staff route above.
     public static Task<IResult> RenderResponse(HttpContext http, RegistrationAudit audit) => RenderReportResponse(http, audit);
 
-    internal static Task<IResult> RenderWithPolicyLink(HttpContext http, RegistrationAudit audit, string policyPath, string? operationsPath = null) =>
-        RenderReportResponse(http, audit, policyPath, operationsPath);
+    internal static Task<IResult> RenderPreview(HttpContext http, RegistrationAudit audit, DashboardExportOptions exports,
+        string? policyPath = null, string? operationsPath = null) =>
+        RenderReportResponse(http, audit, policyPath, operationsPath, exports, synthetic: true);
 
-    private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader, string? policyPath = null, string? operationsPath = null)
+    private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader,
+        string? policyPath = null, string? operationsPath = null, DashboardExportOptions? exports = null,
+        Func<ReportingDeliveryStatus?>? deliveryStatus = null, bool synthetic = false)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] =
-            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'sha256-" + ExportScriptHash + "'";
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'sha256-" + ExportScriptHash + "' 'sha256-" + ChartScriptHash + "'";
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         http.Response.Headers["X-Frame-Options"] = "DENY";
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -80,6 +104,19 @@ public static class DashboardPage
         string exportMode = http.Request.Query["exportMode"].ToString();
         long? exportCount = null;
         bool streaming = reader is IRegistrationReportExportReader;
+        string? actor = null;
+        if (synthetic && (http.Connection.RemoteIpAddress == null || !System.Net.IPAddress.IsLoopback(http.Connection.RemoteIpAddress)))
+            return Results.StatusCode(403);
+        try
+        {
+            if (exports != null) actor = await exports.AuthorizedActorAsync(http, synthetic);
+        }
+        catch (Exception)
+        {
+            // A missing/misconfigured authorization policy must not authorize a download.
+            actor = null;
+        }
+        if (export != "" && actor == null) return Results.StatusCode(403);
         try
         {
             if (export != "" && export != "analytics" && export != "registrations") throw new ArgumentException("Invalid export.");
@@ -101,98 +138,32 @@ public static class DashboardPage
         }
         catch (ArgumentException)
         { return Results.Text("These filters are not valid. Check the dates, chart grouping and search fields.", statusCode: 400); }
+        if (export != "")
+            return new DashboardExportResult(reader, query, exports!, actor!, export,
+                export == "analytics" ? "chart" : exportMode, exportCount);
+
         try
         {
-            if (export == "registrations" && query.Outcome == RegistrationOutcome.RateLimited)
-                return Results.Text("Rate limits are stored as counts. Export the chart data instead.", statusCode: 400);
-            if (export == "registrations" && exportMode != "page" && reader is IRegistrationReportExportReader exporter)
-            {
-                if (!exporter.CanExportContacts && (query.EmailDomain != null || query.PhoneLastFour != null))
-                    return Results.Text("Contact search is not available.", statusCode: 400);
-                return new StreamingRegistrationCsv(exporter, query, exportCount);
-            }
             var result = await reader.ReadAsync(query, http.RequestAborted);
-            if (export == "registrations")
+            bool incomplete = reader is RegistrationAudit local && local.CaptureFailures > 0;
+            if (deliveryStatus != null)
             {
-                if (exportMode == "page")
-                    return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.CurrentPage(result)), "text/csv; charset=utf-8", "spamshield-registrations.csv");
-                if (result.HasMore || result.MatchingDetails.GetValueOrDefault() > result.Rows.Count)
-                    return Results.Text("Too many records to export at once. Choose a shorter date range or narrow your filters to 1,000 records or fewer.", statusCode: 400);
-                return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Details(result)), "text/csv; charset=utf-8", "spamshield-registrations.csv");
+                try
+                {
+                    var delivery = deliveryStatus();
+                    incomplete |= delivery != null && (delivery.DroppedAttempts > 0 || delivery.FailedAttempts > 0 || delivery.InvalidEvents > 0);
+                }
+                catch (Exception) { incomplete = true; }
             }
-            if (export == "analytics")
-                return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Analytics(result, query)), "text/csv; charset=utf-8", "spamshield-analytics.csv");
             return Results.Content(Render(result, query, Theme(http.Request.Query["theme"].ToString()),
-                http.Request.Query["zone"].ToString(), policyPath, operationsPath, streaming), "text/html; charset=utf-8");
+                http.Request.Query["zone"].ToString(), policyPath, operationsPath, streaming, actor != null, incomplete), "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
         catch (ArgumentException)
         { return Results.Text("Dashboard filter is unavailable for this data source.", statusCode: 400); }
         catch (Exception)
         {
-            // No provider errors, credentials or contacts in the response. A failed read is
-            // not a zero-attempt report and never falls back to a different scope.
             return Results.Text("Registration reporting is temporarily unavailable. Please retry or contact your administrator.", statusCode: 503);
-        }
-    }
-
-    // One long export per app process; cancel failed or disconnected downloads rather than
-    // returning an apparently successful partial CSV. Individual SQL batches have their own deadlines.
-    private sealed class StreamingRegistrationCsv : IResult
-    {
-        private static readonly SemaphoreSlim ExportSlot = new(1, 1);
-        private readonly IRegistrationReportExportReader reader;
-        private readonly RegistrationReportQuery query;
-        private readonly long? maximum;
-
-        internal StreamingRegistrationCsv(IRegistrationReportExportReader reader, RegistrationReportQuery query, long? maximum)
-        { this.reader = reader; this.query = query; this.maximum = maximum; }
-
-        public async Task ExecuteAsync(HttpContext http)
-        {
-            if (!ExportSlot.Wait(0))
-            {
-                await Results.Text("Another export is running. Try again shortly.", statusCode: 429).ExecuteAsync(http);
-                return;
-            }
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
-            deadline.CancelAfter(TimeSpan.FromMinutes(10));
-            var ct = deadline.Token;
-            try
-            {
-                await using var rows = reader.ExportAsync(query, maximum, ct).GetAsyncEnumerator(ct);
-                bool hasRow = await rows.MoveNextAsync(); // validate/open the first batch before sending CSV headers
-                http.Response.ContentType = "text/csv; charset=utf-8";
-                http.Response.Headers["Content-Disposition"] = "attachment; filename=spamshield-registrations.csv";
-                var buffer = new StringBuilder(RegistrationReportCsv.DetailHeader);
-                int bufferedRows = 0;
-                while (hasRow)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    buffer.Append(RegistrationReportCsv.DetailLine(rows.Current, reader.CanExportContacts));
-                    if (++bufferedRows >= 64 || buffer.Length >= 65536)
-                    {
-                        await http.Response.WriteAsync(buffer.ToString(), ct);
-                        buffer.Clear();
-                        bufferedRows = 0;
-                    }
-                    hasRow = await rows.MoveNextAsync();
-                }
-                if (buffer.Length > 0) await http.Response.WriteAsync(buffer.ToString(), ct);
-                ct.ThrowIfCancellationRequested();
-            }
-            catch (Exception)
-            {
-                if (http.Response.HasStarted || http.RequestAborted.IsCancellationRequested)
-                {
-                    http.Abort(); // never quietly present a truncated download as complete
-                    return;
-                }
-                http.Response.Headers.Remove("Content-Disposition");
-                http.Response.ContentType = null;
-                await Results.Text("Export unavailable. Try a shorter date range or try again later.", statusCode: 503).ExecuteAsync(http);
-            }
-            finally { ExportSlot.Release(); }
         }
     }
 
@@ -336,7 +307,7 @@ public static class DashboardPage
         return Render(RegistrationAudit.QuerySnapshot(snapshot, query), query);
     }
 
-    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null, string? operationsPath = null, bool streamingExports = false)
+    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null, string? operationsPath = null, bool streamingExports = false, bool canExport = true, bool incompleteReporting = false)
     {
         theme = Theme(theme);
         var tz = DisplayZone(zone);
@@ -366,7 +337,7 @@ public static class DashboardPage
         html.Append("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1"">
 <title>SpamShield | Registration activity</title>
 <style>
-:root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--soft:#edf2f7;--line:#dfe5ed;--text:#26354a;--muted:#627189;--blue:#235d9c;--accent:#23578c;--green:#198052;--red:#ac2831;--amber:#936112;--purple:#6955a4;--teal:#14798b;--shadow:#26354a09;--goodbg:#e5f5eb;--badbg:#fde9e9;--reviewbg:#fff2d8;--limitedbg:#e5eefb}
+:root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--soft:#edf2f7;--line:#dfe5ed;--text:#26354a;--muted:#4e5d72;--blue:#235d9c;--accent:#23578c;--green:#16643f;--red:#ac2831;--amber:#80500d;--purple:#58478c;--teal:#106477;--shadow:#26354a09;--goodbg:#e5f5eb;--badbg:#fde9e9;--reviewbg:#fff2d8;--limitedbg:#e5eefb}
 html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--soft:#263344;--line:#37465c;--text:#e7eef9;--muted:#a4b4ca;--blue:#90bbef;--accent:#1b3a5c;--green:#75d5a0;--red:#ff9298;--amber:#f3c777;--purple:#b8a5ff;--teal:#78cdd6;--shadow:#0003;--goodbg:#193c32;--badbg:#482931;--reviewbg:#43361d;--limitedbg:#293b5c}
 @media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--soft:#263344;--line:#37465c;--text:#e7eef9;--muted:#a4b4ca;--blue:#90bbef;--accent:#1b3a5c;--green:#75d5a0;--red:#ff9298;--amber:#f3c777;--purple:#b8a5ff;--teal:#78cdd6;--shadow:#0003;--goodbg:#193c32;--badbg:#482931;--reviewbg:#43361d;--limitedbg:#293b5c}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,Helvetica,sans-serif}h1,h2,p{margin:0}h1{font-size:25px;letter-spacing:-.5px}h2{font-size:17px}a{color:var(--blue);text-decoration:none}a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
@@ -383,6 +354,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
 .range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled,.export-filtered:disabled{opacity:.45;cursor:default}.export-menu{position:relative}.export-menu summary{list-style:none;cursor:pointer}.export-menu summary::-webkit-details-marker{display:none}.export-menu[open]{flex-basis:100%;text-align:right}.export-menu[open] summary{margin-bottom:8px;display:inline-block}.export-options{display:grid;text-align:left;gap:14px;max-width:420px;margin-left:auto;border:1px solid var(--line);border-radius:9px;padding:20px;background:var(--panel)}.export-options h3{font-size:18px;margin:0}.export-options p{margin:0;font-size:13px}.export-choices{display:grid;gap:4px;border:0;padding:0;margin:0;min-width:0}.export-choices label{display:flex;align-items:center;gap:9px;padding:9px 10px;min-height:36px;border:1px solid var(--line);border-radius:6px;font-size:14px;cursor:pointer}.export-choices label:has(input:checked){border-color:var(--blue);background:var(--soft)}.export-options input[type=radio]{min-height:0;margin:0;accent-color:var(--blue)}.export-count{display:flex;align-items:center;gap:8px;padding-left:28px;font-size:13px;color:var(--muted)}.export-count input{width:115px}.export-count input:disabled{opacity:.5}.export-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.export-cancel{display:none}.export-dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0;width:min(420px,calc(100% - 32px));max-height:calc(100% - 32px);box-shadow:0 18px 60px #0005}.export-dialog:not([open]){display:none}.export-dialog::backdrop{background:#0008}.export-dialog .export-options{max-width:none;border:0;margin:0;padding:22px}.export-dialog .export-cancel{display:inline-block}.export-trigger[hidden],.export-menu[hidden]{display:none}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
 @media(max-width:900px){.chart-options{margin-left:0}.detail-content{grid-template-columns:1fr}.detail-content dl{grid-template-columns:repeat(2,minmax(100px,1fr))}.pager{flex-wrap:wrap}}
 .risk-breakdown{margin:0 0 12px;padding:12px;border:1px solid var(--line);border-radius:7px;background:var(--soft)}.risk-breakdown h3{margin:0 0 8px}.risk-breakdown p{margin:5px 0}.risk-points{display:flex;justify-content:space-between;gap:12px;padding:4px 0}.risk-total{border-top:1px solid var(--line);margin-top:4px;padding-top:8px;font-weight:700}.risk-track{height:8px;border-radius:8px;background:var(--line);overflow:hidden;margin:8px 0}.risk-track span{display:block;height:100%;background:var(--blue)}
+.report-warning{background:var(--reviewbg);border-left:3px solid var(--amber);padding:12px 16px;border-radius:6px;margin:0 0 16px;color:var(--text)}.scroll:focus-visible,.chart-scroll:focus-visible{outline:3px solid var(--blue);outline-offset:-3px}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.StartHeader(html);
         html.Append("<nav class=\"theme\" aria-label=\"Color theme\">");
@@ -398,6 +370,8 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             .Append(" to ").Append(E(TimeText(query.Until)));
         if (maxRequested) html.Append(" · All time (available history)");
         html.Append("</p></div><a class=\"button\" href=\"").Append(Link(query.Outcome, query.Offset, theme, preset: maxRequested ? "max" : null)).Append("\">Refresh</a></div>");
+        if (incompleteReporting)
+            html.Append("<p class=\"report-warning\" role=\"status\"><strong>Some activity may be missing.</strong> This app reported trouble saving activity or checking its status. Check Operations for details.</p>");
         html.Append("<section class=\"metrics\" aria-label=\"Selected period totals\">");
         Metric(null, "All attempts", Sum(totals.Values), "neutral");
         foreach (var outcome in Enum.GetValues<RegistrationOutcome>())
@@ -418,7 +392,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
         html.Append("<button type=\"submit\">Apply view</button></form></div>");
         html.Append("<div class=\"chart-area\"><div class=\"axis\" aria-hidden=\"true\">");
         for (int i = 4; i >= 0; i--) html.Append("<span>").Append(Number((long)((decimal)axisMax * i / 4))).Append("</span>");
-        html.Append("</div><div class=\"chart-scroll\"><div class=\"plot\" aria-hidden=\"true\" style=\"min-width:")
+        html.Append("</div><div id=\"activity-chart-scroll\" class=\"chart-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Activity chart, scroll to view intervals\"><div class=\"plot\" aria-hidden=\"true\" style=\"min-width:")
             .Append(Math.Max(100, buckets.Length * 15)).Append("px\">");
         for (int i = 0; i < buckets.Length; i++)
         {
@@ -447,10 +421,12 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             }
             html.Append("</div>");
         }
-        html.Append("</div></div></div><div class=\"chart-actions\"><a class=\"button\" href=\"")
-            .Append(Link(query.Outcome, 0, theme, export: "analytics")).Append("\">Export chart CSV</a><span class=\"muted\">All outcomes for the displayed chart. Times in UTC.</span></div>");
+        html.Append("</div></div></div>");
+        if (canExport)
+            html.Append("<div class=\"chart-actions\"><a class=\"button\" href=\"")
+                .Append(Link(query.Outcome, 0, theme, export: "analytics")).Append("\">Export chart CSV</a><span class=\"muted\">All outcomes for the displayed chart. Times in UTC.</span></div>");
         html.Append("<details class=\"chart-data\"><summary>View chart data (").Append(Number(buckets.Length))
-            .Append(" intervals)</summary><div class=\"scroll\"><table><thead><tr><th>Interval</th><th>Total</th>");
+            .Append(" intervals)</summary><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Chart data table\"><table><thead><tr><th>Interval</th><th>Total</th>");
         foreach (var o in Enum.GetValues<RegistrationOutcome>()) html.Append("<th>").Append(Label(o)).Append("</th>");
         html.Append("</tr></thead><tbody>");
         foreach (var bucket in buckets)
@@ -494,30 +470,38 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
         html.Append("<p class=\"context-note\">Accepted means the attempt was allowed, not that the account was created. History filters do not change the chart totals.</p>");
         if (query.Outcome == RegistrationOutcome.RateLimited)
         {
-            html.Append("<div class=\"agg\"><p class=\"context-note\">Rate limited means too many requests in a short time. Only totals are stored here, not contact details.</p><div class=\"scroll\"><table><thead><tr><th>Interval (")
+            html.Append("<div class=\"agg\"><p class=\"context-note\">Rate limited means too many requests in a short time. Only totals are stored here, not contact details.</p><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Rate limit totals table\"><table><thead><tr><th>Interval (")
                 .Append(E(axisUnit)).Append(")</th><th>Rate-limited attempts</th></tr></thead><tbody>");
             foreach (var bucket in buckets.Where(b => BucketCount(b, RegistrationOutcome.RateLimited) > 0).Reverse())
                 html.Append("<tr><td>").Append(E(BucketLabel(bucket))).Append("</td><td>").Append(Number(BucketCount(bucket, RegistrationOutcome.RateLimited))).Append("</td></tr>");
             if (totals[RegistrationOutcome.RateLimited] == 0) html.Append("<tr><td colspan=\"2\" class=\"empty\">No recorded rate limits in this range.</td></tr>");
             html.Append("</tbody></table></div><div class=\"foot\"><span>").Append(Number(totals[RegistrationOutcome.RateLimited]))
-                .Append(" rate-limited attempts</span><a class=\"button\" href=\"").Append(Link(query.Outcome, 0, theme, export: "analytics"))
-                .Append("\">Export chart CSV</a></div></div>");
+                .Append(" rate-limited attempts</span>");
+            if (canExport) html.Append("<a class=\"button\" href=\"").Append(Link(query.Outcome, 0, theme, export: "analytics"))
+                .Append("\">Export chart CSV</a>");
+            html.Append("</div></div>");
         }
         else
         {
-            html.Append("<div class=\"scroll history-scroll\"><table><thead><tr><th>Date / time (").Append(E(tz.Label))
+            html.Append("<div class=\"scroll history-scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Registration history table\"><table><thead><tr><th>Date / time (").Append(E(tz.Label))
                 .Append(")</th><th>Email</th><th>Phone</th><th>Cell</th><th>Actual outcome</th><th>Recommendation</th><th>Mode</th><th title=\"Detector score from 0 to 100, not a probability. Hard findings can reject at any score.\">Risk</th><th>Reasons</th></tr></thead><tbody>");
             if (report.Rows.Count == 0) html.Append("<tr><td class=\"empty\" colspan=\"9\">No saved registrations match these filters.</td></tr>");
             foreach (var row in report.Rows)
             {
                 string Contact(string? value) => !report.CanSearchContacts ? "Hidden" : value ?? "Not stored";
-                string riskStyle = row.RiskScore >= 70 ? "bad" : row.RiskScore >= 35 ? "review" : row.RiskScore.HasValue ? "good" : "";
+                string riskStyle = row.RiskScore.HasValue ? row.Recommendation switch
+                {
+                    "Reject" => "bad", "Review" => "review", "Allow" => "good", _ => ""
+                } : "";
                 html.Append("<tr><td class=\"time\">").Append(E(TimeText(row.Time)))
                     .Append("</td><td class=\"contact\">").Append(E(Contact(row.Email))).Append("</td><td class=\"numbers\">").Append(E(Contact(row.Phone)))
                     .Append("</td><td class=\"numbers\">").Append(E(Contact(row.Cell))).Append("</td><td><span class=\"tag ").Append(StatusClass(row.Outcome))
                     .Append("\">").Append(Label(row.Outcome)).Append("</span>");
-                if (row.Outcome == RegistrationOutcome.Allowed && row.Mode == "Monitor" && row.Recommendation == "Reject")
-                    html.Append("<span class=\"small-note\">Would reject in Enforce</span>");
+                if (row.Outcome == RegistrationOutcome.Allowed && row.Mode == "Monitor")
+                {
+                    if (row.Recommendation == "Reject") html.Append("<span class=\"small-note\">Would reject in Enforce</span>");
+                    else if (row.Recommendation == "Review") html.Append("<span class=\"small-note\">Would review in Enforce</span>");
+                }
                 html.Append("</td><td>").Append(E(row.Recommendation ?? "Not evaluated")).Append("</td><td><span class=\"mode")
                     .Append(row.Mode == "Monitor" ? " monitor" : "").Append("\">").Append(E(row.Mode ?? "Not recorded"))
                     .Append("</span></td><td class=\"risk ").Append(riskStyle).Append("\">")
@@ -574,26 +558,29 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             PagerLink("Next", query.Offset + query.PageSize, report.HasMore);
             PagerLink("Last", lastOffset, lastOffset > query.Offset);
             html.Append("</div>");
-            if (streamingExports)
+            if (canExport)
             {
-                html.Append("<button type=\"button\" id=\"registration-export-open\" class=\"export-filtered export-trigger\" aria-haspopup=\"dialog\" hidden>Export CSV</button>")
-                    .Append("<details class=\"export-menu\" id=\"registration-export-fallback\"><summary class=\"button export-filtered\">Export CSV</summary><form class=\"export-options\" method=\"get\">")
-                    .Append("<h3 id=\"registration-export-title\">Export registrations</h3><p class=\"muted\">Uses your current dates and filters.</p>");
-                WriteHiddenFilters(query.Outcome, query.Offset);
-                Hidden("export", "registrations");
-                html.Append("<fieldset class=\"export-choices\" aria-label=\"Records to export\"><label><input type=\"radio\" name=\"exportMode\" value=\"all\" checked autofocus> All matching records</label>")
-                    .Append("<label><input type=\"radio\" name=\"exportMode\" value=\"page\"> Current page (")
-                    .Append(Number(report.Rows.Count)).Append(" records)</label>")
-                    .Append("<label><input type=\"radio\" name=\"exportMode\" value=\"count\"> Custom amount</label></fieldset>")
-                    .Append("<label class=\"export-count\">Newest records <input name=\"exportCount\" type=\"number\" min=\"1\" step=\"1\" value=\"1000\"></label>")
-                    .Append("<div class=\"export-actions\"><button class=\"export-cancel\" type=\"button\">Cancel</button><button class=\"primary\" type=\"submit\">Export CSV</button></div></form></details>")
-                    .Append("<dialog class=\"export-dialog\" id=\"registration-export-dialog\" aria-labelledby=\"registration-export-title\"></dialog>");
+                if (streamingExports)
+                {
+                    html.Append("<button type=\"button\" id=\"registration-export-open\" class=\"export-filtered export-trigger\" aria-haspopup=\"dialog\" hidden>Export CSV</button>")
+                        .Append("<details class=\"export-menu\" id=\"registration-export-fallback\"><summary class=\"button export-filtered\">Export CSV</summary><form class=\"export-options\" method=\"get\">")
+                        .Append("<h3 id=\"registration-export-title\">Export registrations</h3><p class=\"muted\">Uses your current dates and filters. Downloads are recorded.</p>");
+                    WriteHiddenFilters(query.Outcome, query.Offset);
+                    Hidden("export", "registrations");
+                    html.Append("<fieldset class=\"export-choices\" aria-label=\"Records to export\"><label><input type=\"radio\" name=\"exportMode\" value=\"all\" checked autofocus> All matching records</label>")
+                        .Append("<label><input type=\"radio\" name=\"exportMode\" value=\"page\"> Current page (")
+                        .Append(Number(report.Rows.Count)).Append(" records)</label>")
+                        .Append("<label><input type=\"radio\" name=\"exportMode\" value=\"count\"> Custom amount</label></fieldset>")
+                        .Append("<label class=\"export-count\">Newest records <input name=\"exportCount\" type=\"number\" min=\"1\" step=\"1\" value=\"1000\"></label>")
+                        .Append("<div class=\"export-actions\"><button class=\"export-cancel\" type=\"button\">Cancel</button><button class=\"primary\" type=\"submit\">Export CSV</button></div></form></details>")
+                        .Append("<dialog class=\"export-dialog\" id=\"registration-export-dialog\" aria-labelledby=\"registration-export-title\"></dialog>");
+                }
+                else if (report.MatchingDetails > RegistrationReportQuery.MaxExportSize)
+                    html.Append("<button type=\"button\" class=\"export-filtered\" disabled title=\"Narrow your filters before exporting\">Export CSV</button>");
+                else
+                    html.Append("<a class=\"button export-filtered\" aria-label=\"Export filtered registrations CSV\" href=\"")
+                        .Append(Link(query.Outcome, 0, theme, export: "registrations")).Append("\">Export CSV</a>");
             }
-            else if (report.MatchingDetails > RegistrationReportQuery.MaxExportSize)
-                html.Append("<button type=\"button\" class=\"export-filtered\" disabled title=\"Narrow your filters before exporting\">Export CSV</button>");
-            else
-                html.Append("<a class=\"button export-filtered\" aria-label=\"Export filtered registrations CSV\" href=\"")
-                    .Append(Link(query.Outcome, 0, theme, export: "registrations")).Append("\">Export CSV</a>");
             html.Append("</div>");
             if (report.MatchingDetails >= RegistrationReportQuery.MaxCount) html.Append("<p class=\"context-note\">More than 10,000 matches. Narrow your filters to see older records.</p>");
         }
@@ -601,14 +588,14 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             .Append(report.EvictedDetails.HasValue ? "Local history clears on restart. Chart counts last up to 7 days; details may be removed sooner." :
                 "Only saved SQL records are shown. Chart counts can outlast registration details. Results may change as new records arrive.")
             .Append("</span>");
-        if (query.Outcome != RegistrationOutcome.RateLimited && !streamingExports)
+        if (canExport && query.Outcome != RegistrationOutcome.RateLimited && !streamingExports)
             html.Append(report.MatchingDetails > RegistrationReportQuery.MaxExportSize
                 ? "<span>Narrow your filters to 1,000 records or fewer to export.</span>"
                 : "<span>Exports all matching records, up to 1,000 per file.</span>");
         html.Append("</div></section></main>");
-        if (streamingExports && query.Outcome != RegistrationOutcome.RateLimited)
+        if (canExport && streamingExports && query.Outcome != RegistrationOutcome.RateLimited)
             html.Append("<script>").Append(ExportDialogScript).Append("</script>");
-        html.Append("</body></html>");
+        html.Append("<script>").Append(ChartScript).Append("</script></body></html>");
         return html.ToString();
 
         void RiskBreakdown(RegistrationReportRow row)
