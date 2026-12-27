@@ -81,9 +81,14 @@ IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldDetectorPolicy','OBJECT','INSERT'),0)
 REVERT;");
     var policyStore = new SqlServerDetectorPolicyStore(Connect, "policy-test", "tenant-a");
     var policyManager = await DetectorPolicyManager.LoadAsync(policyStore);
-    var draftPolicy = new DetectorPolicy(40, new[] { new RuleOverride(ReasonCode.DisposableEmailDomain, RuleAction.Review, 20) });
+    var draftPolicy = new DetectorPolicy(ShieldMode.Monitor, 40, new[] { new RuleOverride(ReasonCode.DisposableEmailDomain, RuleAction.Review, 20) });
+    var otherPolicyManager = await DetectorPolicyManager.LoadAsync(new SqlServerDetectorPolicyStore(Connect, "policy-test", "tenant-a"));
     var publishedPolicy = await policyManager.PublishAsync(0, draftPolicy, "synthetic-admin");
     Require(publishedPolicy.Version == 1 && publishedPolicy.Policy.Encode() == draftPolicy.Encode(), "Policy publish failed.");
+    Require(otherPolicyManager.Current.Version == 0, "Policy changed without refresh.");
+    await otherPolicyManager.RefreshAsync();
+    Require(otherPolicyManager.Current.Version == 1 && otherPolicyManager.Current.Policy.ModeOverride == ShieldMode.Monitor,
+        "Policy mode did not synchronize across managers.");
     var reloadedPolicy = await DetectorPolicyManager.LoadAsync(new SqlServerDetectorPolicyStore(Connect, "policy-test", "tenant-a"));
     Require(reloadedPolicy.Current.Version == 1 && reloadedPolicy.Current.Policy.Encode() == draftPolicy.Encode(), "Policy did not survive reload.");
     try
