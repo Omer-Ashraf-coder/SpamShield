@@ -354,9 +354,9 @@ try
         return options.Cookie.Name + "=" + value;
     }
     async Task<HttpResponseMessage> PolicyRequest(HttpMethod method, string? role = null, string? antiCookie = null,
-        IEnumerable<KeyValuePair<string, string>>? form = null)
+        IEnumerable<KeyValuePair<string, string>>? form = null, string theme = "auto")
     {
-        using var request = new HttpRequestMessage(method, "/staff-test/policy");
+        using var request = new HttpRequestMessage(method, "/staff-test/policy?theme=" + theme);
         if (role != null) request.Headers.Add("Cookie", AdminCookie(role) + (antiCookie == null ? "" : "; " + antiCookie));
         if (form != null) request.Content = new FormUrlEncodedContent(form);
         return await policyClient.SendAsync(request);
@@ -368,19 +368,29 @@ try
         return match.Success ? WebUtility.HtmlDecode(match.Groups[1].Value) ?? "" : throw new InvalidOperationException("Missing policy form field: " + name);
     }
     const string policyRole = "RegistrationPolicyAdmin";
+    using var reportingRequest = new HttpRequestMessage(HttpMethod.Get, "/staff-test/reporting?theme=dark");
+    reportingRequest.Headers.Add("Cookie", AdminCookie("RegistrationSecurityAdmin"));
+    using var themedReporting = await policyClient.SendAsync(reportingRequest);
+    string reportingBody = await themedReporting.Content.ReadAsStringAsync();
+    if (!themedReporting.IsSuccessStatusCode || !reportingBody.Contains("href=\"/staff-test/policy?theme=dark\"", StringComparison.Ordinal) ||
+        !reportingBody.Contains(">Settings</a>", StringComparison.Ordinal))
+        throw new InvalidOperationException("Settings navigation is missing.");
     using var noPolicyAuth = await PolicyRequest(HttpMethod.Get);
     using var readOnlyPolicyAuth = await PolicyRequest(HttpMethod.Get, "RegistrationSecurityAdmin");
     using var noPolicyPost = await PolicyRequest(HttpMethod.Post, "Customer");
     if (noPolicyAuth.StatusCode != HttpStatusCode.Unauthorized || readOnlyPolicyAuth.StatusCode != HttpStatusCode.Forbidden ||
         noPolicyPost.StatusCode != HttpStatusCode.Forbidden) throw new InvalidOperationException("Policy authorization failed.");
-    using var editor = await PolicyRequest(HttpMethod.Get, policyRole);
+    using var editor = await PolicyRequest(HttpMethod.Get, policyRole, theme: "dark");
     if (!editor.IsSuccessStatusCode) throw new InvalidOperationException("Policy editor unavailable.");
     string editorBody = await editor.Content.ReadAsStringAsync();
     if (!editorBody.Contains("Host default: 35", StringComparison.Ordinal) ||
         !editorBody.Contains("Action key", StringComparison.Ordinal) ||
         !editorBody.Contains("Default action &amp; points", StringComparison.Ordinal) ||
         !editorBody.Contains("About this rule", StringComparison.Ordinal) ||
-        !editorBody.Contains("null MX record", StringComparison.Ordinal))
+        !editorBody.Contains("null MX record", StringComparison.Ordinal) ||
+        !editorBody.Contains("data-theme=\"dark\"", StringComparison.Ordinal) ||
+        !editorBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
+        !editorBody.Contains(">Review changes</button>", StringComparison.Ordinal))
         throw new InvalidOperationException("Policy editor default values or explanations are missing.");
     string antiCookie = editor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
     string antiforgeryName = "__RequestVerificationToken";
@@ -398,10 +408,20 @@ try
         draftFields["a" + (int)reason] = reason == ReasonCode.DisposableEmailDomain ? "Review" : "Default";
         draftFields["s" + (int)reason] = "20";
     }
-    using var preview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, draftFields);
+    var unchangedFields = new Dictionary<string, string>(draftFields)
+    {
+        ["a" + (int)ReasonCode.DisposableEmailDomain] = "Default"
+    };
+    using var unchanged = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, unchangedFields);
+    string unchangedBody = await unchanged.Content.ReadAsStringAsync();
+    if (!unchanged.IsSuccessStatusCode || policies.Current.Version != 0 ||
+        !unchangedBody.Contains("No changes to review", StringComparison.Ordinal))
+        throw new InvalidOperationException("Unchanged settings did not return a helpful message.");
+    using var preview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, draftFields, theme: "dark");
     string previewBody = await preview.Content.ReadAsStringAsync();
     if (!preview.IsSuccessStatusCode || policies.Current.Version != 0 ||
-        !previewBody.Contains("Observed historical impact", StringComparison.Ordinal))
+        !previewBody.Contains("Related registration activity", StringComparison.Ordinal) ||
+        !previewBody.Contains("Nothing has changed yet", StringComparison.Ordinal))
         throw new InvalidOperationException("Policy preview changed active state or failed.");
     var confirm = new Dictionary<string, string>
     {
@@ -413,8 +433,8 @@ try
     using var notConfirmed = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, unconfirmed);
     if (notConfirmed.StatusCode != HttpStatusCode.BadRequest || policies.Current.Version != 0)
         throw new InvalidOperationException("Unconfirmed policy publication was accepted.");
-    using var applied = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm);
-    if (applied.StatusCode != HttpStatusCode.Redirect || policies.Current.Version != 1 ||
+    using var applied = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm, theme: "dark");
+    if (applied.StatusCode != HttpStatusCode.Redirect || applied.Headers.Location?.OriginalString != "/staff-test/policy?theme=dark" || policies.Current.Version != 1 ||
         policies.Current.Policy.Overrides[ReasonCode.DisposableEmailDomain].Action != RuleAction.Review)
         throw new InvalidOperationException("Confirmed policy publication failed.");
     using var stale = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm);

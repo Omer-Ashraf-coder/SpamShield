@@ -109,7 +109,12 @@ public static class PolicyPage
                 draft = prior.Policy;
             }
             else draft = ParsePolicy(form);
-            if (restore == null && draft.Encode() == active.Policy.Encode()) throw new ArgumentException("No policy changes to preview.");
+            if (restore == null && draft.Encode() == active.Policy.Encode())
+            {
+                var history = await manager.ReadHistoryAsync(ct);
+                return Html(Render(active, history, Token(antiforgery, http), detector, demo, registrationPath, theme,
+                    "No changes to review. Choose a different setting first. Your current settings are still active."));
+            }
             string impact = await PreviewImpact(reporting, active.Policy, draft, ct);
             string preview = protector.Protect(JsonSerializer.Serialize(new Ticket(actor, active.Version, draft.Encode(), restore)),
                 TimeSpan.FromMinutes(10));
@@ -181,10 +186,10 @@ public static class PolicyPage
     private static async Task<string> PreviewImpact(IRegistrationReportReader? reader, DetectorPolicy current,
         DetectorPolicy draft, CancellationToken ct)
     {
-        if (reader == null) return "No scoped reporting reader configured. Historical impact is unavailable.";
+        if (reader == null) return "Past activity is unavailable because reporting is not set up.";
         var changed = Changed(current, draft);
         bool thresholdChanged = current.ReviewThreshold != draft.ReviewThreshold;
-        if (!thresholdChanged && changed.Length == 0) return "No rule or threshold differences from the active revision.";
+        if (!thresholdChanged && changed.Length == 0) return "There are no differences from the active settings.";
         var until = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(1);
         try
         {
@@ -193,11 +198,11 @@ public static class PolicyPage
             long count = report.MatchingDetails ?? report.Rows.Count;
             return count.ToString("N0", CultureInfo.InvariantCulture) +
                 (count >= RegistrationReportQuery.MaxCount || (!report.MatchingDetails.HasValue && report.HasMore) ? "+" : "") +
-                " retained matching attempts in the last 30 days" +
-                (thresholdChanged ? " (any retained outcome because the review threshold changes)." : " with at least one changed recorded reason.");
+                " matching registration attempts saved from the last 30 days" +
+                (thresholdChanged ? " (all saved outcomes, since the review threshold changes)." : " with at least one warning affected by your changes.");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception) { return "Historical impact is unavailable. The reporting query could not be completed."; }
+        catch (Exception) { return "Past activity is temporarily unavailable. You can still review the proposed settings."; }
     }
 
     private static IResult Html(string content) => Results.Content(content, "text/html; charset=utf-8");
@@ -210,33 +215,35 @@ public static class PolicyPage
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Detection policy</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}@media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.summary{display:flex;gap:32px;flex-wrap:wrap}.summary span{display:block;color:var(--muted);font-size:12px}.summary strong{font-size:18px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:580px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:middle}th{color:var(--muted);background:var(--soft);font-size:12px}td small{display:block;color:var(--muted)}select,input,button,.button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px}input[type=number]{width:100px}select{width:145px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}.warning{color:var(--alert)}.locked{color:var(--muted);padding:12px;background:var(--soft);border-radius:6px}.restore{display:inline-block}code{overflow-wrap:anywhere}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:650px){.panel{padding:12px}.summary{gap:15px}}
-.action-key{margin:14px 0 18px;padding:12px 14px;background:var(--soft);border-radius:6px}.action-key>summary{font-weight:700;cursor:pointer}.action-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin-top:12px}.action-grid strong{display:block}.action-grid p{margin:3px 0}.rule-info summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}.rule-info summary::-webkit-details-marker{display:none}.info-icon{display:inline-grid;place-items:center;flex:0 0 18px;height:18px;border:1px solid var(--blue);border-radius:50%;color:var(--blue);font-size:12px;font-weight:700}.rule-info p{max-width:420px;margin:8px 0;color:var(--muted)}.baseline{white-space:nowrap;color:var(--muted)}summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:850px){.action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.action-grid{grid-template-columns:1fr}}
+.notice{margin:16px 0 0;padding:12px 14px;border-radius:6px;border:1px solid var(--blue);background:var(--soft)}.action-key{margin:14px 0 18px;padding:12px 14px;background:var(--soft);border-radius:6px}.action-key>summary{font-weight:700;cursor:pointer}.action-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin-top:12px}.action-grid strong{display:block}.action-grid p{margin:3px 0}.rule-info summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}.rule-info summary::-webkit-details-marker{display:none}.info-icon{display:inline-grid;place-items:center;flex:0 0 18px;height:18px;border:1px solid var(--blue);border-radius:50%;color:var(--blue);font-size:12px;font-weight:700}.rule-info p{max-width:420px;margin:8px 0;color:var(--muted)}.baseline{white-space:nowrap;color:var(--muted)}summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:850px){.action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.action-grid{grid-template-columns:1fr}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.SettingsHeader(html, registrationPath, theme);
         html.Append("<main><h1>Detection policy</h1><p class=\"muted\">");
-        html.Append(demo ? "Synthetic local preview · changes reset on restart" : "Authorized administration · scope: " + E(current.Scope))
-            .Append("</p><section class=\"panel summary\"><div><span>Active revision</span><strong>")
+        html.Append(demo ? "Test dashboard · changes reset when the app restarts" : "Manage spam detection settings for: " + E(current.Scope))
+            .Append("</p><section class=\"panel summary\"><div><span>Current settings</span><strong>")
             .Append(current.Version == 0 ? "Host defaults" : "Version " + Number(current.Version))
-            .Append("</strong></div><div><span>Host mode (read-only)</span><strong>").Append(E(detector.Mode.ToString()))
+            .Append("</strong></div><div><span>Protection mode (read-only)</span><strong>").Append(E(detector.Mode.ToString()))
             .Append("</strong></div><div><span>Review threshold</span><strong>").Append(E(Threshold(current.Policy, detector)))
             .Append("</strong></div></section>");
-        if (detector.Mode == ShieldMode.Monitor) html.Append("<p class=\"muted\">Monitor reports recommendations but never enforces a detector block or review.</p>");
+        if (detector.Mode == ShieldMode.Monitor) html.Append("<p class=\"muted\">Monitor records what SpamShield would recommend without applying the detector’s blocks or reviews.</p>");
+        else html.Append("<p class=\"muted\">Enforce applies the detector’s recommendation. The app still controls what happens next.</p>");
         return html;
     }
 
     private static string Render(DetectorPolicyRevision current, IReadOnlyList<DetectorPolicyRevision> history,
-        string token, SpamDetector detector, bool demo, string? registrationPath, string theme)
+        string token, SpamDetector detector, bool demo, string? registrationPath, string theme, string? notice = null)
     {
         var html = Start(current, detector, demo, registrationPath, theme);
+        if (notice != null) html.Append("<p role=\"status\" class=\"notice\">").Append(E(notice)).Append("</p>");
         html.Append("<section class=\"panel\"><h2>Detection rules</h2><form method=\"post\">")
             .Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)))
             .Append("<label>Review threshold <input type=\"number\" name=\"threshold\" min=\"1\" max=\"100\" aria-describedby=\"threshold-help\" placeholder=\"")
             .Append(Number(detector.DefaultReviewThreshold)).Append("\" value=\"")
             .Append(current.Policy.ReviewThreshold?.ToString(CultureInfo.InvariantCulture) ?? "")
             .Append("\"></label><p id=\"threshold-help\" class=\"muted\">Host default: ").Append(Number(detector.DefaultReviewThreshold))
-            .Append(" out of 100. Leave blank to use it. Scores at or above the active threshold recommend Review unless a hard rejection applies. Scores alone never cause a rejection.</p>");
+            .Append(" out of 100 points. Leave blank to keep this default. SpamShield adds up warning points: reaching the threshold recommends Review. A matching Block rule takes priority. Points are not a percentage chance of spam.</p>");
         AppendActionKey(html);
-        html.Append("<p class=\"muted\">Click the information icon next to a rule to learn more. Default phone uncertainty points follow the active review threshold; only the largest phone/cell uncertainty score counts.</p>")
+        html.Append("<p class=\"muted\">Click the information icon beside a rule for an example. Default points for uncertain phone numbers equal your current review threshold. If both phone fields raise warnings, only the highest phone warning score is added. Points apply to Score, Review and Block. Host default ignores edits to the points field; Log only and Disabled use zero points.</p>")
             .Append("<div class=\"scroll\"><table><thead><tr><th>Rule</th><th>Default action &amp; points</th><th>Action</th><th>Points</th></tr></thead><tbody>");
         foreach (var reason in DetectorPolicy.EditableReasons)
         {
@@ -247,19 +254,19 @@ public static class PolicyPage
             html.Append("<tr><td><details class=\"rule-info\"><summary title=\"About this rule\"><span>")
                 .Append(E(ReasonLabel(reason))).Append("</span><span class=\"info-icon\" aria-hidden=\"true\">i</span></summary><p>")
                 .Append(E(help.Explanation)).Append("</p><p><strong>Example:</strong> ").Append(E(help.Example))
-                .Append("</p></details><small>").Append(reason).Append("</small></td><td class=\"baseline\">")
+                .Append("</p><small>Rule ID: ").Append(reason).Append("</small></details></td><td class=\"baseline\">")
                 .Append(E(DefaultRuleText(current.Policy, reason, detector))).Append("</td><td><select aria-label=\"Action for ")
-                .Append(E(reason.ToString())).Append("\" name=\"a").Append((int)reason).Append("\">");
+                .Append(E(ReasonLabel(reason))).Append("\" name=\"a").Append((int)reason).Append("\">");
             Option("Default", "Host default");
             foreach (var action in Enum.GetValues<RuleAction>())
                 if (action != RuleAction.Block || DetectorPolicy.CanBlock(reason)) Option(action.ToString(), action == RuleAction.LogOnly ? "Log only" : action.ToString());
-            html.Append("</select></td><td><input aria-label=\"Points for ").Append(reason).Append("\" name=\"s").Append((int)reason)
+            html.Append("</select></td><td><input aria-label=\"Points for ").Append(E(ReasonLabel(reason))).Append("\" name=\"s").Append((int)reason)
                 .Append("\" type=\"number\" min=\"0\" max=\"100\" value=\"").Append(overridden ? rule!.Score : baseline.Score).Append("\" required></td></tr>");
             void Option(string value, string label) => html.Append("<option value=\"").Append(E(value)).Append("\"")
                 .Append(selected == value ? " selected" : "").Append(">").Append(E(label)).Append("</option>");
         }
-        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Required contact fields, invalid format, reserved numbers, infrastructure diagnostics, host mode and verification guard quotas cannot be modified here.</p><div class=\"actions\"><button class=\"primary\" type=\"submit\">Preview changes</button></div></form></section>");
-        html.Append("<section class=\"panel\"><h2>Revision history</h2><div class=\"scroll\"><table><thead><tr><th>Revision</th><th>Actor</th><th>Time (UTC)</th><th>Change</th><th></th></tr></thead><tbody>");
+        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Some basic protections cannot be changed here: required contact details, invalid contact formats, reserved phone numbers, system checks, protection mode, and limits on sending verification codes.</p><div class=\"actions\"><button class=\"primary\" type=\"submit\">Review changes</button><span class=\"muted\">See what will change before applying it. Nothing is saved yet.</span></div></form></section>");
+        html.Append("<section class=\"panel\"><h2>Settings history</h2><div class=\"scroll\"><table><thead><tr><th>Version</th><th>Changed by</th><th>Time (UTC)</th><th>Change</th><th></th></tr></thead><tbody>");
         foreach (var revision in history)
         {
             html.Append("<tr><td>").Append(revision.Version == 0 ? "Host defaults" : Number(revision.Version))
@@ -277,7 +284,7 @@ public static class PolicyPage
             html.Append("<form method=\"post\" class=\"actions\">").Append(token).Append(Hidden("operation", "restore"))
                 .Append(Hidden("version", Number(current.Version))).Append("<label>Earlier revision <input type=\"number\" name=\"target\" min=\"0\" max=\"")
                 .Append(Number(current.Version - 1)).Append("\" required></label><button type=\"submit\">Preview restore</button></form>");
-        html.Append("</div><p class=\"muted\">Restoring a revision creates a new version. The previous history remains intact.</p></section></main></body></html>");
+        html.Append("</div><p class=\"muted\">Restore earlier settings to use them again. This creates a new version without deleting the history.</p></section></main></body></html>");
         return html.ToString();
 
         void RestoreForm(long target, string label) => html.Append("<form class=\"restore\" method=\"post\">").Append(token)
@@ -289,8 +296,8 @@ public static class PolicyPage
         SpamDetector detector, bool demo, string impact, string preview, string token, string? registrationPath, string theme)
     {
         var html = Start(current, detector, demo, registrationPath, theme);
-        html.Append("<section class=\"panel\"><h2>").Append(restore.HasValue ? "Preview restore of revision " + Number(restore.Value) : "Preview changes")
-            .Append("</h2><p class=\"warning\">Nothing has been applied. Publishing changes future detector recommendations in this scope only.</p><div class=\"scroll\"><table><thead><tr><th>Setting</th><th>Current</th><th>Proposed</th></tr></thead><tbody>");
+        html.Append("<section class=\"panel\"><h2>").Append(restore.HasValue ? "Review restoring version " + Number(restore.Value) : "Review changes")
+            .Append("</h2><p class=\"warning\">Nothing has changed yet. Applying these settings affects future registration checks only. Past registration results stay the same.</p><div class=\"scroll\"><table><thead><tr><th>Setting</th><th>Current setting</th><th>New setting</th></tr></thead><tbody>");
         if (draft.ReviewThreshold != current.Policy.ReviewThreshold)
             Row("Review threshold", Threshold(current.Policy, detector), Threshold(draft, detector));
         foreach (var reason in DetectorPolicy.EditableReasons)
@@ -299,10 +306,10 @@ public static class PolicyPage
             string newValue = RuleDisplay(draft, reason, detector);
             if (oldValue != newValue) Row(ReasonLabel(reason), oldValue, newValue);
         }
-        html.Append("</tbody></table></div></section><section class=\"panel\"><h2>Observed historical impact</h2><p>")
-            .Append(E(impact)).Append("</p><p class=\"muted\">Not a prediction of blocked or allowed registrations. Older or disabled findings may not have been recorded, and historical decisions are not replayed.</p>")
+        html.Append("</tbody></table></div></section><section class=\"panel\"><h2>Related registration activity</h2><p>")
+            .Append(E(impact)).Append("</p><p class=\"muted\">This is a count of relevant past attempts, not a prediction of what would have been blocked. Older or disabled warnings may be missing. No past decisions are recalculated.</p>")
             .Append("<form method=\"post\">").Append(token).Append(Hidden("operation", "publish")).Append(Hidden("preview", preview))
-            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes and want to publish a new revision.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Publish revision</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
+            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have checked these settings and want to apply them to future registration checks.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Apply changes</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
         return html.ToString();
 
         void Row(string label, string oldValue, string newValue) => html.Append("<tr><td>").Append(E(label)).Append("</td><td>")
@@ -312,13 +319,13 @@ public static class PolicyPage
     private static void AppendActionKey(StringBuilder html)
     {
         html.Append("<details class=\"action-key\" open><summary>Action key</summary><div class=\"action-grid\">");
-        Add("Host default", "Keep the host's existing action and points. The default column shows what applies.", "Use the configured disposable-domain rule.");
-        Add("Score", "Add points. A combined score meeting the threshold recommends Review, never a hard rejection.", "20 points with a threshold of 35 does not trigger Review on its own.");
-        Add("Review", "Force a Review recommendation unless a hard rejection also matches, and add this rule's points.", "A 10-point finding can still recommend Review.");
-        Add("Block", "Always recommend Reject when this rule matches, regardless of points. Only allowed for eligible rules.", "A confirmed disposable-domain match can reject with 5 points.");
-        Add("Log only", "Keep the finding in detection results but add zero points and no forced action.", "Observe unusual email syntax without penalizing it.");
-        Add("Disabled", "Do not include this rule's finding in detection results or scoring.", "Suppress this detector signal; other protections still apply.");
-        html.Append("</div><p class=\"muted\">Actions describe detector recommendations. Host mode, challenges, verification guard limits and locked rules remain independent. A Review is not necessarily manual approval.</p></details>");
+        Add("Host default", "Keep the original settings chosen by your app administrator. The default column shows the action and points.", "The default may block a temporary email address.");
+        Add("Score", "Add warning points when this rule matches. Reaching the review threshold recommends Review, not Reject.", "20 + 15 = 35 points. If the threshold is 35, SpamShield recommends Review.");
+        Add("Review", "Add points and recommend Review whenever this rule matches, even with a low score. A Block rule still takes priority.", "A 10-point warning can trigger Review.");
+        Add("Block", "Add points and recommend rejecting the registration when this rule matches, even with a low score. Only certain rules offer Block.", "A known temporary email address could be rejected with 5 points.");
+        Add("Log only", "Record the warning without adding points or requiring Review or Reject.", "Track unusual email addresses without raising the risk score.");
+        Add("Disabled", "Turn this rule off. Its warning and points will not appear in the detection result.", "Ignore this warning while keeping all other protections on.");
+        html.Append("</div><p class=\"muted\">Review means SpamShield recommends extra checks. Your app decides whether to hold the registration, ask for verification, or use another response. These settings do not change verification code limits or other protection features.</p></details>");
 
         void Add(string name, string meaning, string example) => html.Append("<div><strong>").Append(E(name))
             .Append("</strong><p>").Append(E(meaning)).Append("</p><small class=\"muted\">Example: ").Append(E(example)).Append("</small></div>");
@@ -326,28 +333,37 @@ public static class PolicyPage
 
     private static (string Explanation, string Example) RuleHelp(ReasonCode reason) => reason switch
     {
-        ReasonCode.UnusualEmailSyntax => ("An uncommon but parseable mailbox format. It may be legitimate; invalid email formats are a separate locked rule.", "A quoted mailbox name such as \"first last\"@example.org."),
-        ReasonCode.DisposableEmailDomain => ("The domain is on the disposable email catalog. These services provide temporary inboxes.", "newuser@disposable.example.org (synthetic demo domain)."),
-        ReasonCode.RelatedWatchedDomain => ("A domain matches a configured watched-domain family. This is a suspicion signal, not proof of abuse.", "A lookalike domain matching a family the host explicitly configured."),
-        ReasonCode.RecentlyRegisteredDomain => ("Domain intelligence indicates the domain was created within the host's configured recent-age window.", "A domain registered yesterday when the host checks the last 14 days."),
-        ReasonCode.RegistrationVelocity => ("Registration attempts from a trusted source or network reach the host's configured count within its time window. This is separate from verification quotas.", "A source makes 10 attempts in five minutes if those are the host's configured limits."),
-        ReasonCode.WatchedIpAddress => ("The trusted request IP matches an address on the host's watchlist.", "192.0.2.20 if explicitly watchlisted (documentation address)."),
-        ReasonCode.DomainExplicitlyRejectsMail => ("Domain intelligence reports a null MX record, meaning the domain explicitly does not accept email.", "A DNS mail record of MX 0 ."),
-        ReasonCode.DomainNotFound => ("Domain intelligence reports that the email domain does not exist.", "A DNS lookup returns NXDOMAIN for the domain."),
-        ReasonCode.DomainHasNoMailRoute => ("Domain intelligence reports no usable mail exchange or fallback address route.", "No usable MX, A or AAAA record."),
-        ReasonCode.Nanp555Exchange => ("The region is established as North American and the number uses a 555 exchange outside the locked fictional-number range. Some such numbers may be legitimate.", "+1 202-555-2345 (illustrative format)."),
-        ReasonCode.PossibleNanp555Exchange => ("A number resembles a North American 555 exchange, but its region is uncertain. This cannot be configured as a hard block.", "202-555-2345 without a confirmed country code."),
-        ReasonCode.UnrecognizedNationalFormat => ("The national phone format cannot be interpreted confidently without more regional context.", "020 7946 0958 without an international dialling code."),
-        ReasonCode.ImplausibleNumberPattern => ("A structurally questionable number, such as identical repeated digits. It is not proof that the number is fake.", "2222222222."),
+        ReasonCode.UnusualEmailSyntax => ("The email address uses a less common format. It may still be real. Clearly invalid addresses are handled by a separate rule.", "A mailbox name containing spaces in quotes, such as \"first last\"@example.org."),
+        ReasonCode.DisposableEmailDomain => ("The email provider is known for offering temporary inboxes that people can use to sign up and throw away.", "newuser@disposable.example.org (a test-only provider)."),
+        ReasonCode.RelatedWatchedDomain => ("The email provider name has a number added to a name that your app administrator has chosen to watch. This is a warning, not proof of spam.", "Example42.org if example.org is a watched name."),
+        ReasonCode.RecentlyRegisteredDomain => ("The website name after the @ in the email was registered recently, based on available domain information.", "A website registered yesterday if the app checks the last 14 days."),
+        ReasonCode.RegistrationVelocity => ("Too many sign-up attempts come from the same trusted network source within a short time. The app sets the exact limit.", "Many registration attempts in a few minutes. This is separate from verification code limits."),
+        ReasonCode.WatchedIpAddress => ("The internet address used for a registration is on a list your app administrator chose to watch.", "A registration from an address already on the watchlist."),
+        ReasonCode.DomainExplicitlyRejectsMail => ("The email provider has publicly said that it does not accept email (a null MX record).", "A website that explicitly says it has no email service."),
+        ReasonCode.DomainNotFound => ("The system checks the website name after the @ and receives a response saying it does not exist.", "A made-up website name that is confirmed not to exist."),
+        ReasonCode.DomainHasNoMailRoute => ("The system cannot find a way to deliver email to the domain based on its mail and address records.", "A website name without usable mail or address records."),
+        ReasonCode.Nanp555Exchange => ("A phone number known to be in the North American numbering system uses 555 as its middle three digits. Some such numbers may be real. Reserved fictional numbers are handled separately.", "+1 202-555-2345 (example format)."),
+        ReasonCode.PossibleNanp555Exchange => ("The phone number looks like a North American 555 number, but its country or region is not certain. This rule cannot block on its own.", "202-555-2345 when the region is unknown."),
+        ReasonCode.UnrecognizedNationalFormat => ("The number uses a local format that SpamShield cannot confidently recognize. It may be a valid number from another country.", "020 7946 0958 without its country code."),
+        ReasonCode.ImplausibleNumberPattern => ("The number has a suspicious pattern, such as the same digit repeated. It may still be valid.", "2222222222."),
         _ => throw new ArgumentOutOfRangeException(nameof(reason))
     };
 
     private static string ReasonLabel(ReasonCode reason) => reason switch
     {
-        ReasonCode.Nanp555Exchange => "North American 555 exchange (confirmed region)",
-        ReasonCode.PossibleNanp555Exchange => "Possible 555 exchange (unknown region)",
-        ReasonCode.DomainExplicitlyRejectsMail => "Email domain explicitly rejects mail",
+        ReasonCode.UnusualEmailSyntax => "Unusual email format",
+        ReasonCode.DisposableEmailDomain => "Temporary email provider",
+        ReasonCode.RelatedWatchedDomain => "Related watched email domain",
+        ReasonCode.RecentlyRegisteredDomain => "Recently created email domain",
+        ReasonCode.RegistrationVelocity => "Too many registration attempts",
         ReasonCode.WatchedIpAddress => "Watched IP address",
-        _ => System.Text.RegularExpressions.Regex.Replace(reason.ToString(), "(?<!^)([A-Z])", " $1")
+        ReasonCode.DomainExplicitlyRejectsMail => "Email domain does not accept mail",
+        ReasonCode.DomainNotFound => "Email domain does not exist",
+        ReasonCode.DomainHasNoMailRoute => "No way to deliver email",
+        ReasonCode.Nanp555Exchange => "North American 555 number (confirmed region)",
+        ReasonCode.PossibleNanp555Exchange => "Possible 555 number (unknown region)",
+        ReasonCode.UnrecognizedNationalFormat => "Unrecognized local phone format",
+        ReasonCode.ImplausibleNumberPattern => "Suspicious phone number pattern",
+        _ => reason.ToString()
     };
 }
