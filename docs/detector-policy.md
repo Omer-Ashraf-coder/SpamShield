@@ -31,7 +31,7 @@ Each new analyzed registration records the captured revision ID in `DetectionRes
 dotnet run --project examples/AspNetCoreDemo -c Release -- --dashboard
 ```
 
-Open `http://127.0.0.1:5080/spamshield/policy` or click Policies on the dashboard. This is a synthetic, loopback-only reference editor using an in-memory policy store. No production accounts, email, database or credentials are touched. Policy revisions and the local history reset on restart. The HTTP self-test exercises a separate policy-admin role, antiforgery, preview/publish, stale-token rejection and rollback.
+Open `http://127.0.0.1:5080/spamshield/policy` or click Settings on the dashboard. This is a synthetic, loopback-only reference editor using an in-memory policy store. No production accounts, email, database or credentials are touched. Policy revisions and the local history reset on restart. The HTTP self-test exercises a separate policy-admin role, antiforgery, preview/publish, stale-token rejection and rollback.
 
 ## Durable SQL setup
 
@@ -59,7 +59,7 @@ builder.Services.AddAuthorization(options => options.AddPolicy("SpamShieldPolicy
 
 // After building app and the host's authentication/authorization middleware:
 app.MapProtectedPolicyDashboard("/admin/spamshield/policy", "SpamShieldPolicyAdmin",
-    policyManager, detector, approvedScopedReportReader);
+    policyManager, detector, approvedScopedReportReader, registrationPath: "/admin/spamshield");
 
 // In the trusted registration handler, using the existing detector singleton:
 var revision = policyManager.Current;

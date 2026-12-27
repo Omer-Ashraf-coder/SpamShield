@@ -18,33 +18,32 @@ public static class PolicyPage
 {
     public static void MapProtectedPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         string authorizationPolicy, DetectorPolicyManager manager, SpamDetector detector,
-        IRegistrationReportReader? scopedReporting = null)
+        IRegistrationReportReader? scopedReporting = null, string? registrationPath = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("A dedicated policy-management authorization policy is required.", nameof(authorizationPolicy));
         ArgumentNullException.ThrowIfNull(manager);
         ArgumentNullException.ThrowIfNull(detector);
-        if (string.IsNullOrEmpty(path) || path[0] != '/' || path.StartsWith("//", StringComparison.Ordinal) ||
-            path.Any(c => char.IsControl(c) || c is '\\' or '?' or '#' or '{' or '}'))
-            throw new ArgumentException("Expected a fixed local policy path.");
+        if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)))
+            throw new ArgumentException("Expected fixed local dashboard paths.");
         endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath))).RequireAuthorization(authorizationPolicy);
         endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath))).RequireAuthorization(authorizationPolicy);
     }
 
     // Synthetic loopback demo only. Never map this route in a real application.
     internal static void MapDemoPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         DetectorPolicyManager manager, SpamDetector detector, IRegistrationReportReader reporting)
     {
-        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true)));
-        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true)));
+        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield")));
+        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield")));
     }
 
     private sealed record Ticket(string Actor, long ExpectedVersion, string Payload, long? RestoreVersion);
 
     private static async Task<IResult> Handle(HttpContext http, DetectorPolicyManager manager, SpamDetector detector,
-        IRegistrationReportReader? reporting, string path, bool demo)
+        IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -61,6 +60,7 @@ public static class PolicyPage
         catch (ArgumentException) { return Results.StatusCode(403); }
 
         var ct = http.RequestAborted;
+        string theme = DashboardChrome.Theme(http.Request.Query["theme"].ToString());
         try
         {
             var antiforgery = http.RequestServices.GetRequiredService<IAntiforgery>();
@@ -70,7 +70,7 @@ public static class PolicyPage
             {
                 var current = await manager.RefreshAsync(ct);
                 var history = await manager.ReadHistoryAsync(ct);
-                return Html(Render(current, history, Token(antiforgery, http), detector, demo));
+                return Html(Render(current, history, Token(antiforgery, http), detector, demo, registrationPath, theme));
             }
 
             // Bound form parsing and accept only standard same-origin HTML forms.
@@ -94,7 +94,7 @@ public static class PolicyPage
                 var policy = DetectorPolicy.Decode(ticket.Payload);
                 await manager.PublishAsync(active.Version, policy, actor, ticket.RestoreVersion, ct);
                 // POST/redirect/GET avoids resubmission when refreshing.
-                return Results.Redirect(path);
+                return Results.Redirect(DashboardChrome.WithTheme(path, theme));
             }
             if (operation != "preview" && operation != "restore") throw new ArgumentException("Unknown policy action.");
             if (ParseLong(Value(form, "version")) != active.Version) throw new PolicyConflictException();
@@ -113,7 +113,7 @@ public static class PolicyPage
             string impact = await PreviewImpact(reporting, active.Policy, draft, ct);
             string preview = protector.Protect(JsonSerializer.Serialize(new Ticket(actor, active.Version, draft.Encode(), restore)),
                 TimeSpan.FromMinutes(10));
-            return Html(RenderPreview(active, draft, restore, detector, demo, impact, preview, Token(antiforgery, http)));
+            return Html(RenderPreview(active, draft, restore, detector, demo, impact, preview, Token(antiforgery, http), registrationPath, theme));
         }
         catch (AntiforgeryValidationException) { return Results.Text("Invalid or expired form token. Reload the policy page.", statusCode: 400); }
         catch (PolicyConflictException) { return Results.Text("Policy changed. Reload the policy page and preview again.", statusCode: 409); }
@@ -205,13 +205,15 @@ public static class PolicyPage
     private static string Number(long value) => value.ToString(CultureInfo.InvariantCulture);
     private static string Hidden(string key, string value) => "<input type=\"hidden\" name=\"" + E(key) + "\" value=\"" + E(value) + "\">";
 
-    private static StringBuilder Start(DetectorPolicyRevision current, SpamDetector detector, bool demo)
+    private static StringBuilder Start(DetectorPolicyRevision current, SpamDetector detector, bool demo, string? registrationPath, string theme)
     {
-        var html = new StringBuilder(@"<!doctype html><html lang=""en""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Detection policy</title><style>
-:root{color-scheme:light dark;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}@media(prefers-color-scheme:dark){:root{--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}header{background:var(--accent);color:#fff;padding:16px max(22px,calc((100% - 1300px)/2 + 22px));font-size:20px;font-weight:700;white-space:nowrap}main{max-width:1300px;margin:auto;padding:25px 22px 40px}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.summary{display:flex;gap:32px;flex-wrap:wrap}.summary span{display:block;color:var(--muted);font-size:12px}.summary strong{font-size:18px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:580px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:middle}th{color:var(--muted);background:var(--soft);font-size:12px}td small{display:block;color:var(--muted)}select,input,button,.button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px}input[type=number]{width:100px}select{width:145px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}.warning{color:var(--alert)}.locked{color:var(--muted);padding:12px;background:var(--soft);border-radius:6px}.restore{display:inline-block}code{overflow-wrap:anywhere}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:650px){main{padding:15px 12px}.panel{padding:12px}.summary{gap:15px}}
+        var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Detection policy</title><style>
+:root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}@media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.summary{display:flex;gap:32px;flex-wrap:wrap}.summary span{display:block;color:var(--muted);font-size:12px}.summary strong{font-size:18px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:580px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:middle}th{color:var(--muted);background:var(--soft);font-size:12px}td small{display:block;color:var(--muted)}select,input,button,.button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px}input[type=number]{width:100px}select{width:145px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}.warning{color:var(--alert)}.locked{color:var(--muted);padding:12px;background:var(--soft);border-radius:6px}.restore{display:inline-block}code{overflow-wrap:anywhere}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:650px){.panel{padding:12px}.summary{gap:15px}}
 .action-key{margin:14px 0 18px;padding:12px 14px;background:var(--soft);border-radius:6px}.action-key>summary{font-weight:700;cursor:pointer}.action-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin-top:12px}.action-grid strong{display:block}.action-grid p{margin:3px 0}.rule-info summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}.rule-info summary::-webkit-details-marker{display:none}.info-icon{display:inline-grid;place-items:center;flex:0 0 18px;height:18px;border:1px solid var(--blue);border-radius:50%;color:var(--blue);font-size:12px;font-weight:700}.rule-info p{max-width:420px;margin:8px 0;color:var(--muted)}.baseline{white-space:nowrap;color:var(--muted)}summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:850px){.action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.action-grid{grid-template-columns:1fr}}
-</style></head><body><header>SpamShield</header><main><h1>Detection policy</h1><p class=""muted"">");
+").Append(DashboardChrome.Css).Append("</style></head><body>");
+        DashboardChrome.SettingsHeader(html, registrationPath, theme);
+        html.Append("<main><h1>Detection policy</h1><p class=\"muted\">");
         html.Append(demo ? "Synthetic local preview · changes reset on restart" : "Authorized administration · scope: " + E(current.Scope))
             .Append("</p><section class=\"panel summary\"><div><span>Active revision</span><strong>")
             .Append(current.Version == 0 ? "Host defaults" : "Version " + Number(current.Version))
@@ -223,10 +225,9 @@ public static class PolicyPage
     }
 
     private static string Render(DetectorPolicyRevision current, IReadOnlyList<DetectorPolicyRevision> history,
-        string token, SpamDetector detector, bool demo)
+        string token, SpamDetector detector, bool demo, string? registrationPath, string theme)
     {
-        var html = Start(current, detector, demo);
-        if (demo) html.Append("<p><a href=\"/spamshield\">Registration activity</a></p>");
+        var html = Start(current, detector, demo, registrationPath, theme);
         html.Append("<section class=\"panel\"><h2>Detection rules</h2><form method=\"post\">")
             .Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)))
             .Append("<label>Review threshold <input type=\"number\" name=\"threshold\" min=\"1\" max=\"100\" aria-describedby=\"threshold-help\" placeholder=\"")
@@ -285,9 +286,9 @@ public static class PolicyPage
     }
 
     private static string RenderPreview(DetectorPolicyRevision current, DetectorPolicy draft, long? restore,
-        SpamDetector detector, bool demo, string impact, string preview, string token)
+        SpamDetector detector, bool demo, string impact, string preview, string token, string? registrationPath, string theme)
     {
-        var html = Start(current, detector, demo);
+        var html = Start(current, detector, demo, registrationPath, theme);
         html.Append("<section class=\"panel\"><h2>").Append(restore.HasValue ? "Preview restore of revision " + Number(restore.Value) : "Preview changes")
             .Append("</h2><p class=\"warning\">Nothing has been applied. Publishing changes future detector recommendations in this scope only.</p><div class=\"scroll\"><table><thead><tr><th>Setting</th><th>Current</th><th>Proposed</th></tr></thead><tbody>");
         if (draft.ReviewThreshold != current.Policy.ReviewThreshold)
@@ -301,7 +302,7 @@ public static class PolicyPage
         html.Append("</tbody></table></div></section><section class=\"panel\"><h2>Observed historical impact</h2><p>")
             .Append(E(impact)).Append("</p><p class=\"muted\">Not a prediction of blocked or allowed registrations. Older or disabled findings may not have been recorded, and historical decisions are not replayed.</p>")
             .Append("<form method=\"post\">").Append(token).Append(Hidden("operation", "publish")).Append(Hidden("preview", preview))
-            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes and want to publish a new revision.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Publish revision</button><a class=\"button\" href=\"?\">Cancel</a></div></form></section></main></body></html>");
+            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes and want to publish a new revision.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Publish revision</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
         return html.ToString();
 
         void Row(string label, string oldValue, string newValue) => html.Append("<tr><td>").Append(E(label)).Append("</td><td>")

@@ -113,9 +113,9 @@ if (selfTest)
     app.UseAuthorization();
     app.MapProtectedDashboard("/staff-test/spamshield", "DashboardStaffTest");
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
-        app.Services.GetRequiredService<RegistrationAudit>());
+        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy");
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
-        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
+        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting");
 }
 app.MapPost("/registration/verification", (RegistrationInput input, HttpContext context,
     SpamDetector detector, VerificationGuard guard, FakeMailSender sender, RegistrationAudit audit, DetectorPolicyManager policyManager) =>
