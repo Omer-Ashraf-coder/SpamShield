@@ -554,7 +554,23 @@ public sealed class SqlServerStorageTests
         var denied = f.Worker().Challenges.TryIssue(Pending, Request());
         Assert.Equal(ChallengeIssueStatus.StoreUnavailable, denied.Status);
         Assert.Null(denied.TakeDeliveryCode());
-        Assert.NotEmpty(f.Store.Read(Deployment, 1)); // guard admission was consumed, not refunded.
+        Assert.Empty(f.Store.Read(Deployment, 1)); // unavailable during preflight: no guard admission attempted.
+    }
+
+    [Fact]
+    public void KnownDeniedResendAcrossWorkersDoesNotConsumeSharedGuardBudget()
+    {
+        var f = new Fixture();
+        f.GuardOptions.IpQuota = new VerificationQuota(2, TimeSpan.FromMinutes(5));
+        var options = new ChallengeOptions { MaximumIssues = 1 };
+        var first = Issue(f.Worker(options: options));
+        for (int i = 0; i < 10; i++)
+            Assert.Equal(ChallengeIssueStatus.IssueLimit, f.Worker(options: options).Challenges.TryIssue(Pending, Request()).Status);
+        var worker = f.Worker(options: options);
+        Assert.Equal(ChallengeVerificationStatus.Verified, worker.Challenges.TryVerify(Pending, Scope, Recipient, first.Id, first.Code));
+        Assert.Equal(ChallengeIssueStatus.AlreadyVerified, worker.Challenges.TryIssue(Pending, Request()).Status);
+        Assert.Equal(ChallengeIssueStatus.Issued, worker.Challenges.TryIssue("second", Request("second@example.org")).Status);
+        Assert.Equal(ChallengeIssueStatus.AdmissionDenied, worker.Challenges.TryIssue("third", Request("third@example.org")).Status);
     }
 
     [Fact]

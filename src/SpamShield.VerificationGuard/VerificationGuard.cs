@@ -8,6 +8,7 @@ namespace SpamShield.Verification;
 /// <summary>Reusable singleton for the explicit decision immediately before sending a verification email.</summary>
 public sealed class VerificationGuard
 {
+    private readonly int _reservedCapacityPercent;
     private readonly VerificationQuota _recipient;
     private readonly VerificationQuota _ip;
     private readonly VerificationQuota _sustainedSource;
@@ -39,6 +40,11 @@ public sealed class VerificationGuard
     {
         options ??= new VerificationGuardOptions();
         _diagnostics = options.OnStorageFailure;
+        if (options.ReservedCapacityPercent < 0 || options.ReservedCapacityPercent > 90)
+            throw new ArgumentOutOfRangeException(nameof(options.ReservedCapacityPercent));
+        if (options.ReservedCapacityPercent > 0 && store != null && store is not IReservedCapacityVerificationGuardStore)
+            throw new ArgumentException("This store does not support reserved verification capacity.", nameof(store));
+        _reservedCapacityPercent = options.ReservedCapacityPercent;
         _recipient = options.RecipientQuota ?? throw new ArgumentNullException(nameof(options.RecipientQuota));
         _ip = options.IpQuota ?? throw new ArgumentNullException(nameof(options.IpQuota));
         _sustainedSource = options.SustainedSourceQuota ?? throw new ArgumentNullException(nameof(options.SustainedSourceQuota));
@@ -135,10 +141,10 @@ public sealed class VerificationGuard
             send.Add(Bucket(VerificationDimension.Session, _session, scope, request.ServerSessionId));
             bounce.Add(Bucket(VerificationDimension.BouncedSession, _bounceSource, scope, request.ServerSessionId));
         }
-        send.Add(Bucket(VerificationDimension.Scope, _scope, scope));
-        send.Add(Bucket(VerificationDimension.SustainedScope, _sustainedScope, scope));
-        send.Add(Bucket(VerificationDimension.Application, _application, "all"));
-        send.Add(Bucket(VerificationDimension.SustainedApplication, _sustained, "all"));
+        send.Add(SharedBucket(VerificationDimension.Scope, _scope, scope, request));
+        send.Add(SharedBucket(VerificationDimension.SustainedScope, _sustainedScope, scope, request));
+        send.Add(SharedBucket(VerificationDimension.Application, _application, "all", request));
+        send.Add(SharedBucket(VerificationDimension.SustainedApplication, _sustained, "all", request));
 
         int at = email.LastIndexOf('@');
         var domain = email.Substring(at + 1);
@@ -220,6 +226,13 @@ public sealed class VerificationGuard
             fields.Add(family.LocalPartPrefix);
             AddQuota(family.Quota);
         }
+        // Preserve existing stamps when disabled. Reservation changes only admission counts,
+        // so the explicit SQL limits migration can keep all live counters.
+        if (limits && _reservedCapacityPercent != 0)
+        {
+            fields.Add("reserved-capacity-percent");
+            Add(_reservedCapacityPercent);
+        }
         return Fingerprint(fields.ToArray());
     }
 
@@ -274,6 +287,14 @@ public sealed class VerificationGuard
 
     private static bool ValidId(string? id) => !string.IsNullOrWhiteSpace(id) && id!.Length <= 128 &&
         !id.Any(c => char.IsControl(c));
+
+    private VerificationBucket SharedBucket(VerificationDimension dimension, VerificationQuota quota,
+        string key, VerificationRequest request)
+    {
+        var reserved = request.IsTrustedContinuation ? 0 : (int)((long)quota.Limit * _reservedCapacityPercent / 100);
+        return new VerificationBucket(Fingerprint("bucket", dimension.ToString(), key), dimension, quota,
+            quota.Limit - reserved);
+    }
 
     private VerificationBucket Bucket(VerificationDimension dimension, VerificationQuota quota, params string[] parts)
     {

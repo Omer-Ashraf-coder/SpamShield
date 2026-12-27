@@ -25,7 +25,10 @@ public sealed class TurnstileVerifier : IDisposable
     private readonly Func<DateTimeOffset> _clock;
     private readonly SemaphoreSlim _concurrency;
     private readonly int _attemptLimit;
-    private readonly Queue<DateTimeOffset> _attempts = new();
+    private readonly int _sourceAttemptLimit;
+    private readonly Queue<(DateTimeOffset Time, string? Source)> _attempts = new();
+    // Every entry is backed by a live global attempt, so the global limit also bounds source state.
+    private readonly Dictionary<string, int> _sourceAttempts = new(StringComparer.Ordinal);
     private readonly object _budgetGate = new();
     private DateTimeOffset _lastBudgetTime = DateTimeOffset.MinValue;
     private int _disposed;
@@ -62,11 +65,16 @@ public sealed class TurnstileVerifier : IDisposable
         if (options.MaximumAttemptsPerMinute is < 1 or > 100_000)
             throw new ArgumentOutOfRangeException(nameof(options.MaximumAttemptsPerMinute));
 
+        if (options.MaximumAttemptsPerSourcePerMinute < 0 ||
+            options.MaximumAttemptsPerSourcePerMinute > options.MaximumAttemptsPerMinute)
+            throw new ArgumentOutOfRangeException(nameof(options.MaximumAttemptsPerSourcePerMinute));
+
         _secret = secretKey;
         _action = options.ExpectedAction;
         _timeout = options.Timeout;
         _includeIp = options.IncludeRemoteIp;
         _attemptLimit = options.MaximumAttemptsPerMinute;
+        _sourceAttemptLimit = options.MaximumAttemptsPerSourcePerMinute;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _diagnostics = options.OnStorageFailure;
         _replays = replayStore ?? new InMemoryTurnstileReplayStore();
@@ -95,12 +103,20 @@ public sealed class TurnstileVerifier : IDisposable
         if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(nameof(TurnstileVerifier));
         if (!Printable(token, 1, MaxTokenLength) || !Identifier(expectedContext, 16, 255))
             return Result(TurnstileDecision.InvalidRequest);
+        if (trustedClientIp?.IsIPv4MappedToIPv6 == true) trustedClientIp = trustedClientIp.MapToIPv4();
+        if (trustedClientIp != null && (trustedClientIp.Equals(IPAddress.Any) ||
+            trustedClientIp.Equals(IPAddress.IPv6Any) || trustedClientIp.Equals(IPAddress.None)))
+            trustedClientIp = null;
+        if (_sourceAttemptLimit > 0 && trustedClientIp == null)
+            return Result(TurnstileDecision.InvalidRequest);
+        // Only retain a canonical address for the local budget when it is enabled.
+        var source = _sourceAttemptLimit > 0 ? NetworkIdentity.ForBudget(trustedClientIp!).ToString() : null;
         if (!_concurrency.Wait(0)) return Result(TurnstileDecision.Busy);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             var now = _clock();
-            if (!TryReserveAttempt(now)) return Result(TurnstileDecision.RateLimited);
+            if (!TryReserveAttempt(now, source)) return Result(TurnstileDecision.RateLimited);
             // A common digest (not scoped by action or tenant) enforces one claim across this trust boundary.
             string fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token!)));
             TurnstileClaimStatus claim;
@@ -122,12 +138,7 @@ public sealed class TurnstileVerifier : IDisposable
                 new("response", token!)
             };
             if (_includeIp && trustedClientIp != null)
-            {
-                if (trustedClientIp.IsIPv4MappedToIPv6) trustedClientIp = trustedClientIp.MapToIPv4();
-                if (!trustedClientIp.Equals(IPAddress.Any) && !trustedClientIp.Equals(IPAddress.IPv6Any) &&
-                    !trustedClientIp.Equals(IPAddress.None))
-                    fields.Add(new("remoteip", trustedClientIp.ToString()));
-            }
+                fields.Add(new("remoteip", trustedClientIp.ToString()));
 
             try
             {
@@ -218,15 +229,27 @@ public sealed class TurnstileVerifier : IDisposable
         return !string.IsNullOrEmpty(value);
     }
 
-    private bool TryReserveAttempt(DateTimeOffset now)
+    private bool TryReserveAttempt(DateTimeOffset now, string? source)
     {
         lock (_budgetGate)
         {
             if (now > _lastBudgetTime) _lastBudgetTime = now;
             now = _lastBudgetTime;
-            while (_attempts.Count > 0 && _attempts.Peek().AddMinutes(1) <= now) _attempts.Dequeue();
+            while (_attempts.Count > 0 && _attempts.Peek().Time.AddMinutes(1) <= now)
+            {
+                var expired = _attempts.Dequeue().Source;
+                if (expired == null) continue;
+                if (_sourceAttempts[expired] == 1) _sourceAttempts.Remove(expired);
+                else _sourceAttempts[expired]--;
+            }
             if (_attempts.Count >= _attemptLimit) return false;
-            _attempts.Enqueue(now);
+            if (source != null)
+            {
+                _sourceAttempts.TryGetValue(source, out int attempts);
+                if (attempts >= _sourceAttemptLimit) return false;
+                _sourceAttempts[source] = attempts + 1;
+            }
+            _attempts.Enqueue((now, source));
             return true;
         }
     }

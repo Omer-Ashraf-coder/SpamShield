@@ -168,6 +168,62 @@ public sealed class VerificationChallengeTests
         Assert.Equal(ChallengeVerificationStatus.Expired, f.Verify(second.Id, second.Code));
     }
 
+    [Theory]
+    [InlineData(ChallengeIssueStatus.IssueLimit)]
+    [InlineData(ChallengeIssueStatus.AlreadyVerified)]
+    [InlineData(ChallengeIssueStatus.AttemptsExhausted)]
+    public void KnownIneligibleResendsDoNotConsumeRemainingSendCapacity(ChallengeIssueStatus expected)
+    {
+        var options = new ChallengeOptions { MaximumIssues = 1, MaximumFailedAttempts = 1 };
+        var f = new Fixture(options, guardOptions: new VerificationGuardOptions
+        {
+            IpQuota = new VerificationQuota(2, TimeSpan.FromMinutes(5))
+        });
+        var first = Code(f.Issue());
+        if (expected == ChallengeIssueStatus.AlreadyVerified)
+            Assert.Equal(ChallengeVerificationStatus.Verified, f.Verify(first.Id, first.Code));
+        if (expected == ChallengeIssueStatus.AttemptsExhausted)
+            Assert.Equal(ChallengeVerificationStatus.AttemptsExhausted, f.Verify(first.Id, WrongCode(first.Code)));
+        for (int i = 0; i < 10; i++)
+        {
+            var denied = f.Issue();
+            Assert.Equal(expected, denied.Status);
+            Assert.Null(denied.TakeDeliveryCode());
+            Assert.Null(denied.SendPermit);
+        }
+        Assert.Equal(ChallengeIssueStatus.Issued, f.Issue(pending: "other", recipient: "other@example.org").Status);
+        Assert.Equal(ChallengeIssueStatus.AdmissionDenied, f.Issue(pending: "third", recipient: "third@example.org").Status);
+    }
+
+    [Fact]
+    public void AGuardDeniedResendDoesNotReplaceTheCurrentCode()
+    {
+        var f = new Fixture(guardOptions: new VerificationGuardOptions
+        {
+            IpQuota = new VerificationQuota(1, TimeSpan.FromMinutes(5))
+        });
+        var first = Code(f.Issue());
+        Assert.Equal(ChallengeIssueStatus.AdmissionDenied, f.Issue().Status);
+        Assert.Equal(ChallengeVerificationStatus.Verified, f.Verify(first.Id, first.Code));
+    }
+
+    [Fact]
+    public void TrustedContinuationCanUseReserveThroughChallengeServiceWithoutAnotherPermit()
+    {
+        var f = new Fixture(guardOptions: new VerificationGuardOptions
+        {
+            ScopeQuota = new VerificationQuota(2, TimeSpan.FromMinutes(5)),
+            ReservedCapacityPercent = 50
+        });
+        Code(f.Issue());
+        Assert.Equal(ChallengeIssueStatus.AdmissionDenied, f.Issue(pending: "second", recipient: "other@example.org").Status);
+        var trusted = VerificationRequest.ForTrustedContinuation("other@example.org", Source, scope: Scope);
+        var approved = f.Service.TryIssue("second", trusted);
+        Assert.Equal(ChallengeIssueStatus.Issued, approved.Status);
+        Assert.True(approved.SendPermit!.CanSend);
+        Assert.Equal(ChallengeIssueStatus.AdmissionDenied, f.Service.TryIssue("third", trusted).Status);
+    }
+
     [Fact]
     public void IssueLimitPreservesExistingChallenge()
     {

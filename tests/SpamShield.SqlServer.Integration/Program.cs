@@ -55,7 +55,9 @@ try
 VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('test-indexed',2,0x),
        ('test-faults',1,0x),('test-faults',2,0x),('test-load',1,0x),('test-load',2,0x),
        ('test-seal-snapshot',1,0x),('test-seal-snapshot',2,0x),
-       ('test-seal-indexed',1,0x),('test-seal-indexed',2,0x);";
+       ('test-seal-indexed',1,0x),('test-seal-indexed',2,0x),
+       ('test-reserve-snapshot',1,0x),('test-reserve-snapshot',2,0x),
+       ('test-reserve-indexed',1,0x),('test-reserve-indexed',2,0x);";
         await rows.ExecuteNonQueryAsync();
     }
 
@@ -553,6 +555,42 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='man
     await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);
 
     byte[] guardKey = RandomNumberGenerator.GetBytes(32), challengeKey = RandomNumberGenerator.GetBytes(32);
+    // Verify actual SQL persistence across workers, including the reservation policy fence.
+    foreach (var deployment in new[] { "test-reserve-snapshot", "test-reserve-indexed" })
+    {
+        var oldPolicy = new VerificationGuardOptions { SustainedScopeQuota = new(5, TimeSpan.FromDays(1)) };
+        var nextPolicy = new VerificationGuardOptions
+        {
+            SustainedScopeQuota = new(5, TimeSpan.FromDays(1)), ReservedCapacityPercent = 20
+        };
+        var challengeOptions = new ChallengeOptions { MaximumIssues = 1 };
+        SqlServerVerificationServices Worker(VerificationGuardOptions policy) => deployment == "test-reserve-indexed"
+            ? SqlServerVerificationServices.CreateIndexedGuard(Connect, deployment, guardKey, challengeKey, policy, challengeOptions)
+            : new SqlServerVerificationServices(Connect, deployment, guardKey, challengeKey, policy, challengeOptions);
+        var source = IPAddress.Parse("192.0.2.82");
+        var firstRequest = new VerificationRequest("first@example.org", source);
+        var first = Worker(oldPolicy).Challenges.TryIssue("first", firstRequest);
+        Require(first.Status == ChallengeIssueStatus.Issued, "Initial challenge failed.");
+        for (int i = 0; i < 6; i++)
+            Require(Worker(oldPolicy).Challenges.TryIssue("first", firstRequest).Status == ChallengeIssueStatus.IssueLimit,
+                "Known denied resend was not refused.");
+        for (int i = 0; i < 3; i++)
+            Require(Worker(oldPolicy).Guard.TryAcquire(new VerificationRequest($"reserve{i}@example.org", source)).CanSend,
+                "Denied resend consumed a shared permit.");
+        var next = Worker(nextPolicy);
+        var normal = new VerificationRequest("ordinary@example.org", source);
+        Require(next.Guard.TryAcquire(normal).Decision == VerificationDecision.StoreUnavailable, "New reserve policy was not fenced.");
+        Require(next.TryUpdateGuardLimits(oldPolicy), "Reserve policy migration failed.");
+        Require(Worker(oldPolicy).Guard.TryAcquire(normal).Decision == VerificationDecision.StoreUnavailable, "Old worker was not fenced.");
+        var pressure = Worker(nextPolicy).Guard.TryAcquire(normal);
+        Require(pressure.ReservedCapacityReached && pressure.Dimension == VerificationDimension.SustainedScope && !pressure.CanSend,
+            "Ordinary registration used reserved capacity.");
+        var trusted = VerificationRequest.ForTrustedContinuation("approved@example.org", IPAddress.Parse("192.0.2.83"));
+        Require(Worker(nextPolicy).Guard.TryAcquire(trusted).CanSend, "Trusted continuation could not use remaining capacity.");
+        Require(!next.Guard.TryAcquire(trusted).CanSend, "Trusted continuation exceeded the hard cap.");
+    }
+    Console.WriteLine("SQL verification abuse: denied resends preserve capacity, reserve migration fences old workers, and trusted continuations respect hard quotas.");
+
     // Synthetic corruption under the migration principal: an initialized header
     // must never be interpreted as a new deployment, even without child rows.
     foreach (var deployment in new[] { "test-seal-snapshot", "test-seal-indexed" })

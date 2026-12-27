@@ -71,7 +71,7 @@ public sealed class SqlServerVerificationServices
         (_guardStore.Prune(), _challengeStore.Prune());
 
     /// <summary>
-    /// Explicit administrative compare-and-swap of guard quota counts. Windows, identity rules,
+    /// Explicit administrative compare-and-swap of guard quota counts and reserved capacity. Windows, identity rules,
     /// retention and capacities must remain unchanged. Stop/drain old workers before cutover.
     /// Never expose this method through a registration route.
     /// </summary>
@@ -81,7 +81,7 @@ public sealed class SqlServerVerificationServices
         var previous = Guard.PriorPolicy(previousOptions);
         if (previous.PolicyStamp(limits: false) != Guard.PolicyStamp(limits: false) ||
             !_guardStore.MatchesCapacity(previousOptions.StoreCapacity))
-            throw new ArgumentException("Only quota counts can be migrated in place; windows, capacity, retention and identity policy must match.", nameof(previousOptions));
+            throw new ArgumentException("Only quota counts and reserved capacity can be migrated in place; windows, storage capacity, retention and identity policy must match.", nameof(previousOptions));
         return _guardStore.Migrate(previous.PolicyStamp());
     }
 
@@ -173,7 +173,7 @@ public sealed class SqlServerVerificationServices
                 VerificationFeedbackStatus.StoreUnavailable);
     }
 
-    private sealed class ChallengeStore : IVerificationChallengeStore
+    private sealed class ChallengeStore : IVerificationChallengeIssuePreflight
     {
         private readonly IAtomicSnapshotStore _store;
         private readonly string _deployment;
@@ -219,11 +219,18 @@ public sealed class SqlServerVerificationServices
 
         internal bool Prune() => Apply((state, now) => { state.PruneExpired(now); return true; }, false);
 
+        private static ChallengeReservation AtDatabaseTime(ChallengeReservation reservation, DateTimeOffset now) =>
+            new ChallengeReservation(reservation.ChallengeId, reservation.FlowFingerprint, reservation.BindingFingerprint,
+                reservation.CodeDigest.ToArray(), now, reservation.CodeLifetime, reservation.FlowLifetime,
+                reservation.MaximumFailedAttempts, reservation.MaximumIssues);
+
+        public ChallengeIssueStatus? CheckIssue(ChallengeReservation reservation) =>
+            Apply<ChallengeIssueStatus?>((state, now) => state.CheckIssue(AtDatabaseTime(reservation, now)),
+                ChallengeIssueStatus.StoreUnavailable);
+
         public ChallengeStoreIssueResult TryIssue(ChallengeReservation reservation) =>
-            Apply((state, now) => state.TryIssue(new ChallengeReservation(reservation.ChallengeId,
-                reservation.FlowFingerprint, reservation.BindingFingerprint, reservation.CodeDigest.ToArray(),
-                now, reservation.CodeLifetime, reservation.FlowLifetime, reservation.MaximumFailedAttempts,
-                reservation.MaximumIssues)), new ChallengeStoreIssueResult(ChallengeIssueStatus.StoreUnavailable));
+            Apply((state, now) => state.TryIssue(AtDatabaseTime(reservation, now)),
+                new ChallengeStoreIssueResult(ChallengeIssueStatus.StoreUnavailable));
 
         public ChallengeVerificationStatus TryVerify(ChallengeAttempt attempt) =>
             Apply((state, now) => state.TryVerify(new ChallengeAttempt(attempt.ChallengeId, attempt.FlowFingerprint,

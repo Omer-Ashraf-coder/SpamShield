@@ -419,6 +419,56 @@ public sealed class TurnstileTests
     }
 
     [Fact]
+    public async Task SourceFloodDoesNotSpendOtherSourcesBudgetOrClaimDeniedTokens()
+    {
+        var options = Options();
+        options.MaximumAttemptsPerMinute = 3;
+        options.MaximumAttemptsPerSourcePerMinute = 1;
+        using var f = new Fixture(options: options);
+        var a = IPAddress.Parse("192.0.2.1");
+        var b = IPAddress.Parse("192.0.2.2");
+        Assert.True((await f.Verify("first", ip: a)).IsVerified);
+        for (int i = 0; i < 10; i++)
+            Assert.Equal(TurnstileDecision.RateLimited, (await f.Verify($"denied-{i}", ip: a)).Decision);
+        Assert.True((await f.Verify("denied-0", ip: b)).IsVerified);
+        Assert.True((await f.Verify("third", ip: IPAddress.Parse("192.0.2.3"))).IsVerified);
+        Assert.Equal(TurnstileDecision.RateLimited, (await f.Verify("fourth", ip: IPAddress.Parse("192.0.2.4"))).Decision);
+        Assert.Equal(3, f.Handler.Count);
+        f.Now = Start.AddSeconds(59);
+        Assert.Equal(TurnstileDecision.RateLimited, (await f.Verify("fourth", ip: a)).Decision);
+        f.Now = Start.AddMinutes(1);
+        Assert.True((await f.Verify("fourth", ip: a)).IsVerified);
+        Assert.Equal(4, f.Handler.Count);
+    }
+
+    [Fact]
+    public async Task SourceLimitRequiresTrustedIpAndGroupsMappedAndIpv6Addresses()
+    {
+        var options = Options();
+        options.MaximumAttemptsPerSourcePerMinute = 1;
+        using var f = new Fixture(options: options);
+        Assert.Equal(TurnstileDecision.InvalidRequest, (await f.Verify()).Decision);
+        Assert.Equal(TurnstileDecision.InvalidRequest, (await f.Verify(ip: IPAddress.Any)).Decision);
+        Assert.Equal(TurnstileDecision.InvalidRequest, (await f.Verify(ip: IPAddress.IPv6Any)).Decision);
+        Assert.True((await f.Verify("v4", ip: IPAddress.Parse("192.0.2.1"))).IsVerified);
+        Assert.Equal(TurnstileDecision.RateLimited, (await f.Verify("mapped", ip: IPAddress.Parse("::ffff:192.0.2.1"))).Decision);
+        Assert.True((await f.Verify("v6", ip: IPAddress.Parse("2001:db8:1111:2::1"))).IsVerified);
+        Assert.Equal(TurnstileDecision.RateLimited, (await f.Verify("v6-rotated", ip: IPAddress.Parse("2001:db8:1111:2::abcd"))).Decision);
+        Assert.True((await f.Verify("v6-other", ip: IPAddress.Parse("2001:db8:1111:3::1"))).IsVerified);
+        Assert.Equal(3, f.Handler.Count);
+    }
+
+    [Fact]
+    public void InvalidSourceLimitsAreRejected()
+    {
+        var options = Options();
+        options.MaximumAttemptsPerSourcePerMinute = -1;
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Fixture(options: options));
+        options.MaximumAttemptsPerSourcePerMinute = options.MaximumAttemptsPerMinute + 1;
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Fixture(options: options));
+    }
+
+    [Fact]
     public async Task RollingAttemptBudgetExpiresAtExactBoundaryWithoutBackwardClockReset()
     {
         var options = Options();

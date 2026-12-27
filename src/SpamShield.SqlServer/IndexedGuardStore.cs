@@ -2,7 +2,7 @@ using SpamShield.Verification;
 
 namespace SpamShield.SqlServer;
 
-internal interface ISqlGuardStore : IVerificationGuardStore
+internal interface ISqlGuardStore : IReservedCapacityVerificationGuardStore
 {
     void Configure(VerificationGuard guard);
     bool MatchesCapacity(VerificationStoreCapacity capacity);

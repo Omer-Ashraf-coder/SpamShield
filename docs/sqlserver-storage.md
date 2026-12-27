@@ -76,14 +76,14 @@ The 0.11 preview changes the guard's default permit retention to 48 hours and de
 
 Each initialized row binds its state to a keyed digest of the effective configuration. On a fresh blank staging row, the first successful transaction establishes the initial policy; initialize it with the intended policy before starting unrelated workers. Workers with different options cannot change the stored policy merely by making a request. They receive StoreUnavailable; unchanged matching workers can continue normally. The administrative methods below are **not registration endpoints**.
 
-For a quota-count-only change, prepare and validate a new worker using the desired settings, with identical keys and deployment ID. Stop/drain old request and feedback workers, retain the previous trusted options, take a protected backup, and call:
+For a quota-count or reserved-capacity percentage change, prepare and validate a new worker using the desired settings, with identical keys and deployment ID. Stop/drain old request and feedback workers, retain the previous trusted options, take a protected backup, and call:
 
 ```csharp
 // nextServices is constructed with the new, validated options.
 bool updated = nextServices.TryUpdateGuardLimits(previousGuardOptions);
 ```
 
-The transaction authenticates the existing policy, verifies the old policy matches (or the new policy is already current), and commits the changed policy without deleting live counters or permits. All quota counts, including bounce and configured email-family counts, may change. The windows, capacity, identity grouping, family definitions and retention periods may **not** change in place: history outside the original windows was not retained, so applying a longer window would undercount. Schedule a separately reviewed controlled migration for those changes. No API silently clears a row. Retained bounce timestamps are no longer trimmed to the old threshold, and old-permit feedback uses the new bounce count with the existing window.
+The transaction authenticates the existing policy, verifies the old policy matches (or the new policy is already current), and commits the changed policy without deleting live counters or permits. All quota counts, including bounce and configured email-family counts, and the optional ReservedCapacityPercent may change. The reserve uses the same counters; no schema change or counter reset is required for that option. The windows, capacity, identity grouping, family definitions and retention periods may **not** change in place: history outside the original windows was not retained, so applying a longer window would undercount. Schedule a separately reviewed controlled migration for those changes. No API silently clears a row. Retained bounce timestamps are no longer trimmed to the old threshold, and old-permit feedback uses the new bounce count with the existing window.
 
 For challenge defaults, call:
 
@@ -91,7 +91,7 @@ For challenge defaults, call:
 bool updated = nextServices.TryUpdateChallengePolicy(previousChallengeOptions);
 ```
 
-Existing unexpired flows preserve their original expiration, failure and issue limits, including on resends; new flows use the new defaults. Emergency revocation of existing flows is a separate host operation. The two rows are independent, so coordinate both changes while traffic is drained. If either operation returns false, verify the stored policy and resolve the fault before resuming traffic; do not reset rows. Repeating an already committed migration is safe. Restart only matching workers. Old workers cannot mutate a mismatched row, but a stale challenge worker may still consume a guard permit before challenge-state denial if guard policy itself is unchanged.
+Existing unexpired flows preserve their original expiration, failure and issue limits, including on resends; new flows use the new defaults. Emergency revocation of existing flows is a separate host operation. The two rows are independent, so coordinate both changes while traffic is drained. If either operation returns false, verify the stored policy and resolve the fault before resuming traffic; do not reset rows. Repeating an already committed migration is safe. Restart only matching workers. Old workers cannot mutate a mismatched row. Current challenge workers also check the challenge policy and flow before taking a guard permit; older workers and races between the two transactions can still consume a guard permit before challenge-state denial if guard policy itself is unchanged.
 
 ## Time authority
 

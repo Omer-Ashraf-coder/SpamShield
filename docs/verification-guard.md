@@ -116,3 +116,28 @@ The added counters change the authenticated guard policy stamp and default capac
 The guard adds independent sustained scope (4,000 per rolling 24 hours by default) and broad IPv6 allocation (300 per rolling 24 hours, /48 by default) budgets in addition to the existing global, per-source and /56 network budgets. All are checked atomically before a permit is granted. Scope must be resolved by the host, not supplied by a customer. Configure the budgets for actual legitimate volume and monitor refusals by dimension. A scope ceiling preserves room for other scopes when only one is abusive; it is not a guaranteed reservation, and multiple abusive scopes or networks can still exhaust the hard application ceiling. Keep independent endpoint and bot controls, alert before exhaustion, and do not raise the hard ceiling automatically.
 
 This changes the guard's authenticated policy shape and suppression fingerprint. Initialized 0.13 SQL state is deliberately not adopted by the new policy. Count-only migration cannot add a dimension or change recipient identities. Coordinate an offline, reviewed migration or drain all prior quota, permit, suppression and cooldown windows while sends remain closed; do not reset active state. Test real SQL storage and provider feedback before enabling production enforcement. Case folding is for suppression only, can group genuinely case-sensitive mailboxes, and is never an account identity rule.
+
+### Reserve some send capacity for trusted registrations
+
+Optional: set `ReservedCapacityPercent = 20` in the host's `VerificationGuardOptions`. The default is 0 (off).
+
+Example: with the default 4,000-per-24-hour school budget, ordinary registrations stop at 3,200 combined permits. The remaining 800 can be used by registrations the host has independently authorized. The same percentage applies to both short and sustained scope and application quotas, rounded down to whole permits. All registrations count toward the same total. The hard 4,000 limit does not increase; trusted sends still count toward the ordinary cutoff, and earlier limits may deny them.
+
+Only server-side code can designate a trusted continuation. For example, staff could approve a specific pending record after checking it, or an authenticated existing member could pass an independent recovery check. Bind the decision to that exact pending record, recipient, tenant and session, with expiry and replay protection. Do not let a form field, email domain, IP address, low risk score or CAPTCHA success alone grant reserved capacity. An approved record is not automatically eligible: other quotas, suppression and source requirements still apply.
+
+```csharp
+var options = new VerificationGuardOptions { ReservedCapacityPercent = 20 };
+// Use the same validated options and stable keys on every worker.
+// After the host independently authorizes this specific pending record:
+var trustedRequest = VerificationRequest.ForTrustedContinuation(
+    pending.Email, trustedClientIp, trustedServerSessionId, pending.Scope);
+var permit = guard.TryAcquire(trustedRequest); // or pass it to Challenges.TryIssue, not both.
+```
+
+All other requests use the existing VerificationRequest constructor. Reserve percentages range from 0 to 90. A small quota may round down to no reserved permits. The reservation is not a guarantee of legitimate-user availability: a distributed attack can still fill ordinary capacity, a compromised trusted flow can fill reserved capacity, and shared school networks may hit source limits. Do not automatically increase spend limits.
+
+Internally, a denied admission with `ReservedCapacityReached` set signals that the ordinary cutoff was reached and that particular shared bucket still had some capacity. It does not promise a trusted request will pass all other checks. Record this as a private aggregate pressure signal and monitor earlier budget thresholds through your own telemetry. Never expose internal counters or exact limits to public callers. No automatic email or dashboard alert is added by this option.
+
+All supplied guard stores enforce the same shared counter atomically. A custom store must explicitly implement `IReservedCapacityVerificationGuardStore` and enforce every bucket's `AdmissionLimit` on its existing hard-quota counter; quota windows and persisted limits must remain unchanged for each ordinary/trusted request. An incompatible custom store is rejected if the feature is enabled.
+
+For SQL, leaving the option at zero retains the existing policy stamp for this revision's storage shape. Adding or changing the percentage requires the coordinated `TryUpdateGuardLimits` migration, including a backup and stopped/drained older workers. The migration preserves live counters and fences old settings. Do not reset initialized state. See [SQL storage](sqlserver-storage.md).

@@ -124,6 +124,9 @@ public sealed class VerificationGuardOptions
     public VerificationQuota ApplicationQuota { get; set; } = new VerificationQuota(120, TimeSpan.FromMinutes(1));
     /// <summary>Application-wide sustained budget in addition to the burst quota.</summary>
     public VerificationQuota SustainedApplicationQuota { get; set; } = new VerificationQuota(8_000, TimeSpan.FromDays(1));
+    /// <summary>Percentage of shared scope and application quotas reserved for host-trusted continuations.
+    /// Rounded down per quota. Zero preserves the existing admission policy.</summary>
+    public int ReservedCapacityPercent { get; set; }
     public VerificationStoreCapacity StoreCapacity { get; set; } = new VerificationStoreCapacity();
     /// <summary>Network grouping for IPv6 source throttling. IPv4 remains per address.</summary>
     public int Ipv6PrefixLength { get; set; } = 64;
@@ -145,13 +148,26 @@ public sealed class VerificationRequest
 {
     public VerificationRequest(string? email, IPAddress? trustedClientIp = null,
         string? serverSessionId = null, string scope = "default")
+        : this(email, trustedClientIp, serverSessionId, scope, false) { }
+
+    private VerificationRequest(string? email, IPAddress? trustedClientIp,
+        string? serverSessionId, string scope, bool trustedContinuation)
     {
         Email = email;
         TrustedClientIp = trustedClientIp;
         ServerSessionId = serverSessionId;
         Scope = scope;
+        IsTrustedContinuation = trustedContinuation;
     }
 
+    /// <summary>Only trusted host code may call this after independently authorizing this specific
+    /// registration or recovery flow. Never use a client flag, an unverified email, or an IP alone.
+    /// All ordinary source, recipient, session, suppression and total limits still apply.</summary>
+    public static VerificationRequest ForTrustedContinuation(string? email, IPAddress? trustedClientIp = null,
+        string? serverSessionId = null, string scope = "default") =>
+        new VerificationRequest(email, trustedClientIp, serverSessionId, scope, true);
+
+    internal bool IsTrustedContinuation { get; }
     public string? Email { get; }
     public IPAddress? TrustedClientIp { get; }
     public string? ServerSessionId { get; }
@@ -162,13 +178,21 @@ public sealed class VerificationAdmission
 {
     public VerificationAdmission(VerificationDecision decision, Guid? permitId = null,
         VerificationDimension? dimension = null, TimeSpan? retryAfter = null)
+        : this(decision, permitId, dimension, retryAfter, false) { }
+
+    public VerificationAdmission(VerificationDecision decision, Guid? permitId,
+        VerificationDimension? dimension, TimeSpan? retryAfter, bool reservedCapacityReached)
     {
         Decision = decision;
         PermitId = permitId;
         Dimension = dimension;
         RetryAfter = retryAfter;
+        ReservedCapacityReached = reservedCapacityReached;
     }
 
+    /// <summary>Internal pressure signal: the ordinary shared limit was reached while that bucket
+    /// still had reserved capacity. This is not a guarantee that a trusted request can send.</summary>
+    public bool ReservedCapacityReached { get; }
     public VerificationDecision Decision { get; }
     public bool CanSend => Decision == VerificationDecision.Allowed && PermitId.HasValue;
     public Guid? PermitId { get; }

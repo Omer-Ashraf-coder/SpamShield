@@ -37,6 +37,9 @@ public sealed class TurnstileOptions
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(5);
     public int MaximumConcurrentValidations { get; set; } = 8;
     public int MaximumAttemptsPerMinute { get; set; } = 120;
+    /// <summary>Optional rolling minute limit per trusted IPv4 address or IPv6 /64.
+    /// Zero preserves the existing policy. When enabled, a trusted client IP is required.</summary>
+    public int MaximumAttemptsPerSourcePerMinute { get; set; }
     /// <summary>Opt-in to transmitting the trusted client IP to Cloudflare.</summary>
     public bool IncludeRemoteIp { get; set; }
 }

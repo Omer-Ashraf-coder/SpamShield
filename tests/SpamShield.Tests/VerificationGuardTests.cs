@@ -43,6 +43,111 @@ public sealed class VerificationGuardTests
         return result.PermitId.Value;
     }
 
+    [Theory]
+    [InlineData(VerificationDimension.Scope)]
+    [InlineData(VerificationDimension.SustainedScope)]
+    [InlineData(VerificationDimension.Application)]
+    [InlineData(VerificationDimension.SustainedApplication)]
+    public void ReservedCapacitySharesTheHardCounterAndDoesNotConsumeDeniedAttempts(VerificationDimension dimension)
+    {
+        var options = Options();
+        options.ReservedCapacityPercent = 20;
+        switch (dimension)
+        {
+            case VerificationDimension.Scope: options.ScopeQuota = Quota(5); break;
+            case VerificationDimension.SustainedScope: options.SustainedScopeQuota = Quota(5); break;
+            case VerificationDimension.Application: options.ApplicationQuota = Quota(5); break;
+            case VerificationDimension.SustainedApplication: options.SustainedApplicationQuota = Quota(5); break;
+        }
+        var now = Start;
+        var guard = Guard(options, clock: () => now);
+        for (int i = 0; i < 4; i++) Assert.True(guard.TryAcquire(Request($"member{i}@example.org")).CanSend);
+        for (int i = 0; i < 5; i++)
+        {
+            var denied = guard.TryAcquire(Request("ordinary@example.org"));
+            Assert.Equal(VerificationDecision.RateLimited, denied.Decision);
+            Assert.Equal(dimension, denied.Dimension);
+            Assert.True(denied.ReservedCapacityReached);
+            Assert.Equal(TimeSpan.FromMinutes(1), denied.RetryAfter);
+        }
+        var trusted = VerificationRequest.ForTrustedContinuation("ordinary@example.org", IpB, scope: "tenant-a");
+        Assert.True(guard.TryAcquire(trusted).CanSend);
+        var full = guard.TryAcquire(trusted);
+        Assert.Equal(dimension, full.Dimension);
+        Assert.False(full.ReservedCapacityReached);
+        Assert.False(full.CanSend);
+        Assert.False(guard.TryAcquire(Request()).ReservedCapacityReached);
+        now = Start.AddMinutes(1);
+        Assert.True(guard.TryAcquire(Request()).CanSend);
+    }
+
+    [Fact]
+    public void TrustedContinuationCannotBypassRecipientSourceOrSuppression()
+    {
+        var options = Options();
+        options.ReservedCapacityPercent = 20;
+        options.IpQuota = Quota(2);
+        options.RecipientQuota = Quota(1);
+        var guard = Guard(options);
+        var original = guard.TryAcquire(Request());
+        Assert.True(original.CanSend);
+        Assert.Equal(VerificationDimension.Recipient,
+            guard.TryAcquire(VerificationRequest.ForTrustedContinuation("member@example.org", IpB, scope: "tenant-a")).Dimension);
+        Assert.True(guard.TryAcquire(Request("other@example.org")).CanSend);
+        Assert.Equal(VerificationDimension.SourceIp,
+            guard.TryAcquire(VerificationRequest.ForTrustedContinuation("third@example.org", IpA, scope: "tenant-a")).Dimension);
+        Assert.Equal(VerificationFeedbackStatus.Recorded, guard.RecordDelivery(original.PermitId!.Value,
+            "member@example.org", "tenant-a", VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.Equal(VerificationDecision.RecipientSuppressed,
+            guard.TryAcquire(VerificationRequest.ForTrustedContinuation("member@example.org", IpB, scope: "tenant-a")).Decision);
+        Assert.Equal(VerificationDecision.MissingTrustedSource,
+            guard.TryAcquire(VerificationRequest.ForTrustedContinuation("member@example.org", scope: "tenant-a")).Decision);
+    }
+
+    [Fact]
+    public void TrustedUseAlsoCountsAgainstOrdinaryAllowance()
+    {
+        var options = Options();
+        options.ReservedCapacityPercent = 50;
+        options.ScopeQuota = Quota(4);
+        var guard = Guard(options);
+        Assert.True(guard.TryAcquire(VerificationRequest.ForTrustedContinuation("first@example.org", IpA, scope: "tenant-a")).CanSend);
+        Assert.True(guard.TryAcquire(Request("second@example.org")).CanSend);
+        Assert.True(guard.TryAcquire(Request("third@example.org")).ReservedCapacityReached);
+        Assert.True(guard.TryAcquire(Request("third@example.org", scope: "tenant-b")).CanSend);
+    }
+
+    [Fact]
+    public void ConcurrentOrdinaryAndTrustedAdmissionsRespectSharedHardCap()
+    {
+        var options = Options();
+        options.ReservedCapacityPercent = 20;
+        options.ScopeQuota = Quota(10);
+        var guard = Guard(options);
+        var ordinary = new ConcurrentBag<VerificationAdmission>();
+        Parallel.For(0, 30, i => ordinary.Add(guard.TryAcquire(Request($"ordinary{i}@example.org"))));
+        Assert.Equal(8, ordinary.Count(a => a.CanSend));
+        Assert.Equal(22, ordinary.Count(a => a.ReservedCapacityReached));
+        var trusted = new ConcurrentBag<VerificationAdmission>();
+        Parallel.For(0, 30, i => trusted.Add(guard.TryAcquire(
+            VerificationRequest.ForTrustedContinuation($"trusted{i}@example.org", IpB, scope: "tenant-a"))));
+        Assert.Equal(2, trusted.Count(a => a.CanSend));
+        Assert.All(trusted.Where(a => !a.CanSend), a => Assert.False(a.ReservedCapacityReached));
+    }
+
+    [Fact]
+    public void ReservationIsOptInAndCannotBeSilentlyIgnoredByOlderCustomStores()
+    {
+        var options = Options();
+        Assert.Equal(0, options.ReservedCapacityPercent);
+        options.ReservedCapacityPercent = 20;
+        Assert.Throws<ArgumentException>(() => Guard(options, new CaptureStore()));
+        options.ReservedCapacityPercent = 91;
+        Assert.Throws<ArgumentOutOfRangeException>(() => Guard(options));
+        options.ReservedCapacityPercent = -1;
+        Assert.Throws<ArgumentOutOfRangeException>(() => Guard(options));
+    }
+
     [Fact]
     public void ValidRequestGetsUniquePermit()
     {

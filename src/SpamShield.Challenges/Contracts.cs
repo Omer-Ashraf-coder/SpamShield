@@ -141,3 +141,11 @@ public interface IVerificationChallengeStore
     ChallengeStoreIssueResult TryIssue(ChallengeReservation reservation);
     ChallengeVerificationStatus TryVerify(ChallengeAttempt attempt);
 }
+
+/// <summary>Optional, non-authorizing preflight. Return null if the flow could issue now,
+/// or a denial status. Never create or replace a challenge in this check. TryIssue must still
+/// atomically recheck all flow constraints because concurrent state changes are possible.</summary>
+public interface IVerificationChallengeIssuePreflight : IVerificationChallengeStore
+{
+    ChallengeIssueStatus? CheckIssue(ChallengeReservation reservation);
+}
