@@ -559,6 +559,69 @@ try
         policies.Current.RestoredFrom != 0 || policies.Current.Policy.Encode() != DetectorPolicy.Default.Encode())
         throw new InvalidOperationException("Policy restore failed.");
     Console.WriteLine("Policy admin: separate authorization, CSRF, preview, confirmed publish, stale conflict and rollback passed.");
+    const string retentionRole = "RegistrationRetentionAdmin";
+    async Task<HttpResponseMessage> RetentionRequest(HttpMethod method, string? role = null, string? cookie = null,
+        IEnumerable<KeyValuePair<string, string>>? fields = null)
+    {
+        using var request = new HttpRequestMessage(method, "/staff-test/retention?theme=dark");
+        if (role != null) request.Headers.Add("Cookie", AdminCookie(role) + (cookie == null ? "" : "; " + cookie));
+        if (fields != null) request.Content = new FormUrlEncodedContent(fields);
+        return await policyClient.SendAsync(request);
+    }
+    using var retentionAnon = await RetentionRequest(HttpMethod.Get);
+    using var retentionWrongRole = await RetentionRequest(HttpMethod.Get, policyRole);
+    using var retentionWrongPost = await RetentionRequest(HttpMethod.Post, "RegistrationOperationsAdmin");
+    if (retentionAnon.StatusCode != HttpStatusCode.Unauthorized || retentionWrongRole.StatusCode != HttpStatusCode.Forbidden ||
+        retentionWrongPost.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Retention authorization failed.");
+    using var retentionEditor = await RetentionRequest(HttpMethod.Get, retentionRole);
+    string retentionBody = await retentionEditor.Content.ReadAsStringAsync();
+    if (!retentionEditor.IsSuccessStatusCode || retentionEditor.Headers.CacheControl?.NoStore != true ||
+        !retentionBody.Contains("value=\"30\" selected", StringComparison.Ordinal) ||
+        !retentionBody.Contains("13 months", StringComparison.Ordinal) ||
+        !editorBody.Contains("/staff-test/retention?theme=dark", StringComparison.Ordinal))
+        throw new InvalidOperationException("Retention defaults or navigation missing.");
+    string retentionCookie = retentionEditor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+    string retentionToken = Field(retentionBody, "__RequestVerificationToken");
+    var retentionFields = new Dictionary<string, string>
+    {
+        ["operation"] = "save", ["version"] = Field(retentionBody, "version"), ["days"] = "90"
+    };
+    using var retentionNoCsrf = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
+    if (retentionNoCsrf.StatusCode != HttpStatusCode.BadRequest)
+        throw new InvalidOperationException("Retention accepted a missing CSRF token.");
+    retentionFields["__RequestVerificationToken"] = retentionToken;
+    retentionFields["days"] = "7";
+    using var unsafeRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
+    if (unsafeRetention.StatusCode != HttpStatusCode.BadRequest)
+        throw new InvalidOperationException("Unsafe retention accepted.");
+    retentionFields["days"] = "90";
+    using var longerRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
+    if (longerRetention.StatusCode != HttpStatusCode.Redirect || (await retentionSettings.ReadAsync()).DetailDays != 90)
+        throw new InvalidOperationException("Retention increase was not saved.");
+    using var staleRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
+    if (staleRetention.StatusCode != HttpStatusCode.Conflict)
+        throw new InvalidOperationException("Stale retention update accepted.");
+    retentionFields["version"] = "2";
+    retentionFields["days"] = "30";
+    using var reductionPreview = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
+    string reductionBody = await reductionPreview.Content.ReadAsStringAsync();
+    if (!reductionPreview.IsSuccessStatusCode || !reductionBody.Contains("Shorten registration history?", StringComparison.Ordinal) ||
+        (await retentionSettings.ReadAsync()).DetailDays != 90)
+        throw new InvalidOperationException("Retention reduction did not require confirmation.");
+    var retentionConfirm = new Dictionary<string, string>
+    {
+        ["operation"] = "confirm", ["confirm"] = "yes", ["preview"] = Field(reductionBody, "preview"),
+        ["__RequestVerificationToken"] = retentionToken
+    };
+    using var confirmedRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionConfirm);
+    if (confirmedRetention.StatusCode != HttpStatusCode.Redirect || (await retentionSettings.ReadAsync()).DetailDays != 30)
+        throw new InvalidOperationException("Confirmed retention reduction failed.");
+    using var replayedRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionConfirm);
+    if (replayedRetention.StatusCode != HttpStatusCode.Conflict)
+        throw new InvalidOperationException("Replayed retention confirmation accepted.");
+    Console.WriteLine("Retention settings: defaults, separate authorization, CSRF, safe bounds, confirmation and revision conflicts passed.");
+
     Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 6 withheld before endpoint-budget test, identical public responses.");
 }
 finally
