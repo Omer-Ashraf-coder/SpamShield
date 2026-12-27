@@ -215,6 +215,12 @@ try
         // Synthetic traffic only: demonstrate a threshold alert with rate-limit totals and no email.
         previewClock = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(-1).AddMinutes(10);
         for (int i = 0; i < 120; i++) demoAudit.Record(AuditOutcome.RateLimited);
+        // Use a deliberately tiny detector for a synthetic capacity warning only.
+        var capacityDemo = new SpamDetector(new ShieldOptions { MaxTrackedIps = 1 });
+        capacityDemo.Analyze(new RegistrationContext("capacity@example.org", trustedClientIp: IPAddress.Parse("192.0.2.1"), scope: "example-staging"));
+        var capacitySample = new RegistrationContext("capacity@example.org", trustedClientIp: IPAddress.Parse("198.51.100.1"), scope: "example-staging");
+        demoAudit.Record(AuditOutcome.Admitted, capacitySample, capacityDemo.Analyze(capacitySample),
+            verificationAdmission: VerificationAdmissionOutcome.Admitted);
         previewClock = null;
     }
 
