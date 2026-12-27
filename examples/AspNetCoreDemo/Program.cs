@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.Extensions.Options;
@@ -322,10 +324,24 @@ try
         !page.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
         !page.Contains("12022345678", StringComparison.Ordinal) ||
         !page.Contains("12022345679", StringComparison.Ordinal) ||
-        page.Contains("<script>", StringComparison.Ordinal) ||
+        page.Contains("<script>alert(1)</script>", StringComparison.Ordinal) ||
         !page.Contains("&lt;script&gt;", StringComparison.Ordinal) ||
         page.Contains("class=\"tag neutral\">Outside scope</span>", StringComparison.Ordinal))
         throw new InvalidOperationException("Dashboard filtering, contact display or security headers failed.");
+    // The modal enhancement is the only executable script. Its exact bytes must
+    // match the CSP hash, including on Windows checkouts with CRLF line endings.
+    const string scriptOpen = "<script>";
+    int scriptStart = page.IndexOf(scriptOpen, StringComparison.Ordinal);
+    int scriptEnd = page.IndexOf("</script>", StringComparison.Ordinal);
+    if (scriptStart < 0 || scriptEnd <= scriptStart + scriptOpen.Length ||
+        page.IndexOf(scriptOpen, scriptStart + scriptOpen.Length, StringComparison.Ordinal) >= 0)
+        throw new InvalidOperationException("Unexpected export dialog scripts.");
+    string script = page.Substring(scriptStart + scriptOpen.Length, scriptEnd - scriptStart - scriptOpen.Length);
+    string scriptHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(script)));
+    if (!dashboard.Headers.TryGetValues("Content-Security-Policy", out var securityHeaders) ||
+        !securityHeaders.Single().Contains("script-src 'sha256-" + scriptHash + "'", StringComparison.Ordinal) ||
+        script.Contains("innerHTML", StringComparison.Ordinal))
+        throw new InvalidOperationException("Export dialog CSP hash does not match.");
     Console.WriteLine("Dashboard: enforcement counts, full synthetic contacts, filtering and no-store passed.");
     using var anonymous = await client.GetAsync("/staff-test/spamshield");
     using var anonymousReader = await client.GetAsync("/staff-test/reporting");
@@ -399,7 +415,7 @@ try
     if (!reportingBody.Contains("href=\"/staff-test/operations?theme=dark\"", StringComparison.Ordinal) ||
         !reportingBody.Contains("Export chart CSV", StringComparison.Ordinal) ||
         !reportingBody.Contains("All matching records", StringComparison.Ordinal) ||
-        !reportingBody.Contains("Newest records", StringComparison.Ordinal) ||
+        !reportingBody.Contains("Custom amount", StringComparison.Ordinal) ||
         !reportingBody.Contains("How the risk score was calculated", StringComparison.Ordinal) ||
         !reportingBody.Contains("A score is not a percent chance of spam", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations navigation or recorded risk explanations are missing.");
@@ -450,7 +466,12 @@ try
     string fullExportMenu = DashboardPage.Render(new RegistrationReportPage(Array.Empty<RegistrationReportRow>(),
         Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), true, "Test", matchingDetails: 1001),
         new RegistrationReportQuery(sampleHour.AddHours(-24), sampleHour), streamingExports: true);
-    if (!fullExportMenu.Contains("All matching records", StringComparison.Ordinal) ||
+    if (!fullExportMenu.Contains("value=\"all\" checked autofocus> All matching records", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("value=\"page\"> Current page", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("value=\"count\"> Custom amount", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("aria-haspopup=\"dialog\"", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("id=\"registration-export-dialog\"", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("type=\"button\">Cancel", StringComparison.Ordinal) ||
         fullExportMenu.Contains("class=\"export-filtered\" disabled", StringComparison.Ordinal))
         throw new InvalidOperationException("Streaming reader incorrectly shows the legacy export cap.");
     Console.WriteLine("Operations dashboard: dedicated staff role, no contact data, read-only route and no-store passed.");
