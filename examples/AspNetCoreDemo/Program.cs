@@ -204,7 +204,7 @@ try
             if (hour % 4 == 0)
                 for (int i = 0; i < 10; i++) demoAudit.Record(AuditOutcome.RateLimited);
         }
-        // Synthetic traffic only: demonstrate a threshold alert without adding detailed rows or sending email.
+        // Synthetic traffic only: demonstrate a threshold alert with rate-limit totals and no email.
         previewClock = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(-1).AddMinutes(10);
         for (int i = 0; i < 120; i++) demoAudit.Record(AuditOutcome.RateLimited);
         previewClock = null;

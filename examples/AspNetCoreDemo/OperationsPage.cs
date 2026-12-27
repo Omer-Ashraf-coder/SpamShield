@@ -111,10 +111,10 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
         {
             html.Append("<p>Local memory only. There is no SQL delivery worker in this preview.</p><div class=\"metrics\">");
             if (snapshot.LocalEvictedDetails.HasValue) Metric("Details evicted by local limits", snapshot.LocalEvictedDetails.Value);
-            if (snapshot.LocalCaptureFailures.HasValue) Metric("Capture failures", snapshot.LocalCaptureFailures.Value);
+            if (snapshot.LocalCaptureFailures.HasValue) Metric("Capture exceptions", snapshot.LocalCaptureFailures.Value);
             html.Append("</div>");
-            if (snapshot.LocalCaptureFailures.GetValueOrDefault() > 0) html.Append("<p class=\"message warning\">Capture failures observed.</p>");
-            html.Append("<p class=\"muted\">Old detail eviction is normal under local limits. Local history resets on restart.</p>");
+            if (snapshot.LocalCaptureFailures.GetValueOrDefault() > 0) html.Append("<p class=\"message warning\">Capture exceptions observed.</p>");
+            html.Append("<p class=\"muted\">Old detail eviction is normal under local limits. Local history resets on restart; these counts are not SQL delivery statistics.</p>");
         }
         else html.Append("<p class=\"muted\">SQL delivery counters are not available.</p>");
         html.Append("</section></div><div class=\"grid\"><section class=\"panel\"><h2>Data retention</h2><p class=\"scope\">All scopes in this deployment · SQL only</p>");
@@ -146,7 +146,8 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
             foreach (var table in storage)
                 html.Append("<tr><td>").Append(E(TableLabel(table.Table))).Append("</td><td>").Append(N(table.Rows))
                     .Append("</td><td>").Append(N(table.UsedMiB)).Append("</td><td>").Append(N(table.ReservedMiB)).Append("</td></tr>");
-            html.Append("</tbody></table></div><p class=\"muted\">Includes indexes. Values are approximate and database-wide, not per school or deployment. Deleting rows does not necessarily shrink database files.</p>");
+            html.Append("</tbody><tfoot><tr><th scope=\"row\">Total</th><td>&mdash;</td><td>").Append(N(storage.Sum(t => t.UsedMiB)))
+                .Append("</td><td>").Append(N(storage.Sum(t => t.ReservedMiB))).Append("</td></tr></tfoot></table></div><p class=\"muted\">Includes indexes. Values are approximate and database-wide, not per school or deployment. Deleting rows does not necessarily shrink database files.</p>");
         }
         else html.Append(snapshot.StorageRequested
             ? "<p class=\"warning\">Storage statistics unavailable. Check the approved diagnostic connection and permissions.</p>"
