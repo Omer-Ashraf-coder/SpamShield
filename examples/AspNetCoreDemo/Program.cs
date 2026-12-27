@@ -568,12 +568,40 @@ try
     if (!unchanged.IsSuccessStatusCode || policies.Current.Version != 0 ||
         !unchangedBody.Contains("No changes to review", StringComparison.Ordinal))
         throw new InvalidOperationException("Unchanged settings did not return a helpful message.");
+    // A mode or score threshold by itself should not show an unrelated all-history count.
+    foreach (var modeOrThreshold in new[]
+    {
+        new Dictionary<string, string>(unchangedFields) { ["mode"] = "Monitor" },
+        new Dictionary<string, string>(unchangedFields) { ["threshold"] = "45" }
+    })
+    {
+        using var simplePreview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, modeOrThreshold);
+        string simpleBody = await simplePreview.Content.ReadAsStringAsync();
+        if (!simplePreview.IsSuccessStatusCode || policies.Current.Version != 0 ||
+            simpleBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
+            !simpleBody.Contains("Confirm changes", StringComparison.Ordinal) ||
+            !simpleBody.Contains("name=\"confirm\" value=\"yes\" required", StringComparison.Ordinal))
+            throw new InvalidOperationException("Mode or threshold preview showed unrelated activity or omitted confirmation.");
+    }
+
+    // Rule edits still show matching history, even when the mode changes too.
+    var ruleOnlyFields = new Dictionary<string, string>(draftFields) { ["mode"] = "Default" };
+    using var ruleOnlyPreview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, ruleOnlyFields);
+    string ruleOnlyBody = await ruleOnlyPreview.Content.ReadAsStringAsync();
+    if (!ruleOnlyPreview.IsSuccessStatusCode || policies.Current.Version != 0 ||
+        !ruleOnlyBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
+        !ruleOnlyBody.Contains("had at least one of the warnings you are changing", StringComparison.Ordinal) ||
+        !ruleOnlyBody.Contains("Confirm changes", StringComparison.Ordinal))
+        throw new InvalidOperationException("Rule preview omitted relevant activity or confirmation.");
+
     using var preview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, draftFields, theme: "dark");
     string previewBody = await preview.Content.ReadAsStringAsync();
     if (!preview.IsSuccessStatusCode || policies.Current.Version != 0 ||
-        !previewBody.Contains("Related registration activity", StringComparison.Ordinal) ||
+        !previewBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
+        !previewBody.Contains("Confirm changes", StringComparison.Ordinal) ||
+        !previewBody.Contains("had at least one of the warnings you are changing", StringComparison.Ordinal) ||
         !previewBody.Contains("Nothing has changed yet", StringComparison.Ordinal) ||
-        !previewBody.Contains("Monitor will stop detector blocks and holds", StringComparison.Ordinal) ||
+        !previewBody.Contains("Monitor turns off blocks and holds from detection rules", StringComparison.Ordinal) ||
         previewBody.Contains("id=\"policy-review-bar\"", StringComparison.Ordinal) ||
         previewBody.Contains("<script>", StringComparison.Ordinal))
         throw new InvalidOperationException("Policy preview changed active state or failed.");

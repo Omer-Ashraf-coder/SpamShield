@@ -165,7 +165,7 @@ public static class PolicyPage
                 return Html(Render(active, history, token, detector, demo, registrationPath, theme,
                     "No changes to review. Choose a different setting first. Your current settings are still active.", retentionPanel));
             }
-            string impact = await PreviewImpact(reporting, active.Policy, draft, ct);
+            string? impact = await PreviewImpact(reporting, active.Policy, draft, ct);
             string preview = protector.Protect(JsonSerializer.Serialize(new Ticket(actor, active.Version, draft.Encode(), restore)),
                 TimeSpan.FromMinutes(10));
             return Html(RenderPreview(active, draft, restore, detector, demo, impact, preview, Token(antiforgery, http), registrationPath, theme));
@@ -281,26 +281,26 @@ public static class PolicyPage
 
     // Historical findings are transformed by their original policy, so this is exposure evidence,
     // not a counterfactual prediction. No contacts, detector execution, or velocity mutations.
-    private static async Task<string> PreviewImpact(IRegistrationReportReader? reader, DetectorPolicy current,
+    private static async Task<string?> PreviewImpact(IRegistrationReportReader? reader, DetectorPolicy current,
         DetectorPolicy draft, CancellationToken ct)
     {
-        if (reader == null) return "Past activity is unavailable because reporting is not set up.";
         var changed = Changed(current, draft);
-        bool allOutcomes = current.ReviewThreshold != draft.ReviewThreshold || current.ModeOverride != draft.ModeOverride;
-        if (!allOutcomes && changed.Length == 0) return "There are no differences from the active settings.";
+        // A mode or threshold change alone has no specific warning to count.
+        if (changed.Length == 0) return null;
+        if (reader == null) return "Registration history is not available.";
         var until = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(1);
         try
         {
             var report = await reader.ReadAsync(new RegistrationReportQuery(until.AddDays(-30), until,
-                reasons: allOutcomes ? null : changed.Select(r => r.ToString()), pageSize: 1), ct);
+                reasons: changed.Select(r => r.ToString()), pageSize: 1), ct);
             long count = report.MatchingDetails ?? report.Rows.Count;
-            return count.ToString("N0", CultureInfo.InvariantCulture) +
-                (count >= RegistrationReportQuery.MaxCount || (!report.MatchingDetails.HasValue && report.HasMore) ? "+" : "") +
-                " matching registration attempts saved from the last 30 days" +
-                (allOutcomes ? " (all saved outcomes, because the mode or review threshold changes)." : " with at least one warning affected by your changes.");
+            string countText = count.ToString("N0", CultureInfo.InvariantCulture) +
+                (count >= RegistrationReportQuery.MaxCount || (!report.MatchingDetails.HasValue && report.HasMore) ? "+" : "");
+            return countText + (countText == "1" ? " saved attempt" : " saved attempts") +
+                " in the last 30 days had at least one of the warnings you are changing.";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception) { return "Past activity is temporarily unavailable. You can still review the proposed settings."; }
+        catch (Exception) { return "Registration history is temporarily unavailable."; }
     }
 
     private static IResult Html(string content) => Results.Content(content, "text/html; charset=utf-8");
@@ -414,7 +414,7 @@ public static class PolicyPage
     }
 
     private static string RenderPreview(DetectorPolicyRevision current, DetectorPolicy draft, long? restore,
-        SpamDetector detector, bool demo, string impact, string preview, string token, string? registrationPath, string theme)
+        SpamDetector detector, bool demo, string? impact, string preview, string token, string? registrationPath, string theme)
     {
         var html = Start(current, detector, demo, registrationPath, theme);
         html.Append("<section class=\"panel\"><h2>").Append(restore.HasValue ? "Review restoring version " + Number(restore.Value) : "Review changes")
@@ -431,13 +431,16 @@ public static class PolicyPage
         }
         html.Append("</tbody></table></div>");
         if (detector.GetEffectiveMode(draft) == ShieldMode.Monitor && detector.GetEffectiveMode(current.Policy) != ShieldMode.Monitor)
-            html.Append("<p class=\"warning\">Monitor will stop detector blocks and holds. Other security checks and sending limits will still apply.</p>");
+            html.Append("<p class=\"warning\">Monitor turns off blocks and holds from detection rules. Verification-code limits and other security checks still apply.</p>");
         if (detector.GetEffectiveMode(draft) == ShieldMode.Enforce && detector.GetEffectiveMode(current.Policy) != ShieldMode.Enforce)
-            html.Append("<p class=\"warning\">Enforce can block or hold future registrations. Make sure legitimate users can complete extra verification.</p>");
-        html.Append("</section><section class=\"panel\"><h2>Related registration activity</h2><p>")
-            .Append(E(impact)).Append("</p><p class=\"muted\">These are related past attempts, not predicted blocks. Old or disabled warnings may be missing.</p>")
+            html.Append("<p class=\"warning\">Enforce can block registrations or require extra checks. Make sure real users can complete those checks.</p>");
+        html.Append("</section>");
+        if (impact != null)
+            html.Append("<section class=\"panel\"><h2>Recent matching attempts</h2><p>")
+                .Append(E(impact)).Append("</p><p class=\"muted\">This does not predict future blocks. Some past warnings may no longer be saved.</p></section>");
+        html.Append("<section class=\"panel\"><h2>Confirm changes</h2>")
             .Append("<form method=\"post\">").Append(token).Append(Hidden("operation", "publish")).Append(Hidden("preview", preview))
-            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes and want to apply them.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Apply changes</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
+            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Apply changes</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
         return html.ToString();
 
         void Row(string label, string oldValue, string newValue) => html.Append("<tr><td>").Append(E(label)).Append("</td><td>")
