@@ -80,6 +80,38 @@ If a reverse proxy sits in front of the application, configure forwarded-header 
 
 All IP-based behavioral findings alone recommend review, not rejection. A shared IP can represent multiple real users. Contact checks establish syntax or policy risk, not ownership. Actual verification must be implemented by the host.
 
+### Let legitimate Review cases continue
+
+A Review recommendation is not an outright rejection. Use your existing registration/session workflow to give the user a way to finish the required extra checks. A successfully validated Turnstile result for that same request may satisfy the bot check without a second CAPTCHA. It is not proof of email or phone ownership, and the host may require additional checks for serious findings. Do not automatically approve every Review based on a CAPTCHA alone.
+
+```csharp
+// Capture the policy once at the start of the trusted attempt.
+var result = detector.AnalyzeWithPolicy(registration, policyManager.Current);
+// This is a server-owned decision for this exact, authorized attempt, after
+// checking all applicable review requirements. Default to false.
+bool reviewApproved = false;
+// Your trusted review workflow may set it to true after checking the evidence.
+
+if (result.Decision == SpamDecision.Reject)
+{
+    // Record Rejected; do not send or activate.
+}
+else if (!result.CanContinueToVerification(reviewApproved))
+{
+    // Record ReviewHeld; offer the existing extra-verification or support path.
+}
+else
+{
+    // Independently check required bot/session checks and acquire a fresh
+    // VerificationGuard permit before any verification email is sent.
+    // Record the actual admission or denial with the original DetectionResult.
+    // Activate the account only after the host verifies ownership.
+}
+```
+
+Never bind `reviewApproved` to a JSON field, form value, cookie or caller-provided header. If review spans requests, the host needs a short-lived, server-side, single-use pending attempt tied to the authorized session, scope, immutable contact details and intended action. Revalidate on changed inputs, expiry or a new attempt. Do not replay a Turnstile token or reuse its result on a new request; use the existing [Turnstile integration](turnstile.md) for one-shot validation. The library does not create a real review queue, CAPTCHA UI, pending account store or account activation flow; these remain part of the host application. The reference demo simulates approval only for synthetic test data.
+
+
 ## Dashboard and controlled rejection
 
 See [dashboard and enforcement](dashboard.md) for copying the reference dashboard into an ASP.NET Core host, recording actual outcomes, and testing a narrow, reversible Enforce-mode pilot.

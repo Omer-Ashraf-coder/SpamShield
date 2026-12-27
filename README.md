@@ -22,7 +22,8 @@ var result = detector.Analyze(new RegistrationContext(email, phone, cell,
 if (result.Decision == SpamDecision.Reject)
     return BadRequest("Please verify your registration details.");
 
-// Route Review to the application's verification or pending-review flow.
+// Route Review to the application's extra checks; use CanContinueToVerification
+// only after trusted host approval, then keep all independent sending limits.
 ```
 
 ## Staff dashboard preview
