@@ -13,3 +13,5 @@ Optional storage maintenance: the packaged `tools/registration-reporting-mainten
 Optional staff dashboard reader: `SqlServerRegistrationReportReader` binds the approved deployment and scope, uses read-only parameterized filters and bounded pages, and reads hourly totals independently of individual detail expiry. See docs/dashboard.md for host authorization, reader credentials and opt-in masked contacts.
 
 Optional detector policy administration uses the independently installed `detector-policy-schema.sql` migration and separate policy roles. See [detector policy administration](../../docs/detector-policy.md) for scoped persistence, append-only revisions, rollback and staging gates.
+
+For optional operator-only reporting diagnostics, see [reporting operations](../../docs/operations.md). The diagnostics reader uses existing tables, does not change permissions or run cleanup, and requires separately approved access for database-wide storage metrics.

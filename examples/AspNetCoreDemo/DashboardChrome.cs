@@ -38,6 +38,22 @@ main{max-width:1500px;margin:auto;padding:25px 24px 45px}
                 .Append("\"><span class=\"nav-icon\" aria-hidden=\"true\">&#9881;&#65038;</span>Settings</a>");
     }
 
+    internal static void OperationsLink(StringBuilder html, string? path, string theme)
+    {
+        if (IsLocalPath(path))
+            html.Append("<a class=\"nav-button\" href=\"").Append(HtmlEncoder.Default.Encode(WithTheme(path!, theme)))
+                .Append("\"><span class=\"nav-icon\" aria-hidden=\"true\">&#128295;&#65038;</span>Operations</a>");
+    }
+
+    internal static void OperationsHeader(StringBuilder html, string? registrationPath, string theme)
+    {
+        StartHeader(html);
+        if (IsLocalPath(registrationPath))
+            html.Append("<a class=\"nav-button\" href=\"").Append(HtmlEncoder.Default.Encode(WithTheme(registrationPath!, theme)))
+                .Append("\"><span class=\"nav-icon\" aria-hidden=\"true\">&#8592;</span>Registration activity</a>");
+        html.Append("<span class=\"nav-button\" aria-current=\"page\"><span class=\"nav-icon\" aria-hidden=\"true\">&#128295;&#65038;</span>Operations</span></div></header>");
+    }
+
     internal static void SettingsHeader(StringBuilder html, string? registrationPath, string theme)
     {
         StartHeader(html);

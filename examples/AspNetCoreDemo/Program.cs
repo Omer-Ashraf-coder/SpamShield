@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.Extensions.Options;
@@ -85,6 +87,7 @@ if (selfTest)
     {
         options.AddPolicy("DashboardStaffTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationSecurityAdmin"));
         options.AddPolicy("PolicyAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationPolicyAdmin"));
+        options.AddPolicy("OperationsAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationOperationsAdmin"));
     });
 }
 var app = builder.Build();
@@ -103,8 +106,9 @@ app.UseRateLimiter();
 // the host's authenticated, authorized staff policy. Do not expose this demo externally.
 if (dashboardDemo && !selfTest)
 {
-    app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy"));
+    app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy", "/spamshield/operations"));
     app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>());
 }
 else app.MapGet("/spamshield", DashboardPage.RenderResponse);
 if (selfTest)
@@ -113,7 +117,9 @@ if (selfTest)
     app.UseAuthorization();
     app.MapProtectedDashboard("/staff-test/spamshield", "DashboardStaffTest");
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
-        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy");
+        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy", operationsPath: "/staff-test/operations");
+    app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
+        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting");
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
         app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting");
 }
@@ -200,6 +206,9 @@ try
             if (hour % 4 == 0)
                 for (int i = 0; i < 10; i++) demoAudit.Record(AuditOutcome.RateLimited);
         }
+        // Synthetic traffic only: demonstrate a threshold alert with rate-limit totals and no email.
+        previewClock = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(-1).AddMinutes(10);
+        for (int i = 0; i < 120; i++) demoAudit.Record(AuditOutcome.RateLimited);
         previewClock = null;
     }
 
@@ -273,6 +282,20 @@ try
             body.Contains("@example.org", StringComparison.Ordinal))
             throw new InvalidOperationException("Analytics CSV download failed.");
     }
+    using (var csv = await client.GetAsync("/spamshield?export=registrations&exportMode=count&exportCount=1"))
+    {
+        string body = await csv.Content.ReadAsStringAsync();
+        if (!csv.IsSuccessStatusCode || body.TrimEnd('\r', '\n').Split('\n').Length != 2)
+            throw new InvalidOperationException("Custom-size CSV download failed.");
+    }
+    using (var csv = await client.GetAsync("/spamshield?export=registrations&exportMode=page&outcome=Allowed&offset=1"))
+    {
+        string body = await csv.Content.ReadAsStringAsync();
+        if (!csv.IsSuccessStatusCode || body.TrimEnd('\r', '\n').Split('\n').Length != 2)
+            throw new InvalidOperationException("Current-page CSV download failed.");
+    }
+    using (var invalidExport = await client.GetAsync("/spamshield?export=registrations&exportMode=count&exportCount=0"))
+        if (invalidExport.StatusCode != HttpStatusCode.BadRequest) throw new InvalidOperationException("Invalid export count was accepted.");
     // The loopback source has used eight requests; exhaust its endpoint budget
     // without issuing real or synthetic mail, then require a generic 429.
     for (int i = 0; i < 22; i++)
@@ -301,10 +324,24 @@ try
         !page.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
         !page.Contains("12022345678", StringComparison.Ordinal) ||
         !page.Contains("12022345679", StringComparison.Ordinal) ||
-        page.Contains("<script>", StringComparison.Ordinal) ||
+        page.Contains("<script>alert(1)</script>", StringComparison.Ordinal) ||
         !page.Contains("&lt;script&gt;", StringComparison.Ordinal) ||
         page.Contains("class=\"tag neutral\">Outside scope</span>", StringComparison.Ordinal))
         throw new InvalidOperationException("Dashboard filtering, contact display or security headers failed.");
+    // The modal enhancement is the only executable script. Its exact bytes must
+    // match the CSP hash, including on Windows checkouts with CRLF line endings.
+    const string scriptOpen = "<script>";
+    int scriptStart = page.IndexOf(scriptOpen, StringComparison.Ordinal);
+    int scriptEnd = page.IndexOf("</script>", StringComparison.Ordinal);
+    if (scriptStart < 0 || scriptEnd <= scriptStart + scriptOpen.Length ||
+        page.IndexOf(scriptOpen, scriptStart + scriptOpen.Length, StringComparison.Ordinal) >= 0)
+        throw new InvalidOperationException("Unexpected export dialog scripts.");
+    string script = page.Substring(scriptStart + scriptOpen.Length, scriptEnd - scriptStart - scriptOpen.Length);
+    string scriptHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(script)));
+    if (!dashboard.Headers.TryGetValues("Content-Security-Policy", out var securityHeaders) ||
+        !securityHeaders.Single().Contains("script-src 'sha256-" + scriptHash + "'", StringComparison.Ordinal) ||
+        script.Contains("innerHTML", StringComparison.Ordinal))
+        throw new InvalidOperationException("Export dialog CSP hash does not match.");
     Console.WriteLine("Dashboard: enforcement counts, full synthetic contacts, filtering and no-store passed.");
     using var anonymous = await client.GetAsync("/staff-test/spamshield");
     using var anonymousReader = await client.GetAsync("/staff-test/reporting");
@@ -375,6 +412,69 @@ try
     if (!themedReporting.IsSuccessStatusCode || !reportingBody.Contains("href=\"/staff-test/policy?theme=dark\"", StringComparison.Ordinal) ||
         !reportingBody.Contains(">Settings</a>", StringComparison.Ordinal))
         throw new InvalidOperationException("Settings navigation is missing.");
+    if (!reportingBody.Contains("href=\"/staff-test/operations?theme=dark\"", StringComparison.Ordinal) ||
+        !reportingBody.Contains("Export chart CSV", StringComparison.Ordinal) ||
+        !reportingBody.Contains("All matching records", StringComparison.Ordinal) ||
+        !reportingBody.Contains("Custom amount", StringComparison.Ordinal) ||
+        !reportingBody.Contains("How the risk score was calculated", StringComparison.Ordinal) ||
+        !reportingBody.Contains("A score is not a percent chance of spam", StringComparison.Ordinal))
+        throw new InvalidOperationException("Operations navigation or recorded risk explanations are missing.");
+    async Task<HttpResponseMessage> OperationsRequest(HttpMethod method, string? role = null)
+    {
+        using var request = new HttpRequestMessage(method, "/staff-test/operations?theme=dark&scope=other");
+        if (role != null) request.Headers.Add("Cookie", AdminCookie(role));
+        return await policyClient.SendAsync(request);
+    }
+    using var anonymousOps = await OperationsRequest(HttpMethod.Get);
+    using var customerOps = await OperationsRequest(HttpMethod.Get, "Customer");
+    using var reportingOps = await OperationsRequest(HttpMethod.Get, "RegistrationSecurityAdmin");
+    using var policyOps = await OperationsRequest(HttpMethod.Get, "RegistrationPolicyAdmin");
+    using var authorizedOps = await OperationsRequest(HttpMethod.Get, "RegistrationOperationsAdmin");
+    using var writeOps = await OperationsRequest(HttpMethod.Post, "RegistrationOperationsAdmin");
+    string operationsBody = await authorizedOps.Content.ReadAsStringAsync();
+    if (anonymousOps.StatusCode != HttpStatusCode.Unauthorized || customerOps.StatusCode != HttpStatusCode.Forbidden ||
+        reportingOps.StatusCode != HttpStatusCode.Forbidden || policyOps.StatusCode != HttpStatusCode.Forbidden ||
+        authorizedOps.StatusCode != HttpStatusCode.OK || writeOps.StatusCode != HttpStatusCode.MethodNotAllowed ||
+        authorizedOps.Headers.CacheControl?.NoStore != true ||
+        !operationsBody.Contains("Local memory", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Activity and alerts", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Storage information is not set up", StringComparison.Ordinal) ||
+        !operationsBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
+        operationsBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
+        operationsBody.Contains("tenant-b", StringComparison.Ordinal))
+        throw new InvalidOperationException("Operations authorization, privacy, navigation or read-only behavior failed.");
+    var sampleHour = new DateTimeOffset(2026, 12, 27, 3, 0, 0, TimeSpan.Zero);
+    string alertPreview = OperationsPage.Render(new RegistrationOperationsSnapshot(sampleHour.AddMinutes(16),
+        ReportingConnectionHealth.LocalMemory, activity: new RegistrationOperationsActivity(sampleHour, new[]
+        {
+            new RegistrationReportHour(sampleHour.AddHours(-2), RegistrationOutcome.Blocked, 100),
+            new RegistrationReportHour(sampleHour.AddHours(-1), RegistrationOutcome.RateLimited, 120)
+        })), "/staff-test/operations", "/staff-test/reporting", "dark", false);
+    if (!alertPreview.Contains("Dec 27, 2026 02:00 to 03:00 UTC", StringComparison.Ordinal) ||
+        !alertPreview.Contains("Dec 27, 2026 01:00 to 02:00 UTC", StringComparison.Ordinal) ||
+        !alertPreview.Contains("Alerts in the last 24 hours (2)", StringComparison.Ordinal) ||
+        !alertPreview.Contains("&#128295;", StringComparison.Ordinal))
+        throw new InvalidOperationException("Operations alert timestamps, history or icon are missing.");
+    string oversizedExportPage = DashboardPage.Render(new RegistrationReportPage(
+        new[] { new RegistrationReportRow(Guid.NewGuid(), sampleHour.AddMinutes(-10), RegistrationOutcome.Allowed,
+            null, null, null, 0, "Allow", "Allow", "Enforce", "NotAttempted", "Unknown", null, 0, Array.Empty<RegistrationReportFinding>()) },
+        Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), true, "Test", matchingDetails: 1001),
+        new RegistrationReportQuery(sampleHour.AddHours(-24), sampleHour));
+    if (!oversizedExportPage.Contains("class=\"export-filtered\" disabled", StringComparison.Ordinal) ||
+        !oversizedExportPage.Contains("Narrow your filters to 1,000 records or fewer to export.", StringComparison.Ordinal))
+        throw new InvalidOperationException("Oversized detail export guidance is missing.");
+    string fullExportMenu = DashboardPage.Render(new RegistrationReportPage(Array.Empty<RegistrationReportRow>(),
+        Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), true, "Test", matchingDetails: 1001),
+        new RegistrationReportQuery(sampleHour.AddHours(-24), sampleHour), streamingExports: true);
+    if (!fullExportMenu.Contains("value=\"all\" checked autofocus> All matching records", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("value=\"page\"> Current page", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("value=\"count\"> Custom amount", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("aria-haspopup=\"dialog\"", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("id=\"registration-export-dialog\"", StringComparison.Ordinal) ||
+        !fullExportMenu.Contains("type=\"button\">Cancel", StringComparison.Ordinal) ||
+        fullExportMenu.Contains("class=\"export-filtered\" disabled", StringComparison.Ordinal))
+        throw new InvalidOperationException("Streaming reader incorrectly shows the legacy export cap.");
+    Console.WriteLine("Operations dashboard: dedicated staff role, no contact data, read-only route and no-store passed.");
     using var noPolicyAuth = await PolicyRequest(HttpMethod.Get);
     using var readOnlyPolicyAuth = await PolicyRequest(HttpMethod.Get, "RegistrationSecurityAdmin");
     using var noPolicyPost = await PolicyRequest(HttpMethod.Post, "Customer");

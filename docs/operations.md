@@ -1,0 +1,65 @@
+# Reporting operations and risk explanations
+
+The reference dashboard has an optional **Operations** page for staff responsible for monitoring SpamShield. It does not modify policies, block registrations, run SQL maintenance, or send notifications. No new tables or migrations are required for this feature.
+
+## Try the local preview
+
+```powershell
+dotnet run --project examples/AspNetCoreDemo -c Release -- --dashboard
+```
+
+Open [registration activity](http://localhost:5080/spamshield) and select **Operations**, or visit [the operations page](http://localhost:5080/spamshield/operations). The preview is loopback-only and uses synthetic contacts, an artificial rate-limit spike, and in-memory reporting. It does not send real email or connect to SQL. The optional SQL storage and retention sections are intentionally unavailable in this preview.
+
+Open **Details and risk breakdown** on a recorded registration to see its score, the recorded contribution of each scored finding, any 100-point cap, hard rejection findings and the recorded recommendation. For example, 65 recorded points from a disposable-domain finding and 35 from a confirmed 555 exchange add to 100. A hard finding can recommend Reject even below 100; reaching 100 points alone never implies a hard rejection. A score is not a percentage chance of spam. The actual outcome is a separate host decision, and Monitor mode can admit registrations the detector would reject in Enforce mode.
+
+The breakdown is historical. It never reruns detection against today's rules, infers the historical threshold from current settings, or invents scores for missing observations. An early block (for example, a host IP block) may not have a detector result. If the available findings do not reproduce a recorded score, the page explicitly says that the full calculation is unavailable.
+
+## What the operations page measures
+
+| Section | Scope | Interpretation |
+| --- | --- | --- |
+| Database connection | Current writer connection | Read-only schema and writer-permission probe; not a successful write test |
+| Activity and alerts | One trusted deployment and scope | Last 24 completed UTC hours of actual outcomes, not a count of confirmed spam |
+| Saving reports | Current process since startup | Represented attempts written, failed, dropped, pending in the rate-limit aggregator, and invalid events; not a count of distinct persisted attempts or the whole queue |
+| Data retention | All scopes in the configured deployment | Whether expired events or hourly rollups exist under the configured cutoffs; not the last cleanup result |
+| Database storage | Four reporting tables in the connected database | Approximate row counts and used/reserved MiB including indexes, across all deployments/scopes |
+
+A warning appears if the latest completed hour has at least 100 combined blocked and rate-limited attempts (configurable by the host). The alert shows its UTC hour. Expand the recent alerts list to see threshold-crossing hours within the last 24 completed hours, even if the latest hour is quiet. This list is calculated from the existing hourly totals using the current threshold; it is not a separately persisted alert log. This threshold is a starting point, not a universal measure of abusive traffic. Change it based on approved expected volume. The current partial hour is excluded so that hour-to-hour measurements are consistent. Buffered delivery, outages and delayed aggregates can make recent numbers incomplete. Missing sections mean unavailable, never zero. Failed, dropped and invalid observations also produce a warning; pending rate-limit attempts alone are not a failure. Counters reset on process restart and are not a cross-worker total.
+
+The page performs diagnostics only when requested. Refresh manually; there is no background polling, outbound notification service or automatic enforcement change. An authorized host may consume the snapshot in its existing monitoring system with an independently scheduled, bounded cadence.
+
+## SQL-backed integration (opt-in)
+
+Use the existing SQL reporting writer and approved registration-report reader configuration. Copy the reference page and its shared header into an authorized host as described in [dashboard integration](dashboard.md). Adapt the ASP.NET Core APIs to the host framework version. The SQL reader is part of the optional `SpamShield.SqlServer` library.
+
+```csharp
+// reporting: existing singleton SqlServerRegistrationReporting
+// OpenReportReader: returns a fresh, closed, least-privilege connection to the reporting DB.
+// Use the same trusted identifiers as the reporting dashboard and writer.
+// These values are resolved by the host, never from a request parameter.
+var operations = new SqlServerRegistrationOperationsReader(
+    reporting, OpenReportReader, "approved-deployment", "approved-scope",
+    detailDays: 30, analyticsMonths: 13,
+    alertThreshold: 100, commandTimeoutSeconds: 5);
+
+app.MapProtectedReportingDashboard("/admin/spamshield",
+    "SpamShieldReportingReader", registrationReader,
+    policyPath: "/admin/spamshield/policy",
+    operationsPath: "/admin/spamshield/operations");
+
+app.MapProtectedOperationsDashboard("/admin/spamshield/operations",
+    "SpamShieldOperationsAdmin", operations.ReadAsync,
+    registrationPath: "/admin/spamshield");
+```
+
+Configure the named authorization policies in your host. Require a separately approved operations role, not general registration/dashboard or policy administration access. Operators must be authorized to see **deployment-wide** retention and process-wide delivery observations, which can cover more than one school. The operations link is optional; a link is never an authorization grant. The back link also requires the host's normal reporting access. Do not pass SQL connection strings, deployment identifiers, scopes or authorization policy names from the request. Use the same approved reporting database and deployment for the writer, readers and maintenance configuration.
+
+The activity query uses the existing scoped hourly rollups within a 24-hour range. Retention uses read-only existence checks against the existing maintenance cutoffs and indexes. Configure the retention settings to match the actual scheduler. Neither the reporting reader nor the authorization role needs permission to delete records or execute the maintenance procedure. Per-section connection/command timeouts and cancellation prevent unbounded normal database waits; do not expose the operator endpoint publicly or call it from the registration path.
+
+### Storage diagnostics
+
+Leave `storageReader` unset by default. Storage then displays **not configured**. If a DBA approves database-wide diagnostics, the reader accepts an optional `storageReader: OpenApprovedDbaDiagnostics` connection factory pointing to the same reporting database. The query uses `sys.dm_db_partition_stats` only for the four existing reporting tables; it does not scan customer records. DMV access can require broader database permissions. Do not grant them to the application writer or reporting reader merely to populate the dashboard; an approved diagnostic identity is separate. An inaccessible/incomplete storage query displays unavailable, not zero.
+
+Retention remains a scheduled DBA/host responsibility. The default maintenance settings are 30 days of detail and 13 months of analytics if the scheduler uses those settings. Expiry is not deletion until maintenance executes; an expired backlog can be normal between runs. See [reporting retention](reporting-retention.md) for the explicit, bounded procedure, scheduling and manual storage inspection. The operations page does not claim maintenance has run or shrink a database file.
+
+Before deploying, validate in a disposable SQL staging database with the same scoped reader and worker configuration. Verify authorized and unauthorized HTTP access, accurate counts with rate-limit aggregation, expired-data backlog before and after maintenance, storage availability with approved diagnostic permissions, and the unavailable state when a connection fails. No additional contact fields or registration writes are introduced for the page.

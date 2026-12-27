@@ -266,6 +266,43 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
     }
     Console.WriteLine("SQL read-only dashboard scope, filters, masked contacts and pagination checks passed.");
 
+    // More than one thousand synthetic receipts at precisely the same datetime2(7) value
+    // exercise the stable SQL GUID tie-breaker and fractional-second keyset cursor.
+    await Execute(@"DECLARE @t datetime2(7)='2026-06-01T12:00:00.1234567';
+WITH n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<1005)
+INSERT INTO dbo.SpamShieldRegistrationEvent
+    (DeploymentId,Scope,AttemptId,EventUtc,SchemaVersion,PolicyVersion,Outcome,RiskScore,VerificationAdmission,Completion,MaskedEmail,HasDetail,RepresentedAttempts)
+SELECT 'export-test','tenant-a',NEWID(),@t,1,0,'Blocked',65,'NotAttempted','Unknown','***@example.org',1,1 FROM n OPTION(MAXRECURSION 0);
+INSERT INTO dbo.SpamShieldRegistrationEvent
+    (DeploymentId,Scope,AttemptId,EventUtc,SchemaVersion,PolicyVersion,Outcome,RiskScore,VerificationAdmission,Completion,MaskedEmail,HasDetail,RepresentedAttempts)
+VALUES ('export-test','tenant-b',NEWID(),@t,1,0,'Blocked',65,'NotAttempted','Unknown','***@example.org',1,1),
+       ('export-other','tenant-a',NEWID(),@t,1,0,'Blocked',65,'NotAttempted','Unknown','***@example.org',1,1),
+       ('export-test','tenant-a',NEWID(),@t,1,0,'RateLimited',NULL,'NotAttempted','Unknown',NULL,0,10);
+INSERT INTO dbo.SpamShieldRegistrationFinding (DeploymentId,Scope,AttemptId,Reason,Score,HardReject)
+SELECT DeploymentId,Scope,AttemptId,'DisposableEmailDomain',65,1 FROM dbo.SpamShieldRegistrationEvent
+WHERE DeploymentId IN ('export-test','export-other') AND HasDetail=1;
+INSERT INTO dbo.SpamShieldRegistrationFinding (DeploymentId,Scope,AttemptId,Reason,Score,HardReject)
+SELECT DeploymentId,Scope,AttemptId,'UnusualEmailSyntax',0,0 FROM dbo.SpamShieldRegistrationEvent
+WHERE DeploymentId IN ('export-test','export-other') AND HasDetail=1;");
+    var exportHour = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+    var exportQuery = new RegistrationReportQuery(exportHour, exportHour.AddHours(1),
+        reasons: new[] { "DisposableEmailDomain" }, minimumRisk: 65, offset: 25);
+    var bulkReader = new SqlServerRegistrationReportReader(Connect, "export-test", "tenant-a");
+    var bulkIds = new List<Guid>();
+    await foreach (var exported in bulkReader.ExportAsync(exportQuery))
+    {
+        Require(exported.Email == null && exported.Outcome == RegistrationOutcome.Blocked &&
+            exported.Findings.Count == 2, "Bulk export leaked contacts, ignored filtering or lost findings.");
+        bulkIds.Add(exported.AttemptId);
+    }
+    Require(bulkIds.Count == 1005 && bulkIds.Distinct().Count() == 1005,
+        "Bulk export skipped or duplicated attempts or included another scope.");
+    var limitedIds = new List<Guid>();
+    await foreach (var exported in bulkReader.ExportAsync(exportQuery, 260))
+        limitedIds.Add(exported.AttemptId);
+    Require(limitedIds.SequenceEqual(bulkIds.Take(260)), "Custom export size or stable keyset order failed.");
+    Console.WriteLine("SQL scoped streaming export exceeded 1,000 records, with stable ordering and requested count.");
+
     // Retention is explicitly installed and invoked only in this disposable database.
     string maintenance = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-reporting-maintenance.sql"));
     await Execute(maintenance);
@@ -292,6 +329,25 @@ VALUES ('retention-test','tenant-a',DATEADD(month,-14,@hour),'Blocked','Reject',
 INSERT INTO dbo.SpamShieldRegistrationReasonHourly (DeploymentId,Scope,HourUtc,Outcome,Reason,AttemptCount)
 SELECT DeploymentId,Scope,HourUtc,Outcome,'DisposableEmailDomain',AttemptCount FROM dbo.SpamShieldRegistrationHourly
 WHERE DeploymentId IN ('retention-test','retention-other');");
+    await using var disabledReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions(),
+        _ => null, SqlClientFactory.Instance);
+    var retentionOps = new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "retention-test", "tenant-a",
+        storageReader: Connect);
+    var beforeCleanup = await retentionOps.ReadAsync();
+    Require(beforeCleanup.Connection == ReportingConnectionHealth.Disabled && beforeCleanup.Delivery == null &&
+        beforeCleanup.Retention is { ExpiredEvents: true, ExpiredHours: true, ExpiredReasons: true } &&
+        beforeCleanup.Storage?.Count == 4 && beforeCleanup.Activity?.Total == 0,
+        "Registration operations did not distinguish disabled delivery, retention backlog and empty activity.");
+    await Execute(@"DECLARE @base datetime2(7)='2000-01-01T00:00:00';
+DECLARE @hour datetime2(7)=DATEADD(hour,DATEDIFF(hour,@base,SYSUTCDATETIME())-2,@base);
+INSERT INTO dbo.SpamShieldRegistrationHourly (DeploymentId,Scope,HourUtc,Outcome,Recommendation,AttemptCount)
+VALUES ('operations-test','tenant-a',@hour,'RateLimited','Reject',7),
+       ('operations-test','tenant-b',@hour,'RateLimited','Reject',999),
+       ('operations-other','tenant-a',@hour,'RateLimited','Reject',999);");
+    var activeOps = await new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "operations-test", "tenant-a")
+        .ReadAsync();
+    Require(activeOps.Activity?.Total == 7 && activeOps.Storage == null && !activeOps.StorageRequested,
+        "Registration operations reported activity outside its trusted scope or invented storage data.");
     // The application writer cannot run or impersonate maintenance. The dedicated
     // role can execute only the procedure, not issue arbitrary deletes or read state.
     await Execute(@"EXECUTE AS USER = 'SpamShieldWriterProbe';
@@ -349,6 +405,9 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='ret
         throw new InvalidOperationException("Expired replay recreated a deleted receipt.");
     }
     catch (SqlException ex) when (ex.Number == 50011) { }
+    var afterCleanup = await retentionOps.ReadAsync();
+    Require(afterCleanup.Retention is { HasBacklog: false },
+        "Registration operations showed an expired backlog after cleanup or included another deployment.");
     var historicalHour = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow.AddDays(-31));
     var historical = await new SqlServerRegistrationReportReader(Connect, "retention-test", "tenant-a")
         .ReadAsync(new RegistrationReportQuery(historicalHour.AddHours(-1), historicalHour.AddHours(2)));

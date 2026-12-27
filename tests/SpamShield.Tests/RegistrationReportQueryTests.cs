@@ -134,6 +134,33 @@ public sealed class RegistrationReportQueryTests
     }
 
     [Fact]
+    public async Task LocalExportGoesBeyondOneThousandAndHonorsFilterAndRequestedCount()
+    {
+        var audit = new RegistrationAudit(capacity: 1500, clock: () => Start);
+        for (int i = 0; i < 1205; i++) audit.Record(AuditOutcome.Rejected);
+        audit.Record(AuditOutcome.Admitted);
+        audit.Record(AuditOutcome.RateLimited);
+        var query = new RegistrationReportQuery(Start, Start.AddHours(1), RegistrationOutcome.Blocked, offset: 25);
+        var ids = new List<Guid>();
+        await foreach (var row in audit.ExportAsync(query))
+        {
+            Assert.Equal(RegistrationOutcome.Blocked, row.Outcome);
+            ids.Add(row.AttemptId);
+        }
+        Assert.Equal(1205, ids.Count);
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+        var first = new List<Guid>();
+        await foreach (var row in audit.ExportAsync(query, 3)) first.Add(row.AttemptId);
+        Assert.Equal(ids.Take(3), first);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in audit.ExportAsync(query, cancellationToken: cancelled.Token)) { }
+        });
+    }
+
+    [Fact]
     public void CsvExportsEscapeFormulaLikeContactsAndRespectContactPrivacy()
     {
         var row = new RegistrationReportRow(Guid.NewGuid(), Start, RegistrationOutcome.Blocked,
@@ -158,6 +185,8 @@ public sealed class RegistrationReportQueryTests
         var oversized = new RegistrationReportPage(new[] { row }, hours, Array.Empty<string>(), true,
             "test", matchingDetails: 1001);
         Assert.Throws<ArgumentException>(() => RegistrationReportCsv.Details(oversized));
+        Assert.Contains(row.AttemptId.ToString(), RegistrationReportCsv.CurrentPage(oversized));
+        Assert.DoesNotContain("12025550123", RegistrationReportCsv.DetailLine(row, includeContacts: false));
     }
 
     [Fact]
