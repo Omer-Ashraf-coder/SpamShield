@@ -7,7 +7,7 @@ Registration reporting and verification/enforcement state are separate. This opt
 | Storage | Default retention | Configurable |
 | --- | --- | --- |
 | Event receipts (including detail-free rate-limit batches) and their findings | 30 days | 30–365 days |
-| Hourly outcome and reason totals | 13 calendar months | 2–60 months, at least as long as receipt retention |
+| Hourly outcome and reason totals | No automatic expiry | DBA only: 0 (indefinite) or 2–60 months, at least as long as receipt retention |
 
 Use database UTC for all cutoffs. The reporting writer accepts observations up to 30 days old (and five minutes ahead). Never remove receipts younger than 30 days, even if contacts are masked, because their immutable IDs prevent duplicate counting. Keep the original timestamp and payload when replaying a receipt. The updated writer checks the acceptance window again after obtaining the receipt key lock so an old retry waiting behind cleanup cannot recreate a deleted receipt. Upgrade **all** writers before enabling cleanup.
 
@@ -33,19 +33,19 @@ Event findings cascade when their parent receipt expires. Hourly totals are inde
    EXEC dbo.SpamShieldPruneRegistrationReporting
        @DeploymentId = 'staging-reporting',
        @DetailRetentionDays = 30,
-       @AnalyticsRetentionMonths = 13,
+       @AnalyticsRetentionMonths = 0,
        @BatchSize = 500,
        @MaxBatchesPerTable = 20,
        @DryRun = 1;
    ```
 
-   Verify the cutoffs and MoreExpired flags. Dry run is the default and performs no DML; it returns existence flags, not a count or contact details. Review the policy and database backup before approving deletion.
+   Verify the cutoffs and MoreExpired flags. A null analytics cutoff means chart totals do not expire. Dry run is the default and performs no DML; it returns existence flags, not a count or contact details. Review the policy and database backup before approving deletion.
 
 ## Schedule bounded cleanup
 
 After staging and approval, use a daily SQL Server Agent job (or your organization's external SQL scheduler where Agent is unavailable). Set its database to the reporting database; execute as the approved maintenance identity, with no enclosing or implicit transaction, and use the same parameters as above with `@DryRun = 0`. Configure an off-peak time and job failure notifications. Test one supervised run, then enable the recurring schedule; the procedure does not schedule itself or run at application startup.
 
-Each invocation deletes at most 10,000 event receipts, 10,000 outcome-hourly rows and 10,000 reason-hourly rows by default, across 20 batches of 500 **per table**. Finding cascades can add deletes. Batch size is limited to 1–1,000 and batches per table to 1–50. Each batch commits independently, avoiding one long transaction. Only rows older than the relevant UTC cutoff for the named deployment are eligible. A lock timeout or deadlock can stop a run after some batches committed; rerunning is safe. Use a dedicated maintenance connection. Do not overlap jobs for the same deployment.
+Each invocation deletes at most 10,000 event receipts by default, across 20 batches of 500. Only when a DBA explicitly configures a finite chart window can it also delete up to 10,000 outcome-hourly and 10,000 reason-hourly rows per invocation, using the same per-table batch budget. Finding cascades can add deletes. Batch size is limited to 1–1,000 and batches per table to 1–50. Each batch commits independently, avoiding one long transaction. Only rows older than the relevant UTC cutoff for the named deployment are eligible. A lock timeout or deadlock can stop a run after some batches committed; rerunning is safe. Use a dedicated maintenance connection. Do not overlap jobs for the same deployment.
 
 Capture job output: deleted-row counts and `MoreExpiredEvents`, `MoreExpiredHourly`, `MoreExpiredReasons`. If any flag remains true, backlog exceeds that run's budget; schedule additional non-overlapping runs or tune the batch limits after measuring. Review lock waits, index overhead and transaction log growth. A daily job is not a hard row or disk cap: enough new events or failures can outpace it. Never shorten the receipt window to fix pressure.
 
@@ -63,20 +63,19 @@ With `RateLimitAggregationSeconds = 60` (1–300) and `MaxRateLimitAggregationBu
 
 ## Monitor storage and reporting health
 
-Run `registration-reporting-usage.sql` periodically as an approved diagnostic user with DMV permissions. It returns approximate rows and reserved/used megabytes including indexes for the four tables, across all deployments. No contact records are returned. Track those sizes and row counts over time. Deleted pages may be reused without reducing the physical database file immediately; do not schedule recurring database shrink. Monitor database and transaction-log capacity, backups, and cleanup job output separately.
+Run `registration-reporting-usage.sql` periodically as an approved diagnostic user with DMV permissions. It returns approximate rows and reserved/used megabytes including indexes for the four tables, across all deployments. No contact records are returned. Track those sizes and row counts over time. Indefinite aggregate history is not a disk quota: active scopes and hourly reason/outcome combinations can continue to accumulate. Use the optional finite DBA window if required by storage or privacy policy. Deleted pages may be reused without reducing the physical database file immediately; do not schedule recurring database shrink. Monitor database and transaction-log capacity, backups, and cleanup job output separately.
 
 The helper's `GetCounters()` reports process-local receipt writes, failures, drops and invalid inputs. `GetAttemptCounters()` weights those receipts by their represented attempts, including overflow before dispatch; `PendingRateLimited` counts observations waiting in the aggregator, not the dispatch queue. Alert when failed/dropped attempt counters or invalid-input counts increase and when expected writes stop. Counters reset on restart, are not an atomic snapshot, and are not authoritative persisted totals (duplicate successful receipts and ambiguous commits can skew counts). The SQL hourly totals are the authoritative counts of successfully committed reporting receipts. Hosts need to wire metric collection and alerts; no monitoring service or retention scheduler is automatically provisioned.
 
-Before adoption, verify fresh receipts survive, expired receipts/findings disappear only from the intended deployment, stale retries fail, 13-month hourly history remains, unauthorized writers cannot prune, production-scale data does not stall registration, and real SQL failure modes are understood. The disposable integration harness exercises the procedure and role under synthetic data; production workload, SQL scheduler and permissions still require staging validation.
+Before adoption, verify fresh receipts survive, expired receipts/findings disappear only from the intended deployment, stale retries fail, independent hourly history remains, unauthorized writers cannot prune, production-scale data does not stall registration, and real SQL failure modes are understood. The disposable integration harness exercises the procedure and role under synthetic data; production workload, SQL scheduler and permissions still require staging validation.
 
 ## Optional staff-managed retention settings
 
 The protected **Settings → Data retention** page changes the lifetime of registration
 receipts and findings for one trusted deployment (all schools/scopes within it).
-The defaults are 30 days for registration details and 13 months for chart totals.
+The defaults are 30 days for registration details and no automatic expiry for chart totals.
 Staff can choose 30, 60, 90, 180 or 365 days; a previously approved custom value
-between 30 and 365 remains selectable. The chart window stays fixed at the DBA's
-approved value. The page asks for confirmation before shortening retention and
+between 30 and 365 remains selectable. Chart totals are kept indefinitely unless the DBA explicitly sets a finite window. The web form only changes registration detail retention. The page asks for confirmation before shortening retention and
 never deletes anything itself. It does not change accounts, policies, guard
 state or backup retention. The single settings row stores only the current
 revision, retention windows, last-change time and administrator ID.
@@ -105,18 +104,23 @@ or changing any retention value automatically.
    using `registration-reporting-roles.sql` if that role was provisioned later.
 3. Explicitly provision one settings row under the DBA identity, using the
    trusted deployment ID and the current approved settings. For example,
-   **only for a staging deployment with the existing 30-day/13-month defaults**:
+   **only for a staging deployment approved for 30-day details and indefinite chart totals**:
 
    ```sql
    INSERT INTO dbo.SpamShieldReportingRetentionSetting
        (DeploymentId, DetailRetentionDays, AnalyticsRetentionMonths)
-   VALUES ('staging-reporting', 30, 13);
+   VALUES ('staging-reporting', 30, 0);
    ```
 
-   Skip the insert for a deployment already provisioned. Managed chart retention
-   is limited to 13–60 months so even 365 days of detail are always covered.
-   If an older schedule used a shorter chart window, obtain DBA/privacy approval
-   for a new window before opting in. Do not silently extend it.
+   Skip the insert for a deployment already provisioned. The updated migration preserves existing stored chart windows; new rows
+   default to zero (no automatic expiry). A legacy job that explicitly passes
+   a positive chart retention window continues to use it on unmanaged deployments.
+   For managed deployments the DBA may choose zero or 13–60 months so even 365 days
+   of detail are covered. If an older schedule used a finite chart window, obtain
+   DBA/privacy approval before extending it. Pause and drain cleanup before
+   changing an existing managed chart window under the migration administrator;
+   update the setting, revision, saved time and actor together. Saving details
+   from the web never changes the chart window.
 4. Create a separate, restricted connection identity for the retention editor
    and explicitly add its existing database user to the settings role:
 
@@ -175,7 +179,9 @@ app.MapProtectedRetentionDashboard("/admin/spamshield/retention",
     policyPath: "/admin/spamshield/policy");
 
 // Add this optional argument to the existing policy mapping to show the link:
-// retentionPath: "/admin/spamshield/retention"
+// retentionPath: "/admin/spamshield/retention",
+// retentionStore: retentionSettings,
+// retentionAuthorizationPolicy: "SpamShieldRetentionAdmin"
 // Add this optional argument to the existing SQL operations reader
 // to display the same saved cutoff as the scheduler:
 // useSavedRetentionSettings: true
@@ -186,7 +192,12 @@ row is missing or cannot be read. The operations reader also fails its retention
 section instead of inventing a default when managed settings are requested.
 The settings role needs no cleanup credentials. Assign the named host policy
 only to administrators approved to manage retention across the deployment;
-a link from the scoped policy page does not grant that role. Confirmations are
+the inline card is rendered only after checking the same named deployment-wide
+role independently of the detection policy role. The policy mapping and the
+retention mapping must use the same trusted store and named authorization
+policy. Alternate authentication-scheme policies use the standalone retention
+route, rather than attempting to reuse a principal authenticated by another
+scheme. The two forms submit to separate authorized endpoints. Confirmations are
 bound to the authenticated actor, deployment, server route and current revision;
 they expire after ten minutes. Saves use optimistic revision checks and a
 database lock. An ambiguous save result should be verified by reloading.

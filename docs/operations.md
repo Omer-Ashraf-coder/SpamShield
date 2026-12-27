@@ -39,7 +39,7 @@ Use the existing SQL reporting writer and approved registration-report reader co
 // These values are resolved by the host, never from a request parameter.
 var operations = new SqlServerRegistrationOperationsReader(
     reporting, OpenReportReader, "approved-deployment", "approved-scope",
-    detailDays: 30, analyticsMonths: 13,
+    detailDays: 30, analyticsMonths: 0,
     alertThreshold: 100, commandTimeoutSeconds: 5);
 
 app.MapProtectedReportingDashboard("/admin/spamshield",
@@ -60,6 +60,6 @@ The activity query uses the existing scoped hourly rollups within a 24-hour rang
 
 Leave `storageReader` unset by default. Storage then displays **not configured**. If a DBA approves database-wide diagnostics, the reader accepts an optional `storageReader: OpenApprovedDbaDiagnostics` connection factory pointing to the same reporting database. The query uses `sys.dm_db_partition_stats` only for the four existing reporting tables; it does not scan customer records. DMV access can require broader database permissions. Do not grant them to the application writer or reporting reader merely to populate the dashboard; an approved diagnostic identity is separate. An inaccessible/incomplete storage query displays unavailable, not zero.
 
-Retention remains a scheduled DBA/host responsibility. An optional authorized Data retention settings page can save the cutoff for an explicitly configured managed job; the web app still cannot run maintenance. The default maintenance settings are 30 days of detail and 13 months of analytics if the scheduler uses those settings. Expiry is not deletion until maintenance executes; an expired backlog can be normal between runs. See [reporting retention](reporting-retention.md) for the explicit, bounded procedure, scheduling and manual storage inspection. The operations page does not claim maintenance has run or shrink a database file.
+Retention remains a scheduled DBA/host responsibility. An optional authorized Data retention settings page can save the cutoff for an explicitly configured managed job; the web app still cannot run maintenance. The default maintenance settings are 30 days of detail with no automatic expiry of chart totals when the scheduler uses those defaults. A DBA can choose a finite chart window instead. Expiry is not deletion until maintenance executes; an expired backlog can be normal between runs. See [reporting retention](reporting-retention.md) for the explicit, bounded procedure, scheduling and manual storage inspection. The operations page does not claim maintenance has run or shrink a database file.
 
 Before deploying, validate in a disposable SQL staging database with the same scoped reader and worker configuration. Verify authorized and unauthorized HTTP access, accurate counts with rate-limit aggregation, expired-data backlog before and after maintenance, storage availability with approved diagnostic permissions, and the unavailable state when a connection fails. No additional contact fields or registration writes are introduced for the page.
