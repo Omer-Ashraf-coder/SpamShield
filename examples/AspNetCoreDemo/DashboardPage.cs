@@ -268,6 +268,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
 @media(max-width:1050px){.metrics{grid-template-columns:repeat(3,minmax(100px,1fr))}.chart-head{flex-direction:column}}@media(max-width:600px){.metrics{grid-template-columns:repeat(2,minmax(100px,1fr))}.heading,.foot{flex-wrap:wrap}.chart-data ul{columns:1}.theme{font-size:12px}.filters{padding:12px}.field input[type=datetime-local]{max-width:100%}}
 .range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled{opacity:.45;cursor:default}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
 @media(max-width:900px){.chart-options{margin-left:0}.detail-content{grid-template-columns:1fr}.detail-content dl{grid-template-columns:repeat(2,minmax(100px,1fr))}.pager{flex-wrap:wrap}}
+.risk-breakdown{margin:0 0 12px;padding:12px;border:1px solid var(--line);border-radius:7px;background:var(--soft)}.risk-breakdown h3{margin:0 0 8px}.risk-breakdown p{margin:5px 0}.risk-points{display:flex;justify-content:space-between;gap:12px;padding:4px 0}.risk-total{border-top:1px solid var(--line);margin-top:4px;padding-top:8px;font-weight:700}.risk-track{height:8px;border-radius:8px;background:var(--line);overflow:hidden;margin:8px 0}.risk-track span{display:block;height:100%;background:var(--blue)}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.StartHeader(html);
         html.Append("<nav class=\"theme\" aria-label=\"Color theme\">");
@@ -412,12 +413,14 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
                 foreach (var finding in findings.Take(2)) html.Append("<span class=\"reason-chip\">").Append(E(FriendlyReason(finding.Code))).Append("</span>");
                 if (findings.Length > 2) html.Append("<span class=\"reason-chip\">+").Append(Number(findings.Length - 2)).Append("</span>");
                 if (diagnostics.Length > 0) html.Append("<span class=\"diagnostic\">").Append(Number(diagnostics.Length)).Append(" diagnostic warning(s)</span>");
-                html.Append("</div></td></tr><tr class=\"detail-row\"><td colspan=\"9\"><details><summary>Details</summary><div class=\"detail-content\"><dl>");
+                html.Append("</div></td></tr><tr class=\"detail-row\"><td colspan=\"9\"><details><summary>Details and risk breakdown</summary><div class=\"detail-content\"><dl>");
                 Detail("Mode", row.Mode ?? "Not recorded"); Detail("Detector decision", row.DetectorDecision ?? "Not evaluated");
                 Detail("Verification admission", HumanValue(row.VerificationAdmission)); Detail("Completion", HumanValue(row.Completion));
                 if (row.BudgetDimension != null) Detail("Budget dimension", row.BudgetDimension);
                 Detail("Policy", row.PolicyVersion == 0 ? "Built-in defaults" : "Version " + Number(row.PolicyVersion));
-                html.Append("</dl><div><h3>Detection findings</h3>");
+                html.Append("</dl><div>");
+                RiskBreakdown(row);
+                html.Append("<h3>Detection findings</h3>");
                 if (findings.Length == 0) html.Append("<p class=\"muted\">None recorded.</p>");
                 else
                 {
@@ -467,6 +470,37 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             html.Append("<span>CSV export limit: 1,000 matching records.</span>");
         html.Append("</div></section></main></body></html>");
         return html.ToString();
+
+        void RiskBreakdown(RegistrationReportRow row)
+        {
+            var risk = new RegistrationRiskBreakdown(row);
+            html.Append("<section class=\"risk-breakdown\"><h3>How the risk score was calculated</h3>");
+            if (!risk.RecordedScore.HasValue)
+            {
+                html.Append("<p>No detector score was recorded for this attempt. Other protections may still have affected the outcome.</p></section>");
+                return;
+            }
+            int safeScore = Math.Max(0, Math.Min(100, risk.RecordedScore.Value));
+            html.Append("<strong>").Append(Number(risk.RecordedScore.Value)).Append(" / 100 points</strong>")
+                .Append("<div class=\"risk-track\" aria-hidden=\"true\"><span style=\"width:").Append(safeScore).Append("%\"></span></div>");
+            foreach (var finding in row.Findings.Where(f => f.Score.HasValue))
+                html.Append("<div class=\"risk-points\"><span>").Append(E(FriendlyReason(finding.Code)))
+                    .Append("</span><strong>+").Append(Number(finding.Score!.Value)).Append("</strong></div>");
+            if (risk.MatchesRecordedScore)
+            {
+                if (risk.Capped)
+                    html.Append("<p>").Append(Number(risk.RecordedPoints)).Append(" recorded points, capped at 100.</p>");
+                html.Append("<div class=\"risk-points risk-total\"><span>Recorded total</span><span>")
+                    .Append(Number(risk.RecordedScore.Value)).Append("</span></div>");
+            }
+            else html.Append("<p>Available points do not reproduce the recorded score. The complete calculation is unavailable.</p>");
+            if (risk.HasUnscoredFindings) html.Append("<p class=\"muted\">Some findings have no recorded point value.</p>");
+            if (risk.HasHardFinding)
+                html.Append("<p><strong>Hard rejection rule:</strong> A recorded finding can recommend Reject regardless of the total score.</p>");
+            if (row.Recommendation != null)
+                html.Append("<p>Recorded recommendation: <strong>").Append(E(row.Recommendation)).Append("</strong>.</p>");
+            html.Append("<p class=\"muted\">Points are not a probability of spam. Review thresholds and forced actions can vary by policy. The original threshold was not recorded, so current settings are not used to explain old decisions. The actual outcome can differ from the recommendation.</p></section>");
+        }
 
         void Finding(RegistrationReportFinding finding)
         {
