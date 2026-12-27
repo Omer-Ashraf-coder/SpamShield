@@ -55,6 +55,7 @@ builder.Services.AddSingleton(new SpamDetector(new ShieldOptions
 {
     // Explicit enforcement for this synthetic test. Never auto-enable in an unknown host.
     Mode = ShieldMode.Enforce,
+    AllowPolicyModeOverride = true, // Synthetic demo only; real hosts must explicitly opt in.
     AdditionalDisposableDomains = new[] { "disposable.example.org" }
 }));
 builder.Services.AddSingleton(new VerificationGuard(new VerificationGuardOptions
@@ -66,6 +67,7 @@ builder.Services.AddSingleton<FakeMailSender>();
 builder.Services.AddAntiforgery(options => options.Cookie.SameSite = SameSiteMode.Strict);
 var policies = await DetectorPolicyManager.LoadAsync(new InMemoryDetectorPolicyStore("example-staging"));
 builder.Services.AddSingleton(policies);
+builder.Services.AddHostedService<PolicyRefreshWorker>();
 var retentionSettings = new InMemoryReportingRetentionSettingsStore("example-staging");
 if (selfTest)
 {
@@ -110,7 +112,7 @@ if (dashboardDemo && !selfTest)
 {
     app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy", "/spamshield/operations"));
     app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), retentionSettings);
-    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>(), policies);
     app.MapDemoRetentionDashboard("/spamshield/retention", retentionSettings);
 }
 else app.MapGet("/spamshield", DashboardPage.RenderResponse);
@@ -122,7 +124,7 @@ if (selfTest)
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
         app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy", operationsPath: "/staff-test/operations");
     app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
-        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting");
+        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting", policyManager: policies);
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
         app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting", retentionPath: "/staff-test/retention",
         retentionStore: retentionSettings, retentionAuthorizationPolicy: "RetentionAdminTest");
@@ -142,7 +144,10 @@ app.MapPost("/registration/verification", (RegistrationInput input, HttpContext 
         var risk = detector.AnalyzeWithPolicy(registration, policyManager.Current);
         if (risk.Decision == SpamDecision.Reject)
             audit.Record(AuditOutcome.Rejected, registration, risk);
-        else if (risk.Decision == SpamDecision.Review)
+        // Synthetic fixture only: simulate trusted extra verification on this request.
+        // Never use an email allowlist or a client-supplied flag as approval in a real host.
+        else if (!risk.CanContinueToVerification((selfTest || dashboardDemo) &&
+            input.Email == "review-approved@example.org"))
             audit.Record(AuditOutcome.ReviewHeld, registration, risk);
         else
         {
@@ -234,6 +239,7 @@ try
     await Submit("review@example.org", "+12025552345", 2);
     if (dashboardDemo && !selfTest)
     {
+        await Submit("review-approved@example.org", "+12025552345", 3);
         Console.WriteLine($"Dashboard (synthetic data): {address}/spamshield");
         await app.WaitForShutdownAsync();
         return;
@@ -308,25 +314,38 @@ try
     }
     using (var invalidExport = await client.GetAsync("/spamshield?export=registrations&exportMode=count&exportCount=0"))
         if (invalidExport.StatusCode != HttpStatusCode.BadRequest) throw new InvalidOperationException("Invalid export count was accepted.");
-    // The loopback source has used eight requests; exhaust its endpoint budget
-    // without issuing real or synthetic mail, then require a generic 429.
-    for (int i = 0; i < 22; i++)
-        await Submit($"external{i}@example.net", "+12022345678", 2);
+    // A trusted Review approval can continue to the guard, but cannot bypass its
+    // recipient quota or an enforced Reject. The fixture never sends real mail.
+    await Submit("review-approved@example.org", "+12025552345", 3);
+    await Submit("review-approved@example.org", "+12025552345", 4);
+    await Submit("review-approved@example.org", "+12025552345", 4);
+    await Submit("review-approved@example.org", "123", 4);
+    using (var approvedReview = await client.GetAsync("/spamshield?outcome=Allowed&emailDomain=example.org"))
+    {
+        string body = await approvedReview.Content.ReadAsStringAsync();
+        if (!approvedReview.IsSuccessStatusCode || !body.Contains("review-approved@example.org", StringComparison.Ordinal))
+            throw new InvalidOperationException("Approved Review outcome is missing from history.");
+    }
+    Console.WriteLine("Review continuation: extra check, unchanged hard rejection and independent sending quota passed.");
+    // Twelve requests have used the endpoint budget. Exhaust the remaining permits
+    // without sending mail, then require a generic 429.
+    for (int i = 0; i < 18; i++)
+        await Submit($"external{i}@example.net", "+12022345678", 4);
     using (var rateLimited = await client.PostAsJsonAsync("/registration/verification",
         new RegistrationInput("external@example.net", "+12022345678", null)))
-        if (rateLimited.StatusCode != HttpStatusCode.TooManyRequests || sender.Count != 2)
+        if (rateLimited.StatusCode != HttpStatusCode.TooManyRequests || sender.Count != 4)
             throw new InvalidOperationException("Source rate limiter did not reject over-budget request.");
     using (var aggregate = await client.GetAsync("/spamshield?outcome=RateLimited"))
         if (!aggregate.IsSuccessStatusCode || !(await aggregate.Content.ReadAsStringAsync()).Contains("1 rate-limited attempts", StringComparison.Ordinal))
             throw new InvalidOperationException("Rate-limited aggregate view failed.");
     Console.WriteLine("Partitioned endpoint rate limit passed.");
     var snapshot = app.Services.GetRequiredService<RegistrationAudit>().Snapshot();
-    if (snapshot.Counts[AuditOutcome.Admitted] != 2 ||
-        snapshot.Counts[AuditOutcome.Rejected] != 3 ||
-        snapshot.Counts[AuditOutcome.SendDenied] != 1 ||
+    if (snapshot.Counts[AuditOutcome.Admitted] != 4 ||
+        snapshot.Counts[AuditOutcome.Rejected] != 4 ||
+        snapshot.Counts[AuditOutcome.SendDenied] != 2 ||
         snapshot.Counts[AuditOutcome.RateLimited] != 1 ||
         snapshot.Counts[AuditOutcome.ReviewHeld] != 1 ||
-        snapshot.Counts[AuditOutcome.OutOfScope] != 23)
+        snapshot.Counts[AuditOutcome.OutOfScope] != 19)
         throw new InvalidOperationException("Incorrect dashboard enforcement counts.");
     using var dashboard = await client.GetAsync("/spamshield?outcome=Rejected");
     string page = await dashboard.Content.ReadAsStringAsync();
@@ -450,6 +469,7 @@ try
         authorizedOps.Headers.CacheControl?.NoStore != true ||
         !operationsBody.Contains("Local memory", StringComparison.Ordinal) ||
         !operationsBody.Contains("Activity and alerts", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Settings sync", StringComparison.Ordinal) ||
         !operationsBody.Contains("Storage information is not set up", StringComparison.Ordinal) ||
         !operationsBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
         operationsBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
@@ -504,8 +524,25 @@ try
         !editorBody.Contains("null MX record", StringComparison.Ordinal) ||
         !editorBody.Contains("data-theme=\"dark\"", StringComparison.Ordinal) ||
         !editorBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
-        !editorBody.Contains(">Review changes</button>", StringComparison.Ordinal))
+        !editorBody.Contains(">Review changes</button>", StringComparison.Ordinal) ||
+        !editorBody.Contains("name=\"mode\" value=\"Monitor\"", StringComparison.Ordinal))
         throw new InvalidOperationException("Policy editor default values or explanations are missing.");
+    // The editor keeps an inline Review button without JavaScript and permits only the
+    // fixed enhancement script in its CSP. The floating controls must belong to the preview form.
+    int policyScriptStart = editorBody.IndexOf("<script>", StringComparison.Ordinal);
+    int policyScriptEnd = editorBody.IndexOf("</script>", StringComparison.Ordinal);
+    if (!editorBody.Contains("id=\"policy-edit-form\" method=\"post\"", StringComparison.Ordinal) ||
+        !editorBody.Contains("id=\"policy-review-bar\">", StringComparison.Ordinal) ||
+        !editorBody.Contains("id=\"policy-reset\" type=\"button\" hidden", StringComparison.Ordinal) ||
+        !editorBody.Contains("You have unsaved changes", StringComparison.Ordinal) ||
+        policyScriptStart < 0 || policyScriptEnd <= policyScriptStart + "<script>".Length)
+        throw new InvalidOperationException("Policy unsaved-change controls are missing.");
+    string policyScript = editorBody.Substring(policyScriptStart + "<script>".Length,
+        policyScriptEnd - policyScriptStart - "<script>".Length);
+    string policyScriptHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(policyScript)));
+    if (!editor.Headers.TryGetValues("Content-Security-Policy", out var policyHeaders) ||
+        !policyHeaders.Single().Contains("script-src 'sha256-" + policyScriptHash + "'", StringComparison.Ordinal))
+        throw new InvalidOperationException("Policy editor script is not protected by its exact CSP hash.");
     string antiCookie = editor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
     string antiforgeryName = "__RequestVerificationToken";
     string token = Field(editorBody, antiforgeryName);
@@ -515,7 +552,7 @@ try
         throw new InvalidOperationException("Policy CSRF protection failed.");
     var draftFields = new Dictionary<string, string>
     {
-        [antiforgeryName] = token, ["operation"] = "preview", ["version"] = "0", ["threshold"] = ""
+        [antiforgeryName] = token, ["operation"] = "preview", ["version"] = "0", ["threshold"] = "", ["mode"] = "Monitor"
     };
     foreach (var reason in DetectorPolicy.EditableReasons)
     {
@@ -524,18 +561,49 @@ try
     }
     var unchangedFields = new Dictionary<string, string>(draftFields)
     {
-        ["a" + (int)ReasonCode.DisposableEmailDomain] = "Default"
+        ["a" + (int)ReasonCode.DisposableEmailDomain] = "Default", ["mode"] = "Default"
     };
     using var unchanged = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, unchangedFields);
     string unchangedBody = await unchanged.Content.ReadAsStringAsync();
     if (!unchanged.IsSuccessStatusCode || policies.Current.Version != 0 ||
         !unchangedBody.Contains("No changes to review", StringComparison.Ordinal))
         throw new InvalidOperationException("Unchanged settings did not return a helpful message.");
+    // A mode or score threshold by itself should not show an unrelated all-history count.
+    foreach (var modeOrThreshold in new[]
+    {
+        new Dictionary<string, string>(unchangedFields) { ["mode"] = "Monitor" },
+        new Dictionary<string, string>(unchangedFields) { ["threshold"] = "45" }
+    })
+    {
+        using var simplePreview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, modeOrThreshold);
+        string simpleBody = await simplePreview.Content.ReadAsStringAsync();
+        if (!simplePreview.IsSuccessStatusCode || policies.Current.Version != 0 ||
+            simpleBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
+            !simpleBody.Contains("Confirm changes", StringComparison.Ordinal) ||
+            !simpleBody.Contains("name=\"confirm\" value=\"yes\" required", StringComparison.Ordinal))
+            throw new InvalidOperationException("Mode or threshold preview showed unrelated activity or omitted confirmation.");
+    }
+
+    // Rule edits still show matching history, even when the mode changes too.
+    var ruleOnlyFields = new Dictionary<string, string>(draftFields) { ["mode"] = "Default" };
+    using var ruleOnlyPreview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, ruleOnlyFields);
+    string ruleOnlyBody = await ruleOnlyPreview.Content.ReadAsStringAsync();
+    if (!ruleOnlyPreview.IsSuccessStatusCode || policies.Current.Version != 0 ||
+        !ruleOnlyBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
+        !ruleOnlyBody.Contains("had at least one of the warnings you are changing", StringComparison.Ordinal) ||
+        !ruleOnlyBody.Contains("Confirm changes", StringComparison.Ordinal))
+        throw new InvalidOperationException("Rule preview omitted relevant activity or confirmation.");
+
     using var preview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, draftFields, theme: "dark");
     string previewBody = await preview.Content.ReadAsStringAsync();
     if (!preview.IsSuccessStatusCode || policies.Current.Version != 0 ||
-        !previewBody.Contains("Related registration activity", StringComparison.Ordinal) ||
-        !previewBody.Contains("Nothing has changed yet", StringComparison.Ordinal))
+        !previewBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
+        !previewBody.Contains("Confirm changes", StringComparison.Ordinal) ||
+        !previewBody.Contains("had at least one of the warnings you are changing", StringComparison.Ordinal) ||
+        !previewBody.Contains("Nothing has changed yet", StringComparison.Ordinal) ||
+        !previewBody.Contains("Monitor turns off blocks and holds from detection rules", StringComparison.Ordinal) ||
+        previewBody.Contains("id=\"policy-review-bar\"", StringComparison.Ordinal) ||
+        previewBody.Contains("<script>", StringComparison.Ordinal))
         throw new InvalidOperationException("Policy preview changed active state or failed.");
     var confirm = new Dictionary<string, string>
     {
@@ -549,7 +617,10 @@ try
         throw new InvalidOperationException("Unconfirmed policy publication was accepted.");
     using var applied = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm, theme: "dark");
     if (applied.StatusCode != HttpStatusCode.Redirect || applied.Headers.Location?.OriginalString != "/staff-test/policy?theme=dark" || policies.Current.Version != 1 ||
-        policies.Current.Policy.Overrides[ReasonCode.DisposableEmailDomain].Action != RuleAction.Review)
+        policies.Current.Policy.Overrides[ReasonCode.DisposableEmailDomain].Action != RuleAction.Review ||
+        policies.Current.Policy.ModeOverride != ShieldMode.Monitor ||
+        app.Services.GetRequiredService<SpamDetector>().AnalyzeWithPolicy(
+            new RegistrationContext("invalid@example.org", "123", scope: "example-staging"), policies.Current).Decision != SpamDecision.Allow)
         throw new InvalidOperationException("Confirmed policy publication failed.");
     using var stale = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm);
     if (stale.StatusCode != HttpStatusCode.Conflict || policies.Current.Version != 1)
@@ -565,9 +636,11 @@ try
     confirm["preview"] = Field(restoreBody, "preview");
     using var restored = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm);
     if (restored.StatusCode != HttpStatusCode.Redirect || policies.Current.Version != 2 ||
-        policies.Current.RestoredFrom != 0 || policies.Current.Policy.Encode() != DetectorPolicy.Default.Encode())
+        policies.Current.RestoredFrom != 0 || policies.Current.Policy.Encode() != DetectorPolicy.Default.Encode() ||
+        app.Services.GetRequiredService<SpamDetector>().AnalyzeWithPolicy(
+            new RegistrationContext("invalid@example.org", "123", scope: "example-staging"), policies.Current).Decision != SpamDecision.Reject)
         throw new InvalidOperationException("Policy restore failed.");
-    Console.WriteLine("Policy admin: separate authorization, CSRF, preview, confirmed publish, stale conflict and rollback passed.");
+    Console.WriteLine("Policy admin: authorization, CSRF, mode preview, confirmed publish, stale conflict and rollback passed.");
     const string retentionRole = "RegistrationRetentionAdmin";
     async Task<HttpResponseMessage> RetentionRequest(HttpMethod method, string? role = null, string? cookie = null,
         IEnumerable<KeyValuePair<string, string>>? fields = null)
@@ -656,7 +729,7 @@ try
         throw new InvalidOperationException("Custom retention value did not persist in settings.");
     Console.WriteLine("Retention settings: defaults, separate authorization, CSRF, safe bounds, confirmation and revision conflicts passed.");
 
-    Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 6 withheld before endpoint-budget test, identical public responses.");
+    Console.WriteLine("HTTP integration self-test passed: 4 synthetic dispatches, 8 withheld before endpoint-budget test, identical public responses.");
 }
 finally
 {
@@ -676,4 +749,18 @@ internal sealed class FakeMailSender
             throw new InvalidOperationException("Missing permit correlation.");
         Interlocked.Increment(ref _count);
     }
+}
+
+// A production host can register the same worker with a durable shared policy store.
+internal sealed class PolicyRefreshWorker : BackgroundService
+{
+    private readonly DetectorPolicyManager manager;
+
+    public PolicyRefreshWorker(DetectorPolicyManager manager)
+    {
+        this.manager = manager;
+    }
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        manager.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stoppingToken);
 }

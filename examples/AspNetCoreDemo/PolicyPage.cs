@@ -14,9 +14,45 @@ using SpamShield.Policies;
 namespace SpamShield.Dashboard;
 
 /// <summary>Reference staff policy admin. Bind a single trusted scope and distinct management authorization.
-/// Never bind the scope, mode or actor from request data.</summary>
+/// Never bind the scope or actor from request data. Mode editing requires explicit host opt-in.</summary>
 public static class PolicyPage
 {
+    // Keep the enhancement self-contained and allow only this exact script through CSP.
+    private static readonly string UnsavedChangesScript = @"(() => {
+    const form = document.getElementById('policy-edit-form');
+    const bar = document.getElementById('policy-review-bar');
+    const reset = document.getElementById('policy-reset');
+    const label = document.getElementById('policy-unsaved-label');
+    if (!form || !bar || !reset || !label) return;
+    const fields = Array.from(form.querySelectorAll('input[type=radio],input[type=number],select'));
+    const changed = field => {
+        if (field.type === 'radio') return field.checked !== field.defaultChecked;
+        if (field.tagName === 'SELECT')
+            return Array.from(field.options).some(option => option.selected !== option.defaultSelected);
+        return field.value !== field.defaultValue || field.validity.badInput;
+    };
+    const update = () => {
+        const dirty = fields.some(changed);
+        bar.hidden = !dirty;
+        document.body.classList.toggle('policy-unsaved', dirty);
+    };
+    bar.classList.add('floating-review');
+    reset.hidden = false;
+    label.hidden = false;
+    form.addEventListener('input', update);
+    form.addEventListener('change', update);
+    reset.addEventListener('click', () => {
+        const firstChanged = fields.find(changed);
+        form.reset();
+        update();
+        if (firstChanged) firstChanged.focus();
+    });
+    window.addEventListener('pageshow', update);
+    update();
+})();".Replace("\r\n", "\n");
+    private static readonly string UnsavedChangesScriptHash =
+        Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(UnsavedChangesScript)));
+
     public static void MapProtectedPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         string authorizationPolicy, DetectorPolicyManager manager, SpamDetector detector,
         IRegistrationReportReader? scopedReporting = null, string? registrationPath = null, string? retentionPath = null,
@@ -54,7 +90,7 @@ public static class PolicyPage
         IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath, string? retentionPath, IReportingRetentionSettingsStore? retentionStore, string? retentionAuthorizationPolicy)
     {
         http.Response.Headers.CacheControl = "no-store";
-        http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+        http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'sha256-" + UnsavedChangesScriptHash + "'";
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         http.Response.Headers["X-Frame-Options"] = "DENY";
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -102,6 +138,7 @@ public static class PolicyPage
                     ?? throw new ArgumentException("Invalid preview.");
                 if (ticket.Actor != actor || ticket.ExpectedVersion != active.Version) throw new PolicyConflictException();
                 var policy = DetectorPolicy.Decode(ticket.Payload);
+                ValidateModeChange(active.Policy, policy, detector);
                 await manager.PublishAsync(active.Version, policy, actor, ticket.RestoreVersion, ct);
                 // POST/redirect/GET avoids resubmission when refreshing.
                 return Results.Redirect(DashboardChrome.WithTheme(path, theme));
@@ -118,7 +155,8 @@ public static class PolicyPage
                 if (prior.Scope != active.Scope) throw new InvalidOperationException("Policy scope mismatch.");
                 draft = prior.Policy;
             }
-            else draft = ParsePolicy(form);
+            else draft = ParsePolicy(form, active.Policy, detector);
+            ValidateModeChange(active.Policy, draft, detector);
             if (restore == null && draft.Encode() == active.Policy.Encode())
             {
                 var history = await manager.ReadHistoryAsync(ct);
@@ -127,7 +165,7 @@ public static class PolicyPage
                 return Html(Render(active, history, token, detector, demo, registrationPath, theme,
                     "No changes to review. Choose a different setting first. Your current settings are still active.", retentionPanel));
             }
-            string impact = await PreviewImpact(reporting, active.Policy, draft, ct);
+            string? impact = await PreviewImpact(reporting, active.Policy, draft, ct);
             string preview = protector.Protect(JsonSerializer.Serialize(new Ticket(actor, active.Version, draft.Encode(), restore)),
                 TimeSpan.FromMinutes(10));
             return Html(RenderPreview(active, draft, restore, detector, demo, impact, preview, Token(antiforgery, http), registrationPath, theme));
@@ -182,8 +220,24 @@ public static class PolicyPage
         return Hidden(tokens.FormFieldName, tokens.RequestToken ?? throw new InvalidOperationException("Missing form token."));
     }
 
-    private static DetectorPolicy ParsePolicy(IFormCollection form)
+    private static void ValidateModeChange(DetectorPolicy active, DetectorPolicy draft, SpamDetector detector)
     {
+        if (!detector.AllowsPolicyModeOverride && draft.ModeOverride != active.ModeOverride)
+            throw new ArgumentException("Protection mode is managed by the host.");
+    }
+
+    private static DetectorPolicy ParsePolicy(IFormCollection form, DetectorPolicy active, SpamDetector detector)
+    {
+        ShieldMode? mode = active.ModeOverride;
+        if (detector.AllowsPolicyModeOverride)
+            mode = Value(form, "mode") switch
+            {
+                "Default" => null,
+                "Monitor" => ShieldMode.Monitor,
+                "Enforce" => ShieldMode.Enforce,
+                _ => throw new ArgumentException("Invalid protection mode.")
+            };
+        else if (form.ContainsKey("mode")) throw new ArgumentException("Protection mode is managed by the host.");
         string raw = Value(form, "threshold");
         int? threshold = raw.Length == 0 ? null : ParseInt(raw);
         var rules = new List<RuleOverride>();
@@ -196,7 +250,7 @@ public static class PolicyPage
             int score = action is RuleAction.LogOnly or RuleAction.Disabled ? 0 : ParseInt(Value(form, "s" + (int)reason));
             rules.Add(new RuleOverride(reason, action, score));
         }
-        return new DetectorPolicy(threshold, rules);
+        return new DetectorPolicy(mode, threshold, rules);
     }
 
     private static string Value(IFormCollection form, string key)
@@ -211,6 +265,8 @@ public static class PolicyPage
 
     private static string RuleText(DetectorPolicy policy, ReasonCode reason) =>
         policy.Overrides.TryGetValue(reason, out var rule) ? rule.Action + " · " + rule.Score.ToString(CultureInfo.InvariantCulture) : "Host default";
+    private static string ModeText(DetectorPolicy policy, SpamDetector detector) =>
+        detector.GetEffectiveMode(policy) + (policy.ModeOverride.HasValue && detector.AllowsPolicyModeOverride ? "" : " (host default)");
     private static string Threshold(DetectorPolicy policy, SpamDetector detector) =>
         policy.ReviewThreshold.HasValue ? Number(policy.ReviewThreshold.Value) : Number(detector.DefaultReviewThreshold) + " (host default)";
     private static string DefaultRuleText(DetectorPolicy policy, ReasonCode reason, SpamDetector detector)
@@ -225,26 +281,26 @@ public static class PolicyPage
 
     // Historical findings are transformed by their original policy, so this is exposure evidence,
     // not a counterfactual prediction. No contacts, detector execution, or velocity mutations.
-    private static async Task<string> PreviewImpact(IRegistrationReportReader? reader, DetectorPolicy current,
+    private static async Task<string?> PreviewImpact(IRegistrationReportReader? reader, DetectorPolicy current,
         DetectorPolicy draft, CancellationToken ct)
     {
-        if (reader == null) return "Past activity is unavailable because reporting is not set up.";
         var changed = Changed(current, draft);
-        bool thresholdChanged = current.ReviewThreshold != draft.ReviewThreshold;
-        if (!thresholdChanged && changed.Length == 0) return "There are no differences from the active settings.";
+        // A mode or threshold change alone has no specific warning to count.
+        if (changed.Length == 0) return null;
+        if (reader == null) return "Registration history is not available.";
         var until = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(1);
         try
         {
             var report = await reader.ReadAsync(new RegistrationReportQuery(until.AddDays(-30), until,
-                reasons: thresholdChanged ? null : changed.Select(r => r.ToString()), pageSize: 1), ct);
+                reasons: changed.Select(r => r.ToString()), pageSize: 1), ct);
             long count = report.MatchingDetails ?? report.Rows.Count;
-            return count.ToString("N0", CultureInfo.InvariantCulture) +
-                (count >= RegistrationReportQuery.MaxCount || (!report.MatchingDetails.HasValue && report.HasMore) ? "+" : "") +
-                " matching registration attempts saved from the last 30 days" +
-                (thresholdChanged ? " (all saved outcomes, since the review threshold changes)." : " with at least one warning affected by your changes.");
+            string countText = count.ToString("N0", CultureInfo.InvariantCulture) +
+                (count >= RegistrationReportQuery.MaxCount || (!report.MatchingDetails.HasValue && report.HasMore) ? "+" : "");
+            return countText + (countText == "1" ? " saved attempt" : " saved attempts") +
+                " in the last 30 days had at least one of the warnings you are changing.";
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception) { return "Past activity is temporarily unavailable. You can still review the proposed settings."; }
+        catch (Exception) { return "Registration history is temporarily unavailable."; }
     }
 
     private static IResult Html(string content) => Results.Content(content, "text/html; charset=utf-8");
@@ -257,17 +313,21 @@ public static class PolicyPage
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Detection policy</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}@media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.summary{display:flex;gap:32px;flex-wrap:wrap}.summary span{display:block;color:var(--muted);font-size:12px}.summary strong{font-size:18px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:580px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:middle}th{color:var(--muted);background:var(--soft);font-size:12px}td small{display:block;color:var(--muted)}select,input,button,.button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px}input[type=number]{width:100px}.retention-field{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.retention-field input[type=number]{width:90px}.threshold-field{display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap}.threshold-field input::placeholder{color:var(--muted);opacity:1}select{width:145px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}.warning{color:var(--alert)}.locked{color:var(--muted);padding:12px;background:var(--soft);border-radius:6px}.restore{display:inline-block}code{overflow-wrap:anywhere}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:650px){.panel{padding:12px}.summary{gap:15px}}
-.notice{margin:16px 0 0;padding:12px 14px;border-radius:6px;border:1px solid var(--blue);background:var(--soft)}.action-key{margin:14px 0 18px;padding:12px 14px;background:var(--soft);border-radius:6px}.action-key>summary{font-weight:700;cursor:pointer}.action-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin-top:12px}.action-grid strong{display:block}.action-grid p{margin:3px 0}.rule-info summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}.rule-info summary::-webkit-details-marker{display:none}.info-icon{display:inline-grid;place-items:center;flex:0 0 18px;height:18px;border:1px solid var(--blue);border-radius:50%;color:var(--blue);font-size:12px;font-weight:700}.rule-info p{max-width:420px;margin:8px 0;color:var(--muted)}.baseline{white-space:nowrap;color:var(--muted)}summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:850px){.action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.action-grid{grid-template-columns:1fr}}
+.mode-options{border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}.mode-options legend{margin-bottom:10px;color:var(--muted)}.mode-option{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--line);border-radius:7px;padding:12px;cursor:pointer}.mode-option:has(input:checked){border-color:var(--blue);background:var(--soft)}.mode-option input{margin-top:4px}.mode-option small{display:block;color:var(--muted);margin-top:4px}.notice{margin:16px 0 0;padding:12px 14px;border-radius:6px;border:1px solid var(--blue);background:var(--soft)}.action-key{margin:14px 0 18px;padding:12px 14px;background:var(--soft);border-radius:6px}.action-key>summary{font-weight:700;cursor:pointer}.action-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin-top:12px}.action-grid strong{display:block}.action-grid p{margin:3px 0}.rule-info summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}.rule-info summary::-webkit-details-marker{display:none}.info-icon{display:inline-grid;place-items:center;flex:0 0 18px;height:18px;border:1px solid var(--blue);border-radius:50%;color:var(--blue);font-size:12px;font-weight:700}.rule-info p{max-width:420px;margin:8px 0;color:var(--muted)}.baseline{white-space:nowrap;color:var(--muted)}summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:850px){.action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.action-grid{grid-template-columns:1fr}}
+.policy-review-message strong{display:block}.policy-review-message strong[hidden],#policy-reset[hidden],#policy-review-bar[hidden]{display:none!important}
+.floating-review{position:fixed;z-index:10;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);width:calc(100% - 32px);max-width:900px;margin:0;padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;box-shadow:0 8px 30px #0004;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.policy-review-buttons{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.policy-unsaved main{padding-bottom:160px}
+@media(max-width:540px){.floating-review{width:calc(100% - 24px);flex-direction:column;align-items:stretch;gap:8px;padding:12px}.policy-review-buttons{justify-content:flex-end}.policy-unsaved main{padding-bottom:200px}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.SettingsHeader(html, registrationPath, theme);
         html.Append("<main><h1>Detection policy</h1><p class=\"muted\">");
         html.Append(demo ? "Test dashboard · changes reset when the app restarts" : "Manage spam detection settings for: " + E(current.Scope))
             .Append("</p><section class=\"panel summary\"><div><span>Current settings</span><strong>")
             .Append(current.Version == 0 ? "Host defaults" : "Version " + Number(current.Version))
-            .Append("</strong></div><div><span>Protection mode (read-only)</span><strong>").Append(E(detector.Mode.ToString()))
+            .Append("</strong></div><div><span>Protection mode</span><strong>").Append(E(ModeText(current.Policy, detector)))
             .Append("</strong></div><div><span>Review threshold</span><strong>").Append(E(Threshold(current.Policy, detector)))
             .Append("</strong></div></section>");
-        if (detector.Mode == ShieldMode.Monitor) html.Append("<p class=\"muted\">Monitor shows what SpamShield would recommend without enforcing it.</p>");
+        if (detector.GetEffectiveMode(current.Policy) == ShieldMode.Monitor) html.Append("<p class=\"muted\">Monitor shows what SpamShield would recommend without enforcing it.</p>");
         else html.Append("<p class=\"muted\">Enforce applies the detector’s recommendation. Your app handles the next step.</p>");
         return html;
     }
@@ -278,8 +338,18 @@ public static class PolicyPage
         var html = Start(current, detector, demo, registrationPath, theme);
         if (retentionPanel != null) html.Append(retentionPanel);
         if (notice != null) html.Append("<p role=\"status\" class=\"notice\">").Append(E(notice)).Append("</p>");
-        html.Append("<section class=\"panel\"><h2>Detection rules</h2><form method=\"post\">")
-            .Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)))
+        html.Append("<form id=\"policy-edit-form\" method=\"post\">").Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)));
+        html.Append("<section class=\"panel\"><h2>Protection mode</h2>");
+        if (detector.AllowsPolicyModeOverride)
+        {
+            html.Append("<fieldset class=\"mode-options\"><legend>Choose how SpamShield handles registrations</legend>");
+            ModeOption("Default", "Host default (" + detector.Mode + ")", "Use the app’s configured mode.");
+            ModeOption("Monitor", "Monitor", "Log what SpamShield would recommend without blocking or holding registrations.");
+            ModeOption("Enforce", "Enforce", "Apply SpamShield’s recommendations. Flagged registrations may need extra checks.");
+            html.Append("</fieldset><p class=\"muted\">Verification-code limits and other app security checks stay on in both modes.</p><p class=\"muted\">Changes take effect after you review and confirm them.</p>");
+        }
+        else html.Append("<p class=\"muted\">Your app manages this setting. It cannot be changed here.</p>");
+        html.Append("</section><section class=\"panel\"><h2>Detection rules</h2>")
             .Append("<label class=\"threshold-field\">Review threshold <input type=\"number\" name=\"threshold\" min=\"1\" max=\"100\" aria-describedby=\"threshold-help\" placeholder=\"")
             .Append(Number(detector.DefaultReviewThreshold)).Append("\" value=\"")
             .Append(current.Policy.ReviewThreshold?.ToString(CultureInfo.InvariantCulture) ?? "")
@@ -308,15 +378,15 @@ public static class PolicyPage
             void Option(string value, string label) => html.Append("<option value=\"").Append(E(value)).Append("\"")
                 .Append(selected == value ? " selected" : "").Append(">").Append(E(label)).Append("</option>");
         }
-        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Required fields, invalid formats, reserved phone numbers, system checks, protection mode and verification-code limits cannot be changed here.</p><div class=\"actions\"><button class=\"primary\" type=\"submit\">Review changes</button><span class=\"muted\">Check your changes before saving.</span></div></form></section>");
-        html.Append("<section class=\"panel\"><h2>Settings history</h2><div class=\"scroll\"><table><thead><tr><th>Version</th><th>Changed by</th><th>Time (UTC)</th><th>Change</th><th></th></tr></thead><tbody>");
+        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Required fields, invalid formats, reserved phone numbers, system checks and verification-code limits cannot be changed here.</p><div class=\"actions\" id=\"policy-review-bar\"><div class=\"policy-review-message\"><strong id=\"policy-unsaved-label\" hidden role=\"status\">You have unsaved changes</strong><span class=\"muted\">Check your changes before saving.</span></div><div class=\"policy-review-buttons\"><button id=\"policy-reset\" type=\"button\" hidden>Reset</button><button class=\"primary\" type=\"submit\">Review changes</button></div></div></section></form>");
+        html.Append("<section class=\"panel\"><h2>Settings history</h2><div class=\"scroll\"><table><thead><tr><th>Version</th><th>Changed by</th><th>Time (UTC)</th><th>Change</th><th>Protection mode</th><th></th></tr></thead><tbody>");
         foreach (var revision in history)
         {
             html.Append("<tr><td>").Append(revision.Version == 0 ? "Host defaults" : Number(revision.Version))
                 .Append(revision.Version == current.Version ? " (active)" : "").Append("</td><td>").Append(E(revision.Actor))
                 .Append("</td><td>").Append(revision.Version == 0 ? "—" : E(revision.CreatedUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)))
                 .Append("</td><td>").Append(revision.RestoredFrom.HasValue ? "Restored " + Number(revision.RestoredFrom.Value) : revision.Version == 0 ? "Initial" : "Published")
-                .Append("</td><td>");
+                .Append("</td><td>").Append(E(ModeText(revision.Policy, detector))).Append("</td><td>");
             if (revision.Version < current.Version)
                 RestoreForm(revision.Version, "Preview restore");
             html.Append("</td></tr>");
@@ -327,8 +397,16 @@ public static class PolicyPage
             html.Append("<form method=\"post\" class=\"actions\">").Append(token).Append(Hidden("operation", "restore"))
                 .Append(Hidden("version", Number(current.Version))).Append("<label>Earlier revision <input type=\"number\" name=\"target\" min=\"0\" max=\"")
                 .Append(Number(current.Version - 1)).Append("\" required></label><button type=\"submit\">Preview restore</button></form>");
-        html.Append("</div><p class=\"muted\">Restore earlier settings to use them again. This creates a new version without deleting the history.</p></section></main></body></html>");
+        html.Append("</div><p class=\"muted\">Restore earlier settings to use them again. This creates a new version without deleting the history.</p></section></main><script>").Append(UnsavedChangesScript).Append("</script></body></html>");
         return html.ToString();
+
+        void ModeOption(string value, string title, string description)
+        {
+            string selected = current.Policy.ModeOverride?.ToString() ?? "Default";
+            html.Append("<label class=\"mode-option\"><input type=\"radio\" name=\"mode\" value=\"").Append(E(value)).Append("\"")
+                .Append(selected == value ? " checked" : "").Append("><span><strong>").Append(E(title))
+                .Append("</strong><small>").Append(E(description)).Append("</small></span></label>");
+        }
 
         void RestoreForm(long target, string label) => html.Append("<form class=\"restore\" method=\"post\">").Append(token)
             .Append(Hidden("operation", "restore")).Append(Hidden("version", Number(current.Version)))
@@ -336,11 +414,13 @@ public static class PolicyPage
     }
 
     private static string RenderPreview(DetectorPolicyRevision current, DetectorPolicy draft, long? restore,
-        SpamDetector detector, bool demo, string impact, string preview, string token, string? registrationPath, string theme)
+        SpamDetector detector, bool demo, string? impact, string preview, string token, string? registrationPath, string theme)
     {
         var html = Start(current, detector, demo, registrationPath, theme);
         html.Append("<section class=\"panel\"><h2>").Append(restore.HasValue ? "Review restoring version " + Number(restore.Value) : "Review changes")
             .Append("</h2><p class=\"warning\">Nothing has changed yet. New settings affect future attempts only.</p><div class=\"scroll\"><table><thead><tr><th>Setting</th><th>Current setting</th><th>New setting</th></tr></thead><tbody>");
+        if (draft.ModeOverride != current.Policy.ModeOverride)
+            Row("Protection mode", ModeText(current.Policy, detector), ModeText(draft, detector));
         if (draft.ReviewThreshold != current.Policy.ReviewThreshold)
             Row("Review threshold", Threshold(current.Policy, detector), Threshold(draft, detector));
         foreach (var reason in DetectorPolicy.EditableReasons)
@@ -349,10 +429,18 @@ public static class PolicyPage
             string newValue = RuleDisplay(draft, reason, detector);
             if (oldValue != newValue) Row(ReasonLabel(reason), oldValue, newValue);
         }
-        html.Append("</tbody></table></div></section><section class=\"panel\"><h2>Related registration activity</h2><p>")
-            .Append(E(impact)).Append("</p><p class=\"muted\">These are related past attempts, not predicted blocks. Old or disabled warnings may be missing.</p>")
+        html.Append("</tbody></table></div>");
+        if (detector.GetEffectiveMode(draft) == ShieldMode.Monitor && detector.GetEffectiveMode(current.Policy) != ShieldMode.Monitor)
+            html.Append("<p class=\"warning\">Monitor turns off blocks and holds from detection rules. Verification-code limits and other security checks still apply.</p>");
+        if (detector.GetEffectiveMode(draft) == ShieldMode.Enforce && detector.GetEffectiveMode(current.Policy) != ShieldMode.Enforce)
+            html.Append("<p class=\"warning\">Enforce can block registrations or require extra checks. Make sure real users can complete those checks.</p>");
+        html.Append("</section>");
+        if (impact != null)
+            html.Append("<section class=\"panel\"><h2>Recent matching attempts</h2><p>")
+                .Append(E(impact)).Append("</p><p class=\"muted\">This does not predict future blocks. Some past warnings may no longer be saved.</p></section>");
+        html.Append("<section class=\"panel\"><h2>Confirm changes</h2>")
             .Append("<form method=\"post\">").Append(token).Append(Hidden("operation", "publish")).Append(Hidden("preview", preview))
-            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes and want to apply them.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Apply changes</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
+            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Apply changes</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
         return html.ToString();
 
         void Row(string label, string oldValue, string newValue) => html.Append("<tr><td>").Append(E(label)).Append("</td><td>")

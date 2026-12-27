@@ -19,6 +19,7 @@ The breakdown is historical. It never reruns detection against today's rules, in
 | Section | Scope | Interpretation |
 | --- | --- | --- |
 | Database connection | Current writer connection | Read-only schema and writer-permission probe; not a successful write test |
+| Settings sync (optional) | Current app and scoped policy manager | Active version and last successful check; warns when a failed or stale check leaves old settings active |
 | Activity and alerts | One trusted deployment and scope | Last 24 completed UTC hours of actual outcomes, not a count of confirmed spam |
 | Saving reports | Current process since startup | Represented attempts written, failed, dropped, pending in the rate-limit aggregator, and invalid events; not a count of distinct persisted attempts or the whole queue |
 | Data retention | All scopes in the configured deployment | Whether expired events or hourly rollups exist under the configured cutoffs; not the last cleanup result |
@@ -26,7 +27,7 @@ The breakdown is historical. It never reruns detection against today's rules, in
 
 A warning appears if the latest completed hour has at least 100 combined blocked and rate-limited attempts (configurable by the host). The alert shows its UTC hour. Expand the recent alerts list to see threshold-crossing hours within the last 24 completed hours, even if the latest hour is quiet. This list is calculated from the existing hourly totals using the current threshold; it is not a separately persisted alert log. This threshold is a starting point, not a universal measure of abusive traffic. Change it based on approved expected volume. The current partial hour is excluded so that hour-to-hour measurements are consistent. Buffered delivery, outages and delayed aggregates can make recent numbers incomplete. Missing sections mean unavailable, never zero. Failed, dropped and invalid observations also produce a warning; pending rate-limit attempts alone are not a failure. Counters reset on process restart and are not a cross-worker total.
 
-The page performs diagnostics only when requested. Refresh manually; there is no background polling, outbound notification service or automatic enforcement change. An authorized host may consume the snapshot in its existing monitoring system with an independently scheduled, bounded cadence.
+The page performs diagnostics only when requested. Refresh manually; the page does not poll itself, send notifications or change enforcement. The optional policy manager runs its own bounded refresh loop independently of the page. An authorized host may consume the snapshot in its existing monitoring system with an independently scheduled, bounded cadence.
 
 ## SQL-backed integration (opt-in)
 

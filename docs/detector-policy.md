@@ -1,6 +1,16 @@
 # Detector policy administration (opt-in)
 
-Existing `SpamDetector.Analyze` and `AnalyzeAsync` calls are unchanged. A host opts into a **single trusted deployment/scope** by loading a validated immutable policy revision and passing that snapshot to `AnalyzeWithPolicy` or `AnalyzeAsyncWithPolicy`. Configure the detector and verification guard exactly as before. The host's Monitor/Enforce mode, required-field flags, regional assumptions, domain lists, capacity handling, source budgets, guard quotas and challenge requirements are **not editable** through this interface. Monitor still allows detector decisions regardless of recommendations; the host's independent guard still applies.
+Existing `SpamDetector.Analyze` and `AnalyzeAsync` calls are unchanged. A host opts into a **single trusted deployment/scope** by loading a validated immutable policy revision and passing that snapshot to `AnalyzeWithPolicy` or `AnalyzeAsyncWithPolicy`. Configure the detector and verification guard exactly as before. Protection mode is host-controlled by default. Set `ShieldOptions.AllowPolicyModeOverride = true` to let the dedicated policy administrator change the mode for this scope. Required-field flags, regional assumptions, domain lists, capacity handling, source budgets, guard quotas and challenge requirements are **not editable** through this interface. Monitor still allows detector decisions regardless of recommendations; the host's independent guard still applies.
+
+## Protection mode
+
+- **Host default:** use the configured mode. Existing hosts and old policy revisions behave as before.
+- **Monitor:** record recommendations without detector blocks or holds.
+- **Enforce:** apply the detector's decision. Review needs a host-approved recovery path; Reject does not continue.
+
+Switching modes requires the same preview, confirmation and revision history as rule edits. The protection mode applies only to the trusted scope bound to that policy store. Both modes still require the app's independent challenge, sending limits and ownership verification. In Monitor, even hard detector recommendations are recorded rather than enforced; this is why the mode switch must be limited to trusted administrators.
+
+The host must explicitly opt in on every worker before a mode override can take effect. Existing mode-free policy payloads keep their original version-1 encoding; new explicit modes use version 2. No SQL schema change is needed. **Upgrade all policy readers and writers before publishing a mode override.** Older binaries cannot decode version-2 revisions, even if the current revision is later restored to host defaults. Do not roll back binaries without a planned recovery for the persisted revision history.
 
 ## Editable signals
 
@@ -19,7 +29,7 @@ The dashboard's risk coloring remains illustrative, not a probability. Explicit 
 
 ## Preview and revisions
 
-The reference UI reads the configured host defaults and mode from the same long-lived detector used for registration. It shows effective default action and points, the review threshold, an expandable action key and explanations with examples for each editable rule. It also shows the current revision and the latest 25 revisions with actor and UTC time. Review changes shows proposed versus current settings and only Apply changes publishes a new version. Submitting an unchanged form returns a helpful message without creating a revision. The preview shows related activity and, if a same-scope reporting reader is provided, the **count of retained observations from the last 30 days** containing any changed recorded reason (all retained details if the threshold changes). It is not a prediction or replay: stripped/disabled findings and expired details are unavailable, admissions may differ from detector recommendations, and previously recorded scores reflect their original policy. No registration or email is sent, no velocity state changes, and the preview displays no contact data. Unavailable reporting is explicitly labeled rather than presented as zero.
+The reference UI reads the configured host defaults and mode from the same long-lived detector used for registration. It shows effective default action and points, the review threshold, an expandable action key and explanations with examples for each editable rule. It also shows the current revision and the latest 25 revisions with actor and UTC time. Editing a setting opens a floating unsaved-changes bar with Reset and Review changes. Reset returns only the policy form to its original values without saving. Without JavaScript, the Review changes button stays at the bottom of Detection rules. Review changes shows proposed versus current settings and only Apply changes publishes a new version. Submitting an unchanged form returns a helpful message without creating a revision. For individual rule edits, the preview shows recent matching attempts: the **count of saved registration attempts from the last 30 days** containing at least one of the changed warnings, if a same-scope reporting reader is provided. Mode-only or threshold-only changes skip this count and show confirmation directly. Mixed changes count only the edited rules. It is not a prediction or replay: stripped/disabled findings and expired details are unavailable, admissions may differ from detector recommendations, and previously recorded scores reflect their original policy. No registration or email is sent, no velocity state changes, and the preview displays no contact data. Unavailable reporting is explicitly labeled rather than presented as zero.
 
 Publishing requires a fresh authenticated, scope-bound, 10-minute protected preview and explicit confirmation. All POSTs require antiforgery validation. SQL compares the expected latest revision inside a serializable transaction; a stale editor gets a conflict and must reload and preview again. Rollback to a prior revision or host defaults appends a **new** revision, keeping prior versions and actor/time history. There is no deletion or direct update route. At most 10,000 revisions per scope are accepted; reaching the cap needs an explicit future migration, not automatic deletion of audit history.
 
@@ -71,9 +81,37 @@ var result = detector.AnalyzeWithPolicy(serverConstructedRegistrationContext, re
 
 The route expects a stable authenticated subject claim (`NameIdentifier` or `sub`), an HTTPS host, appropriate antiforgery and Data Protection key configuration, strong access controls, and an explicitly authorized admin with access to the bound scope. The supplied report reader must be independently authorized for exactly that same deployment/scope. Keep query/form bodies, preview tokens and credentials out of logs. Use the existing dashboard master authentication; never copy the demo mapping to CompuDance.
 
-`DetectorPolicyManager.LoadAsync` requires the store to read successfully before the host enables managed policy. A loaded manager serves an immutable cached snapshot, avoids per-registration SQL round trips, and only swaps versions after a committed publication. Refresh is explicit; if a commit is uncertain, reload the policy from SQL before retrying. On a refresh failure the last known snapshot stays active; alert administrators and reconcile rather than claiming the new version is active or silently falling back to defaults. Storage errors are not treated as empty policy history.
+ `DetectorPolicyManager.LoadAsync` requires the store to read successfully before managed registrations start. Each registration captures one immutable revision; even a change during an asynchronous lookup cannot alter the in-flight result. The manager refreshes explicitly or through the optional background loop.
 
-**Multi-worker gate:** this reference manager is deliberately single-process. Other workers do not receive instant invalidation. Do not deploy live editing to multiple web workers, multiple schools/scopes, or a rolling deployment until the host implements and tests coordinated refresh, authorization, stable baseline config, and safe recovery. A SQL rollback changes durable state but does not magically update an unrefreshed worker. The database compare-and-append operation handles concurrent writers, not distributed activation. No production changes or CompuDance integration are part of this PR.
+## Synchronizing app instances
+
+Use a shared durable store, identical host baseline options, and one loaded manager per trusted scope on each instance. Register a long-lived background worker in ASP.NET Core rather than refreshing on every registration:
+
+```csharp
+// Register after the manager has loaded successfully.
+builder.Services.AddSingleton(policyManager);
+builder.Services.AddHostedService<PolicyRefreshWorker>();
+
+// A separate class in the host project:
+sealed class PolicyRefreshWorker : BackgroundService
+{
+    private readonly DetectorPolicyManager manager;
+
+    public PolicyRefreshWorker(DetectorPolicyManager manager)
+    {
+        this.manager = manager;
+    }
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        manager.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stoppingToken);
+}
+```
+
+The loop reads immediately, then waits the interval after each attempt. Use an interval between 5 seconds and 5 minutes and a bounded SQL command timeout. Read `manager.SyncStatus` for the last successful check, most recent check and failure flag. Pass the same manager to the protected Operations page to display the active local version and a warning after a failed check or a stale check (default: 1 minute; set `policyStaleAfter` to suit the polling interval). The page displays local status, not a guarantee all other workers agree.
+
+A connection failure retains the last known policy; it never silently switches to host defaults. A stale worker may keep blocking or allowing registrations under its previous mode. Alert on failed/stale checks, and arrange an authorized pause or other safe fallback in the host when necessary. If a write is uncertain, reload the policy before retrying. Protect each policy store with the existing scoped permissions.
+
+Polling provides eventual convergence, not simultaneous activation. Allow for the polling interval plus store latency; outages can extend the delay indefinitely. Verify all workers' active revisions before treating a mode change or rollback as complete. Do not publish changes during a mixed-version deployment. Test restart, outage, recovery and multi-worker propagation on the actual staging topology before enabling live editing.
 
 ## Staging gates
 

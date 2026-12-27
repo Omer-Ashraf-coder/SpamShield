@@ -159,16 +159,131 @@ public sealed class DetectorPolicyTests
         var provider = new DelayedProvider();
         var store = new InMemoryDetectorPolicyStore(Scope);
         var manager = await DetectorPolicyManager.LoadAsync(store);
-        var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce });
+        var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowPolicyModeOverride = true });
         var input = Context("person@example.org");
         var pending = detector.AnalyzeAsyncWithPolicy(input, provider, manager.Current);
         await provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var policy = new DetectorPolicy(overrides: new[] { new RuleOverride(ReasonCode.DomainNotFound, RuleAction.Disabled, 0) });
+        var policy = new DetectorPolicy(ShieldMode.Monitor, null, new[] { new RuleOverride(ReasonCode.DomainNotFound, RuleAction.Disabled, 0) });
         await manager.PublishAsync(0, policy, "staff-1");
         provider.Complete.SetResult(new DomainIntelligenceResult(mailRouting: MailRoutingStatus.DomainNotFound));
         var result = await pending;
         Assert.Equal(0L, result.PolicyVersion);
+        Assert.Equal(ShieldMode.Enforce, result.Mode);
         Assert.Equal(SpamDecision.Review, result.Decision);
+    }
+
+    [Fact]
+    public void ModeOverrideIsExplicitCanonicalAndHostOptIn()
+    {
+        const string oldPayload = "1;40;DisposableEmailDomain:Review:20";
+        Assert.Equal(oldPayload, DetectorPolicy.Decode(oldPayload).Encode());
+        Assert.Null(DetectorPolicy.Decode(oldPayload).ModeOverride);
+        var policy = new DetectorPolicy(ShieldMode.Monitor, 40,
+            new[] { new RuleOverride(ReasonCode.DisposableEmailDomain, RuleAction.Review, 20) });
+        Assert.Equal("2;Monitor;40;DisposableEmailDomain:Review:20", policy.Encode());
+        Assert.Equal(ShieldMode.Monitor, DetectorPolicy.Decode(policy.Encode()).ModeOverride);
+        Assert.Throws<ArgumentException>(() => DetectorPolicy.Decode("2;0;-"));
+        Assert.Throws<ArgumentException>(() => DetectorPolicy.Decode("2;monitor;-"));
+        Assert.Throws<ArgumentException>(() => DetectorPolicy.Decode("2;Default;-"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DetectorPolicy((ShieldMode)42, null, null));
+
+        var locked = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce });
+        var editable = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowPolicyModeOverride = true });
+        var blocked = Context("person@example.org", phone: "123");
+        var revision = Revision(policy);
+        Assert.Equal(SpamDecision.Reject, locked.AnalyzeWithPolicy(blocked, revision).Decision);
+        var observed = editable.AnalyzeWithPolicy(blocked, revision);
+        Assert.Equal(SpamDecision.Reject, observed.Recommendation);
+        Assert.Equal(SpamDecision.Allow, observed.Decision);
+        Assert.Equal(ShieldMode.Monitor, observed.Mode);
+        Assert.Equal(SpamDecision.Reject, editable.Analyze(blocked).Decision);
+        Assert.Equal(ShieldMode.Enforce, editable.AnalyzeWithPolicy(blocked, DetectorPolicyRevision.BuiltIn(Scope)).Mode);
+        var monitorHost = new SpamDetector(new ShieldOptions { AllowPolicyModeOverride = true });
+        Assert.Equal(SpamDecision.Reject, monitorHost.AnalyzeWithPolicy(blocked,
+            Revision(new DetectorPolicy(ShieldMode.Enforce, null, null))).Decision);
+    }
+
+    [Fact]
+    public void ReviewApprovalDoesNotChangeRecommendationOrOverrideReject()
+    {
+        var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce });
+        var review = detector.Analyze(Context("person@example.org", "+12025552345"));
+        Assert.Equal(SpamDecision.Review, review.Decision);
+        Assert.False(review.CanContinueToVerification());
+        Assert.True(review.CanContinueToVerification(reviewApprovedByHost: true));
+        Assert.Equal(SpamDecision.Review, review.Recommendation);
+        Assert.Equal(SpamDecision.Review, review.Decision);
+        var reject = detector.Analyze(Context());
+        Assert.False(reject.CanContinueToVerification(true));
+        var allow = detector.Analyze(Context("person@example.org", "+12022345678"));
+        Assert.True(allow.CanContinueToVerification());
+        var monitor = new SpamDetector().Analyze(Context());
+        Assert.Equal(SpamDecision.Reject, monitor.Recommendation);
+        Assert.True(monitor.CanContinueToVerification());
+    }
+
+    [Fact]
+    public async Task RefreshLoopUpdatesAnotherInstanceAndStopsCleanly()
+    {
+        var store = new InMemoryDetectorPolicyStore(Scope);
+        var writer = await DetectorPolicyManager.LoadAsync(store);
+        var reader = await DetectorPolicyManager.LoadAsync(store);
+        var next = await writer.PublishAsync(0, new DetectorPolicy(ShieldMode.Monitor, null, null), "staff-1");
+        Assert.Equal(0L, reader.Current.Version);
+        using var stop = new CancellationTokenSource();
+        var loop = reader.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stop.Token);
+        // The in-memory store completes synchronously; the first read occurs before the delay.
+        try
+        {
+            Assert.Equal(next.Version, reader.Current.Version);
+            Assert.Equal(ShieldMode.Monitor, reader.Current.Policy.ModeOverride);
+            Assert.False(reader.SyncStatus.RefreshFailed);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                reader.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stop.Token));
+        }
+        finally { stop.Cancel(); await loop; }
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            reader.RunRefreshLoopAsync(TimeSpan.Zero, CancellationToken.None));
+        await reader.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stop.Token);
+    }
+
+    [Fact]
+    public async Task FailedRefreshKeepsLastKnownRevisionAndReportsFailureUntilRecovery()
+    {
+        var store = new FailingReadStore(Scope);
+        var manager = await DetectorPolicyManager.LoadAsync(store);
+        await manager.PublishAsync(0, new DetectorPolicy(ShieldMode.Enforce, null, null), "staff-1");
+        var before = manager.Current;
+        var success = manager.SyncStatus.LastSuccessfulReadUtc;
+        store.FailReads = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.RefreshAsync());
+        Assert.Same(before, manager.Current);
+        Assert.True(manager.SyncStatus.RefreshFailed);
+        Assert.Equal(success, manager.SyncStatus.LastSuccessfulReadUtc);
+        store.FailReads = false;
+        await manager.RefreshAsync();
+        Assert.False(manager.SyncStatus.RefreshFailed);
+        Assert.Equal(before.Version, manager.Current.Version);
+    }
+
+    private sealed class FailingReadStore : IDetectorPolicyStore
+    {
+        private readonly InMemoryDetectorPolicyStore _inner;
+
+        public FailingReadStore(string scope)
+        {
+            _inner = new InMemoryDetectorPolicyStore(scope);
+        }
+        public bool FailReads { get; set; }
+        public string Scope => _inner.Scope;
+        public string BindingKey => _inner.BindingKey;
+        public Task<DetectorPolicyRevision> ReadCurrentAsync(CancellationToken ct = default) =>
+            FailReads ? Task.FromException<DetectorPolicyRevision>(new InvalidOperationException("Synthetic outage")) : _inner.ReadCurrentAsync(ct);
+        public Task<DetectorPolicyRevision?> ReadVersionAsync(long version, CancellationToken ct = default) => _inner.ReadVersionAsync(version, ct);
+        public Task<IReadOnlyList<DetectorPolicyRevision>> ReadHistoryAsync(CancellationToken ct = default) => _inner.ReadHistoryAsync(ct);
+        public Task<DetectorPolicyRevision> PublishAsync(long expectedVersion, DetectorPolicy policy, string actor,
+            long? restoreVersion = null, CancellationToken ct = default) =>
+            _inner.PublishAsync(expectedVersion, policy, actor, restoreVersion, ct);
     }
 
     private sealed class DelayedProvider : IDomainIntelligenceProvider

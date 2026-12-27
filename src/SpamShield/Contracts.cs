@@ -89,11 +89,21 @@ public sealed class DetectionResult
     public int RiskScore { get; }
     public long PolicyVersion { get; }
     public IReadOnlyList<Finding> Findings { get; }
+
+    /// <summary>Whether the actual detector decision permits entering the host's verification flow.
+    /// Review approval must be a trusted server decision for this exact attempt, after any required
+    /// checks. It is not client input or a reusable CAPTCHA result. Reject is never overridden.
+    /// This does not grant a send permit or account activation, and does not change the recommendation.</summary>
+    public bool CanContinueToVerification(bool reviewApprovedByHost = false) =>
+        Decision == SpamDecision.Allow || (Decision == SpamDecision.Review && reviewApprovedByHost);
 }
 
 public sealed class ShieldOptions
 {
     public ShieldMode Mode { get; set; } = ShieldMode.Monitor;
+    /// <summary>Allow trusted, scoped policy revisions to change detector mode. Off by default.
+    /// Enable only after all application instances understand mode overrides.</summary>
+    public bool AllowPolicyModeOverride { get; set; }
     public bool RequireEmail { get; set; } = true;
     public bool RequirePhone { get; set; }
     /// <summary>Opt in only if the host knows national numbers are North American.</summary>

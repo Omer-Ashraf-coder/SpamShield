@@ -80,6 +80,20 @@ public sealed class InMemoryDetectorPolicyStore : IDetectorPolicyStore
     }
 }
 
+/// <summary>Local sync status, without storage exception details or contact data.</summary>
+public sealed class DetectorPolicySyncStatus
+{
+    internal DetectorPolicySyncStatus(DateTimeOffset lastSuccessfulReadUtc, DateTimeOffset lastAttemptUtc, bool refreshFailed)
+    {
+        LastSuccessfulReadUtc = lastSuccessfulReadUtc;
+        LastAttemptUtc = lastAttemptUtc;
+        RefreshFailed = refreshFailed;
+    }
+    public DateTimeOffset LastSuccessfulReadUtc { get; }
+    public DateTimeOffset LastAttemptUtc { get; }
+    public bool RefreshFailed { get; }
+}
+
 /// <summary>Single-process runtime snapshot. Initialize from the authoritative store before accepting registrations.
 /// Policy changes preserve velocity state and only become active after a successful durable append.</summary>
 public sealed class DetectorPolicyManager
@@ -87,8 +101,14 @@ public sealed class DetectorPolicyManager
     private readonly IDetectorPolicyStore _store;
     private readonly SemaphoreSlim _changes = new SemaphoreSlim(1, 1);
     private DetectorPolicyRevision _current;
+    private DetectorPolicySyncStatus _syncStatus;
+    private int _refreshLoopRunning;
     private DetectorPolicyManager(IDetectorPolicyStore store, DetectorPolicyRevision current)
-    { _store = store; _current = current; }
+    {
+        _store = store; _current = current;
+        var now = DateTimeOffset.UtcNow;
+        _syncStatus = new DetectorPolicySyncStatus(now, now, false);
+    }
     public static async Task<DetectorPolicyManager> LoadAsync(IDetectorPolicyStore store, CancellationToken cancellationToken = default)
     {
         if (store == null) throw new ArgumentNullException(nameof(store));
@@ -98,6 +118,30 @@ public sealed class DetectorPolicyManager
     }
     public DetectorPolicyRevision Current => Volatile.Read(ref _current);
     public string BindingKey => _store.BindingKey;
+    public DetectorPolicySyncStatus SyncStatus => Volatile.Read(ref _syncStatus);
+
+    /// <summary>Poll the authoritative store off the request path until the host shuts down.
+    /// Only one loop per manager. Readers keep the last known revision on failure; the host
+    /// must monitor SyncStatus and decide whether to temporarily pause registration.</summary>
+    public async Task RunRefreshLoopAsync(TimeSpan interval, CancellationToken ct)
+    {
+        if (interval < TimeSpan.FromSeconds(5) || interval > TimeSpan.FromMinutes(5))
+            throw new ArgumentOutOfRangeException(nameof(interval));
+        if (Interlocked.CompareExchange(ref _refreshLoopRunning, 1, 0) != 0)
+            throw new InvalidOperationException("A policy refresh loop is already running.");
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try { await RefreshAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception) { /* RefreshAsync records the failure and retains the snapshot. */ }
+                await Task.Delay(interval, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally { Volatile.Write(ref _refreshLoopRunning, 0); }
+    }
     public Task<DetectorPolicyRevision?> ReadVersionAsync(long version, CancellationToken ct = default) => _store.ReadVersionAsync(version, ct);
     public Task<IReadOnlyList<DetectorPolicyRevision>> ReadHistoryAsync(CancellationToken ct = default) => _store.ReadHistoryAsync(ct);
 
@@ -112,7 +156,16 @@ public sealed class DetectorPolicyManager
                 (revision.Version == current.Version && revision.Policy.Encode() != current.Policy.Encode()))
                 throw new InvalidOperationException("Policy storage scope or immutable revision changed unexpectedly.");
             Volatile.Write(ref _current, revision);
+            var now = DateTimeOffset.UtcNow;
+            Volatile.Write(ref _syncStatus, new DetectorPolicySyncStatus(now, now, false));
             return revision;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            Volatile.Write(ref _syncStatus, new DetectorPolicySyncStatus(
+                SyncStatus.LastSuccessfulReadUtc, DateTimeOffset.UtcNow, true));
+            throw;
         }
         finally { _changes.Release(); }
     }
