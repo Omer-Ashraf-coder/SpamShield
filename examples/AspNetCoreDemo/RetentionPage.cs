@@ -197,8 +197,8 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
                 .Append(">").Append(N(days)).Append(days == 30 ? " days (default)" : " days").Append("</option>");
         }
         html.Append("</select><button type=\"submit\" class=\"primary\">Save retention</button></div>")
-            .Append("<p class=\"muted\">").Append(demo ? "Preview only. No data is deleted. " : "Older registrations are removed during scheduled cleanup. ")
-            .Append(active.AnalyticsMonths == 0 ? "Chart totals are kept indefinitely." : "Chart totals are kept for " + N(active.AnalyticsMonths) + " months (DBA setting).")
+            .Append("<p class=\"muted\">").Append(demo ? "Preview only. No SQL data is deleted. " : "Older registrations are removed during scheduled cleanup. ")
+            .Append(active.AnalyticsMonths == 0 ? "SQL chart totals have no automatic expiry." : "SQL chart totals are kept for " + N(active.AnalyticsMonths) + " months (DBA setting).")
             .Append("</p></form></section>");
         return html.ToString();
     }
