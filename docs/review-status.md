@@ -48,3 +48,11 @@ Remaining production gates include real provider/browser/load checks, durable ho
 - L-05: the bundled ICANN suffix rules select the registrable domain for RDAP, while DNS checks the original domain. Registration age remains advisory and does not establish subdomain/mailbox age.
 
 These are implementation changes pending build, CI and independent review, not proof of production readiness.
+
+## Verification abuse follow-up
+
+- Shared send budget exhaustion: optional reserved capacity for independently host-authorized continuations, without increasing any hard quota. Ordinary capacity can still be exhausted; host trust, earlier pressure monitoring and realistic budget sizing are needed.
+- Turnstile shared attempt exhaustion: optional per-source budget before token claim and provider validation. The local global cap remains; distributed abuse, shared IPs and deployment-wide endpoint budgets still need attention.
+- Resend admission: built-in challenge stores perform a non-authorizing eligibility check before consuming a permit, then recheck eligibility upon issuance. Concurrent races and uncertain outcomes may still consume permits without sending. SQL preflight adds storage work; load testing remains open.
+
+These are developer mitigations, not independent finding closures or approval for production enforcement.
