@@ -64,95 +64,105 @@ public static class OperationsPage
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510;--good:#176443}
 html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777;--good:#8bd9b0}
 @media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777;--good:#8bd9b0}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}p{margin:5px 0}.muted,small{color:var(--muted)}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.button{display:inline-block;padding:8px 12px;color:var(--text);border:1px solid var(--line);border-radius:6px;background:var(--panel);text-decoration:none;font-weight:600}.panel{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:18px;margin-top:16px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.grid>.panel{margin-top:0}.grid{margin-top:16px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}.metric{border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--soft)}.metric span{display:block;font-size:12px;color:var(--muted)}.metric strong{display:block;font-size:22px;overflow-wrap:anywhere}.state{font-weight:700}.good{color:var(--good)}.warning{color:var(--alert)}.message{border-left:3px solid var(--line);background:var(--soft);padding:10px 12px;border-radius:4px;margin-top:12px}.message.warning{border-left-color:var(--alert)}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;min-width:480px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--muted);font-size:12px}td:not(:first-child),th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}.scope{font-size:12px;color:var(--muted)}a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:800px){.grid{grid-template-columns:1fr}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}p{margin:5px 0}.muted,small{color:var(--muted)}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.button{display:inline-block;padding:8px 12px;color:var(--text);border:1px solid var(--line);border-radius:6px;background:var(--panel);text-decoration:none;font-weight:600}.panel{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:18px;margin-top:16px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.grid>.panel{margin-top:0}.grid{margin-top:16px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}.metric{border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--soft)}.metric span{display:block;font-size:12px;color:var(--muted)}.metric strong{display:block;font-size:22px;overflow-wrap:anywhere}.state{font-weight:700}.good{color:var(--good)}.warning{color:var(--alert)}.message{border-left:3px solid var(--line);background:var(--soft);padding:10px 12px;border-radius:4px;margin-top:12px}.message.warning{border-left-color:var(--alert)}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;min-width:480px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--muted);font-size:12px}td:not(:first-child),th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}.scope{font-size:12px;color:var(--muted)}.alert-hours{margin-top:12px}.alert-hours summary{cursor:pointer;font-weight:600;color:var(--blue)}.alert-hours ul{margin:8px 0 0;padding-left:20px}.alert-hours li{margin:5px 0}.alert-hours summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:800px){.grid{grid-template-columns:1fr}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.OperationsHeader(html, registrationPath, theme);
         html.Append("<main><div class=\"heading\"><div><h1>Operations</h1><p class=\"muted\">");
-        if (demo) html.Append("Synthetic local preview · ");
+        if (demo) html.Append("Test data · ");
         html.Append("Checked ").Append(E(Time(snapshot.CheckedAt))).Append("</p></div><a class=\"button\" href=\"")
             .Append(E(DashboardChrome.WithTheme(path, theme))).Append("\">Refresh</a></div>");
-        html.Append("<section class=\"panel\"><h2>Reporting connection</h2><p class=\"state ")
+        html.Append("<section class=\"panel\"><h2>Database connection</h2><p class=\"state ")
             .Append(snapshot.Connection == ReportingConnectionHealth.Ready ? "good" :
                 snapshot.Connection is ReportingConnectionHealth.LocalMemory or ReportingConnectionHealth.Disabled ? "muted" : "warning")
             .Append("\">").Append(E(ConnectionLabel(snapshot.Connection))).Append("</p><p class=\"muted\">")
             .Append(E(ConnectionNote(snapshot.Connection))).Append("</p></section>");
 
-        html.Append("<div class=\"grid\"><section class=\"panel\"><h2>Activity and alerts</h2><p class=\"scope\">Current reporting scope · last 24 completed UTC hours</p>");
+        html.Append("<div class=\"grid\"><section class=\"panel\"><h2>Activity and alerts</h2><p class=\"scope\">Last 24 full hours (UTC) · reported attempts only</p>");
         if (snapshot.Activity is { } activity)
         {
             html.Append("<p class=\"muted\">").Append(E(Time(activity.From))).Append(" to ").Append(E(Time(activity.Until))).Append("</p><div class=\"metrics\">");
-            Metric("All observed attempts", activity.Total);
+            Metric("All attempts", activity.Total);
             foreach (var outcome in new[] { RegistrationOutcome.Allowed, RegistrationOutcome.Blocked, RegistrationOutcome.Held,
                 RegistrationOutcome.SendDenied, RegistrationOutcome.RateLimited, RegistrationOutcome.OutsideScope })
                 Metric(OutcomeLabel(outcome), activity.Outcomes[outcome]);
             html.Append("</div><div class=\"message").Append(activity.Alert ? " warning" : "").Append("\"><strong>")
-                .Append(activity.Alert ? "High blocked or rate-limited activity" : "No threshold alert in the last completed hour")
-                .Append("</strong><p>").Append(N(activity.LatestHourBlockedOrLimited))
-                .Append(" blocked or rate-limited attempts · alert at ").Append(N(activity.AlertThreshold))
-                .Append(" or more in one completed hour.</p></div><p class=\"muted\">A spike is a signal to investigate, not proof of spam. Missing reporting can hide activity.</p>");
+                .Append(activity.Alert ? "High rejection or rate-limit activity" : "No alert in the last full hour")
+                .Append("</strong><p>").Append(E(HourRange(activity.Until.AddHours(-1), activity.Until)))
+                .Append("</p><p>").Append(N(activity.LatestHourBlockedOrLimited))
+                .Append(" rejected or rate-limited attempts (alert at ").Append(N(activity.AlertThreshold))
+                .Append(" or more).</p></div>");
+            if (activity.AlertHours.Count > 0)
+            {
+                html.Append("<details class=\"alert-hours\"><summary>Alerts in the last 24 hours (")
+                    .Append(N(activity.AlertHours.Count)).Append(")</summary><ul>");
+                foreach (var alert in activity.AlertHours)
+                    html.Append("<li>").Append(E(HourRange(alert.HourStart, alert.HourEnd)))
+                        .Append(" · ").Append(N(alert.RejectedOrLimited)).Append(" attempts</li>");
+                html.Append("</ul><p class=\"muted\">Based on the current alert limit and reported hourly counts.</p></details>");
+            }
         }
-        else html.Append("<p class=\"warning\">Activity unavailable. No alert status can be determined.</p>");
-        html.Append("</section><section class=\"panel\"><h2>Reporting delivery</h2><p class=\"scope\">This application process · since startup</p>");
+        else html.Append("<p class=\"warning\">Activity unavailable. Cannot check for alerts.</p>");
+        html.Append("</section><section class=\"panel\"><h2>Saving reports</h2><p class=\"scope\">This app since it started</p>");
         if (snapshot.Delivery is { } delivery)
         {
             html.Append("<div class=\"metrics\">");
             Metric("Reported attempts", delivery.WrittenAttempts);
-            Metric("Failed attempts", delivery.FailedAttempts);
-            Metric("Dropped attempts", delivery.DroppedAttempts);
-            Metric("Invalid events", delivery.InvalidEvents);
-            Metric("Pending rate-limit attempts", delivery.PendingRateLimited);
+            Metric("Failed to save", delivery.FailedAttempts);
+            Metric("Dropped from queue", delivery.DroppedAttempts);
+            Metric("Invalid reports", delivery.InvalidEvents);
+            Metric("Rate limits waiting to save", delivery.PendingRateLimited);
             html.Append("</div>");
             if (delivery.FailedAttempts > 0 || delivery.DroppedAttempts > 0 || delivery.InvalidEvents > 0)
-                html.Append("<p class=\"message warning\"><strong>Reporting issues observed.</strong> Investigate application logs and database connectivity.</p>");
-            else html.Append("<p class=\"message\">No delivery failures, drops or invalid events recorded by this worker.</p>");
-            html.Append("<p class=\"muted\">Counters are observations, not unique saved rows. Pending counts do not include every queued write. Totals reset on restart.</p>");
+                html.Append("<p class=\"message warning\"><strong>Report-saving issues found.</strong> Check the app logs and database connection.</p>");
+            else html.Append("<p class=\"message\">No report-saving issues found in this app.</p>");
+            html.Append("<p class=\"muted\">Counts reset on restart. Retries can count more than once; not all queued writes are shown.</p>");
         }
         else if (snapshot.Connection == ReportingConnectionHealth.LocalMemory)
         {
-            html.Append("<p>Local memory only. There is no SQL delivery worker in this preview.</p><div class=\"metrics\">");
-            if (snapshot.LocalEvictedDetails.HasValue) Metric("Details evicted by local limits", snapshot.LocalEvictedDetails.Value);
-            if (snapshot.LocalCaptureFailures.HasValue) Metric("Capture exceptions", snapshot.LocalCaptureFailures.Value);
+            html.Append("<p>Reports are held in memory, not saved to SQL.</p><div class=\"metrics\">");
+            if (snapshot.LocalEvictedDetails.HasValue) Metric("Old details removed", snapshot.LocalEvictedDetails.Value);
+            if (snapshot.LocalCaptureFailures.HasValue) Metric("Recording errors", snapshot.LocalCaptureFailures.Value);
             html.Append("</div>");
-            if (snapshot.LocalCaptureFailures.GetValueOrDefault() > 0) html.Append("<p class=\"message warning\">Capture exceptions observed.</p>");
-            html.Append("<p class=\"muted\">Old detail eviction is normal under local limits. Local history resets on restart; these counts are not SQL delivery statistics.</p>");
+            if (snapshot.LocalCaptureFailures.GetValueOrDefault() > 0) html.Append("<p class=\"message warning\">Errors while recording activity.</p>");
+            html.Append("<p class=\"muted\">Old details are removed to limit memory use. History clears on restart.</p>");
         }
-        else html.Append("<p class=\"muted\">SQL delivery counters are not available.</p>");
-        html.Append("</section></div><div class=\"grid\"><section class=\"panel\"><h2>Data retention</h2><p class=\"scope\">All scopes in this deployment · SQL only</p>");
+        else html.Append("<p class=\"muted\">Report-saving counts are unavailable.</p>");
+        html.Append("</section></div><div class=\"grid\"><section class=\"panel\"><h2>Data retention</h2><p class=\"scope\">Cleanup settings for this deployment (SQL)</p>");
         if (snapshot.Retention is { } retention)
         {
             html.Append("<div class=\"metrics\">");
             MetricText("Detailed records", N(retention.DetailDays) + " days");
-            MetricText("Analytics", N(retention.AnalyticsMonths) + " months");
+            MetricText("Chart totals", N(retention.AnalyticsMonths) + " months");
             html.Append("</div><p class=\"message").Append(retention.HasBacklog ? " warning" : "").Append("\"><strong>")
-                .Append(retention.HasBacklog ? "Expired data awaiting cleanup" : "No expired rows observed at the configured cutoffs")
+                .Append(retention.HasBacklog ? "Old data waiting to be deleted" : "No expired data found")
                 .Append("</strong></p>");
             if (retention.HasBacklog)
             {
                 html.Append("<ul>");
-                if (retention.ExpiredEvents) html.Append("<li>Registration details and associated findings</li>");
-                if (retention.ExpiredHours) html.Append("<li>Hourly registration totals</li>");
-                if (retention.ExpiredReasons) html.Append("<li>Hourly reason totals</li>");
+                if (retention.ExpiredEvents) html.Append("<li>Registration details and reasons</li>");
+                if (retention.ExpiredHours) html.Append("<li>Hourly registration counts</li>");
+                if (retention.ExpiredReasons) html.Append("<li>Hourly reason counts</li>");
                 html.Append("</ul>");
             }
-            html.Append("<p class=\"muted\">This page does not run cleanup or record its last execution. Check your scheduled maintenance job separately; backlog may be normal between runs.</p>");
+            html.Append("<p class=\"muted\">Your scheduled SQL job handles cleanup. Check that job for its last run.</p>");
         }
         else html.Append(snapshot.Connection == ReportingConnectionHealth.LocalMemory
-            ? "<p class=\"muted\">SQL retention is not configured in local memory mode.</p>"
-            : "<p class=\"warning\">Retention status unavailable. Check maintenance settings and reader access.</p>");
-        html.Append("</section><section class=\"panel\"><h2>Reporting database storage</h2><p class=\"scope\">Four reporting tables across the database · SQL only</p>");
+            ? "<p class=\"muted\">SQL cleanup is not used in local memory mode.</p>"
+            : "<p class=\"warning\">Cleanup status unavailable. Check SQL settings and access.</p>");
+        html.Append("</section><section class=\"panel\"><h2>Reporting database storage</h2><p class=\"scope\">All reporting tables in this database (SQL)</p>");
         if (snapshot.Storage is { } storage)
         {
-            html.Append("<div class=\"scroll\"><table><thead><tr><th>Table</th><th>Approx. rows</th><th>Used MiB</th><th>Reserved MiB</th></tr></thead><tbody>");
+            html.Append("<div class=\"scroll\"><table><thead><tr><th>Table</th><th>Rows (approx.)</th><th>Used (MiB)</th><th>Reserved (MiB)</th></tr></thead><tbody>");
             foreach (var table in storage)
                 html.Append("<tr><td>").Append(E(TableLabel(table.Table))).Append("</td><td>").Append(N(table.Rows))
                     .Append("</td><td>").Append(N(table.UsedMiB)).Append("</td><td>").Append(N(table.ReservedMiB)).Append("</td></tr>");
             html.Append("</tbody><tfoot><tr><th scope=\"row\">Total</th><td>&mdash;</td><td>").Append(N(storage.Sum(t => t.UsedMiB)))
-                .Append("</td><td>").Append(N(storage.Sum(t => t.ReservedMiB))).Append("</td></tr></tfoot></table></div><p class=\"muted\">Includes indexes. Values are approximate and database-wide, not per school or deployment. Deleting rows does not necessarily shrink database files.</p>");
+                .Append("</td><td>").Append(N(storage.Sum(t => t.ReservedMiB))).Append("</td></tr></tfoot></table></div><p class=\"muted\">Includes indexes for all schools or sites. Reserved space includes room for future data. Deleting records may not shrink the database file.</p>");
         }
         else html.Append(snapshot.StorageRequested
-            ? "<p class=\"warning\">Storage statistics unavailable. Check the approved diagnostic connection and permissions.</p>"
-            : "<p class=\"muted\">Optional storage statistics are not configured. No additional database permissions are needed just to use the other sections.</p>");
-        html.Append("</section></div><p class=\"muted\">Read-only diagnostics. Alerts are displayed on refresh; no automatic emails or notifications are sent.</p></main></body></html>");
+            ? "<p class=\"warning\">Storage information unavailable. Check database access.</p>"
+            : "<p class=\"muted\">Storage information is not set up. The other sections still work.</p>");
+        html.Append("</section></div><p class=\"muted\">Read-only page. Refresh to check for alerts. No emails are sent.</p></main></body></html>");
         return html.ToString();
 
         void Metric(string label, long count) => MetricText(label, N(count));
@@ -164,6 +174,15 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
     private static string N(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
     private static string N(decimal value) => value.ToString("N2", CultureInfo.InvariantCulture);
     private static string Time(DateTimeOffset value) => value.UtcDateTime.ToString("MMM d, yyyy HH:mm 'UTC'", CultureInfo.InvariantCulture);
+    private static string HourRange(DateTimeOffset from, DateTimeOffset until)
+    {
+        var start = from.UtcDateTime;
+        var end = until.UtcDateTime;
+        return start.Date == end.Date
+            ? start.ToString("MMM d, yyyy HH:mm", CultureInfo.InvariantCulture) + " to " +
+                end.ToString("HH:mm 'UTC'", CultureInfo.InvariantCulture)
+            : Time(from) + " to " + Time(until);
+    }
     private static string OutcomeLabel(RegistrationOutcome outcome) => outcome switch
     {
         RegistrationOutcome.Allowed => "Accepted", RegistrationOutcome.Blocked => "Rejected", RegistrationOutcome.Held => "Review",
@@ -173,26 +192,26 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
     {
         ReportingConnectionHealth.LocalMemory => "Local memory",
         ReportingConnectionHealth.Disabled => "SQL reporting disabled",
-        ReportingConnectionHealth.Ready => "SQL schema and writer permissions available",
+        ReportingConnectionHealth.Ready => "SQL connection check passed",
         ReportingConnectionHealth.ConnectionUnavailable => "SQL connection unavailable",
         ReportingConnectionHealth.TimedOut => "SQL check timed out",
-        ReportingConnectionHealth.SchemaUnavailable => "SQL schema missing or inaccessible",
-        ReportingConnectionHealth.InsufficientPermissions => "SQL writer permissions unavailable",
-        _ => "Reporting connection status unknown"
+        ReportingConnectionHealth.SchemaUnavailable => "SQL reporting tables missing or inaccessible",
+        ReportingConnectionHealth.InsufficientPermissions => "SQL write access unavailable",
+        _ => "Database connection status unknown"
     };
     private static string ConnectionNote(ReportingConnectionHealth health) => health switch
     {
-        ReportingConnectionHealth.LocalMemory => "Activity is stored in memory, not persisted to SQL. It resets on restart.",
-        ReportingConnectionHealth.Disabled => "This process is not writing registration events to SQL. Existing SQL history may still be readable.",
-        ReportingConnectionHealth.Ready => "A read-only schema and permission check passed. It does not prove successful writes or scheduled cleanup.",
-        _ => "Check reporting configuration and application logs. Registration enforcement is separate from reporting."
+        ReportingConnectionHealth.LocalMemory => "Activity is held in memory and clears on restart.",
+        ReportingConnectionHealth.Disabled => "This app is not saving reports to SQL. Older SQL reports may still be available.",
+        ReportingConnectionHealth.Ready => "Tables and permissions are available. Check report-saving and cleanup separately.",
+        _ => "Check the database settings and app logs. Protection still runs separately."
     };
     private static string TableLabel(string table) => table switch
     {
         "SpamShieldRegistrationEvent" => "Registration events",
         "SpamShieldRegistrationFinding" => "Detection findings",
         "SpamShieldRegistrationHourly" => "Hourly totals",
-        "SpamShieldRegistrationReasonHourly" => "Hourly reason totals",
+        "SpamShieldRegistrationReasonHourly" => "Hourly reason counts",
         _ => table
     };
 }

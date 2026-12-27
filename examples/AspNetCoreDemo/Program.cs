@@ -383,8 +383,9 @@ try
         !reportingBody.Contains(">Settings</a>", StringComparison.Ordinal))
         throw new InvalidOperationException("Settings navigation is missing.");
     if (!reportingBody.Contains("href=\"/staff-test/operations?theme=dark\"", StringComparison.Ordinal) ||
+        !reportingBody.Contains("Export chart CSV", StringComparison.Ordinal) ||
         !reportingBody.Contains("How the risk score was calculated", StringComparison.Ordinal) ||
-        !reportingBody.Contains("Points are not a probability of spam", StringComparison.Ordinal))
+        !reportingBody.Contains("A score is not a percent chance of spam", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations navigation or recorded risk explanations are missing.");
     async Task<HttpResponseMessage> OperationsRequest(HttpMethod method, string? role = null)
     {
@@ -405,11 +406,31 @@ try
         authorizedOps.Headers.CacheControl?.NoStore != true ||
         !operationsBody.Contains("Local memory", StringComparison.Ordinal) ||
         !operationsBody.Contains("Activity and alerts", StringComparison.Ordinal) ||
-        !operationsBody.Contains("Optional storage statistics are not configured", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Storage information is not set up", StringComparison.Ordinal) ||
         !operationsBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
         operationsBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
         operationsBody.Contains("tenant-b", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations authorization, privacy, navigation or read-only behavior failed.");
+    var sampleHour = new DateTimeOffset(2026, 12, 27, 3, 0, 0, TimeSpan.Zero);
+    string alertPreview = OperationsPage.Render(new RegistrationOperationsSnapshot(sampleHour.AddMinutes(16),
+        ReportingConnectionHealth.LocalMemory, activity: new RegistrationOperationsActivity(sampleHour, new[]
+        {
+            new RegistrationReportHour(sampleHour.AddHours(-2), RegistrationOutcome.Blocked, 100),
+            new RegistrationReportHour(sampleHour.AddHours(-1), RegistrationOutcome.RateLimited, 120)
+        })), "/staff-test/operations", "/staff-test/reporting", "dark", false);
+    if (!alertPreview.Contains("Dec 27, 2026 02:00 to 03:00 UTC", StringComparison.Ordinal) ||
+        !alertPreview.Contains("Dec 27, 2026 01:00 to 02:00 UTC", StringComparison.Ordinal) ||
+        !alertPreview.Contains("Alerts in the last 24 hours (2)", StringComparison.Ordinal) ||
+        !alertPreview.Contains("&#128295;", StringComparison.Ordinal))
+        throw new InvalidOperationException("Operations alert timestamps, history or icon are missing.");
+    string oversizedExportPage = DashboardPage.Render(new RegistrationReportPage(
+        new[] { new RegistrationReportRow(Guid.NewGuid(), sampleHour.AddMinutes(-10), RegistrationOutcome.Allowed,
+            null, null, null, 0, "Allow", "Allow", "Enforce", "NotAttempted", "Unknown", null, 0, Array.Empty<RegistrationReportFinding>()) },
+        Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), true, "Test", matchingDetails: 1001),
+        new RegistrationReportQuery(sampleHour.AddHours(-24), sampleHour));
+    if (!oversizedExportPage.Contains("class=\"export-filtered\" disabled", StringComparison.Ordinal) ||
+        !oversizedExportPage.Contains("Narrow your filters to 1,000 records or fewer to export.", StringComparison.Ordinal))
+        throw new InvalidOperationException("Oversized detail export guidance is missing.");
     Console.WriteLine("Operations dashboard: dedicated staff role, no contact data, read-only route and no-store passed.");
     using var noPolicyAuth = await PolicyRequest(HttpMethod.Get);
     using var readOnlyPolicyAuth = await PolicyRequest(HttpMethod.Get, "RegistrationSecurityAdmin");

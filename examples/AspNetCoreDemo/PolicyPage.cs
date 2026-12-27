@@ -225,8 +225,8 @@ public static class PolicyPage
             .Append("</strong></div><div><span>Protection mode (read-only)</span><strong>").Append(E(detector.Mode.ToString()))
             .Append("</strong></div><div><span>Review threshold</span><strong>").Append(E(Threshold(current.Policy, detector)))
             .Append("</strong></div></section>");
-        if (detector.Mode == ShieldMode.Monitor) html.Append("<p class=\"muted\">Monitor records what SpamShield would recommend without applying the detector’s blocks or reviews.</p>");
-        else html.Append("<p class=\"muted\">Enforce applies the detector’s recommendation. The app still controls what happens next.</p>");
+        if (detector.Mode == ShieldMode.Monitor) html.Append("<p class=\"muted\">Monitor shows what SpamShield would recommend without enforcing it.</p>");
+        else html.Append("<p class=\"muted\">Enforce applies the detector’s recommendation. Your app handles the next step.</p>");
         return html;
     }
 
@@ -241,9 +241,9 @@ public static class PolicyPage
             .Append(Number(detector.DefaultReviewThreshold)).Append("\" value=\"")
             .Append(current.Policy.ReviewThreshold?.ToString(CultureInfo.InvariantCulture) ?? "")
             .Append("\"></label><p id=\"threshold-help\" class=\"muted\">Host default: ").Append(Number(detector.DefaultReviewThreshold))
-            .Append(" out of 100 points. Leave blank to keep this default. SpamShield adds up warning points: reaching the threshold recommends Review. A matching Block rule takes priority. Points are not a percentage chance of spam.</p>");
+            .Append(" points. Leave blank to keep the default. At or above this score, SpamShield recommends Review. Block rules take priority.</p>");
         AppendActionKey(html);
-        html.Append("<p class=\"muted\">Click the information icon beside a rule for an example. Default points for uncertain phone numbers equal your current review threshold. If both phone fields raise warnings, only the highest phone warning score is added. Points apply to Score, Review and Block. Host default ignores edits to the points field; Log only and Disabled use zero points.</p>")
+        html.Append("<p class=\"muted\">Select a rule for an example. Some uncertain phone rules use the review threshold as their default points. If both phone fields raise those warnings, only the highest of those scores counts. Host default, Log only and Disabled ignore edits to the points field.</p>")
             .Append("<div class=\"scroll\"><table><thead><tr><th>Rule</th><th>Default action &amp; points</th><th>Action</th><th>Points</th></tr></thead><tbody>");
         foreach (var reason in DetectorPolicy.EditableReasons)
         {
@@ -265,7 +265,7 @@ public static class PolicyPage
             void Option(string value, string label) => html.Append("<option value=\"").Append(E(value)).Append("\"")
                 .Append(selected == value ? " selected" : "").Append(">").Append(E(label)).Append("</option>");
         }
-        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Some basic protections cannot be changed here: required contact details, invalid contact formats, reserved phone numbers, system checks, protection mode, and limits on sending verification codes.</p><div class=\"actions\"><button class=\"primary\" type=\"submit\">Review changes</button><span class=\"muted\">See what will change before applying it. Nothing is saved yet.</span></div></form></section>");
+        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Required fields, invalid formats, reserved phone numbers, system checks, protection mode and verification-code limits cannot be changed here.</p><div class=\"actions\"><button class=\"primary\" type=\"submit\">Review changes</button><span class=\"muted\">Check your changes before saving.</span></div></form></section>");
         html.Append("<section class=\"panel\"><h2>Settings history</h2><div class=\"scroll\"><table><thead><tr><th>Version</th><th>Changed by</th><th>Time (UTC)</th><th>Change</th><th></th></tr></thead><tbody>");
         foreach (var revision in history)
         {
@@ -297,7 +297,7 @@ public static class PolicyPage
     {
         var html = Start(current, detector, demo, registrationPath, theme);
         html.Append("<section class=\"panel\"><h2>").Append(restore.HasValue ? "Review restoring version " + Number(restore.Value) : "Review changes")
-            .Append("</h2><p class=\"warning\">Nothing has changed yet. Applying these settings affects future registration checks only. Past registration results stay the same.</p><div class=\"scroll\"><table><thead><tr><th>Setting</th><th>Current setting</th><th>New setting</th></tr></thead><tbody>");
+            .Append("</h2><p class=\"warning\">Nothing has changed yet. New settings affect future attempts only.</p><div class=\"scroll\"><table><thead><tr><th>Setting</th><th>Current setting</th><th>New setting</th></tr></thead><tbody>");
         if (draft.ReviewThreshold != current.Policy.ReviewThreshold)
             Row("Review threshold", Threshold(current.Policy, detector), Threshold(draft, detector));
         foreach (var reason in DetectorPolicy.EditableReasons)
@@ -307,9 +307,9 @@ public static class PolicyPage
             if (oldValue != newValue) Row(ReasonLabel(reason), oldValue, newValue);
         }
         html.Append("</tbody></table></div></section><section class=\"panel\"><h2>Related registration activity</h2><p>")
-            .Append(E(impact)).Append("</p><p class=\"muted\">This is a count of relevant past attempts, not a prediction of what would have been blocked. Older or disabled warnings may be missing. No past decisions are recalculated.</p>")
+            .Append(E(impact)).Append("</p><p class=\"muted\">These are related past attempts, not predicted blocks. Old or disabled warnings may be missing.</p>")
             .Append("<form method=\"post\">").Append(token).Append(Hidden("operation", "publish")).Append(Hidden("preview", preview))
-            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have checked these settings and want to apply them to future registration checks.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Apply changes</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
+            .Append("<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I have reviewed these changes and want to apply them.</label><div class=\"actions\"><button class=\"primary\" type=\"submit\">Apply changes</button><a class=\"button\" href=\"?theme=").Append(theme).Append("\">Cancel</a></div></form></section></main></body></html>");
         return html.ToString();
 
         void Row(string label, string oldValue, string newValue) => html.Append("<tr><td>").Append(E(label)).Append("</td><td>")
@@ -319,13 +319,13 @@ public static class PolicyPage
     private static void AppendActionKey(StringBuilder html)
     {
         html.Append("<details class=\"action-key\" open><summary>Action key</summary><div class=\"action-grid\">");
-        Add("Host default", "Keep the original settings chosen by your app administrator. The default column shows the action and points.", "The default may block a temporary email address.");
-        Add("Score", "Add warning points when this rule matches. Reaching the review threshold recommends Review, not Reject.", "20 + 15 = 35 points. If the threshold is 35, SpamShield recommends Review.");
-        Add("Review", "Add points and recommend Review whenever this rule matches, even with a low score. A Block rule still takes priority.", "A 10-point warning can trigger Review.");
-        Add("Block", "Add points and recommend rejecting the registration when this rule matches, even with a low score. Only certain rules offer Block.", "A known temporary email address could be rejected with 5 points.");
-        Add("Log only", "Record the warning without adding points or requiring Review or Reject.", "Track unusual email addresses without raising the risk score.");
-        Add("Disabled", "Turn this rule off. Its warning and points will not appear in the detection result.", "Ignore this warning while keeping all other protections on.");
-        html.Append("</div><p class=\"muted\">Review means SpamShield recommends extra checks. Your app decides whether to hold the registration, ask for verification, or use another response. These settings do not change verification code limits or other protection features.</p></details>");
+        Add("Host default", "Use the app’s default action and points shown in the table.", "The default may block a temporary email address.");
+        Add("Score", "Add points. Enough points trigger Review, not Reject.", "20 + 15 = 35 points. A threshold of 35 triggers Review.");
+        Add("Review", "Add points and recommend Review, even with a low score. Block takes priority.", "A 10-point warning can trigger Review.");
+        Add("Block", "Add points and recommend Reject at any score. Only some rules can block.", "A known temporary email address could be rejected with 5 points.");
+        Add("Log only", "Record the warning without adding points or forcing Review or Reject.", "Track unusual email addresses without raising the risk score.");
+        Add("Disabled", "Turn off this rule. Its warning and points are removed.", "Ignore this warning while keeping all other protections on.");
+        html.Append("</div><p class=\"muted\">Review means extra checks are recommended. Your app decides what happens next. Verification-code limits stay the same.</p></details>");
 
         void Add(string name, string meaning, string example) => html.Append("<div><strong>").Append(E(name))
             .Append("</strong><p>").Append(E(meaning)).Append("</p><small class=\"muted\">Example: ").Append(E(example)).Append("</small></div>");
@@ -333,19 +333,19 @@ public static class PolicyPage
 
     private static (string Explanation, string Example) RuleHelp(ReasonCode reason) => reason switch
     {
-        ReasonCode.UnusualEmailSyntax => ("The email address uses a less common format. It may still be real. Clearly invalid addresses are handled by a separate rule.", "A mailbox name containing spaces in quotes, such as \"first last\"@example.org."),
-        ReasonCode.DisposableEmailDomain => ("The email provider is known for offering temporary inboxes that people can use to sign up and throw away.", "newuser@disposable.example.org (a test-only provider)."),
-        ReasonCode.RelatedWatchedDomain => ("The email provider name has a number added to a name that your app administrator has chosen to watch. This is a warning, not proof of spam.", "Example42.org if example.org is a watched name."),
-        ReasonCode.RecentlyRegisteredDomain => ("The website name after the @ in the email was registered recently, based on available domain information.", "A website registered yesterday if the app checks the last 14 days."),
-        ReasonCode.RegistrationVelocity => ("Too many sign-up attempts come from the same trusted network source within a short time. The app sets the exact limit.", "Many registration attempts in a few minutes. This is separate from verification code limits."),
-        ReasonCode.WatchedIpAddress => ("The internet address used for a registration is on a list your app administrator chose to watch.", "A registration from an address already on the watchlist."),
-        ReasonCode.DomainExplicitlyRejectsMail => ("The email provider has publicly said that it does not accept email (a null MX record).", "A website that explicitly says it has no email service."),
-        ReasonCode.DomainNotFound => ("The system checks the website name after the @ and receives a response saying it does not exist.", "A made-up website name that is confirmed not to exist."),
-        ReasonCode.DomainHasNoMailRoute => ("The system cannot find a way to deliver email to the domain based on its mail and address records.", "A website name without usable mail or address records."),
-        ReasonCode.Nanp555Exchange => ("A phone number known to be in the North American numbering system uses 555 as its middle three digits. Some such numbers may be real. Reserved fictional numbers are handled separately.", "+1 202-555-2345 (example format)."),
-        ReasonCode.PossibleNanp555Exchange => ("The phone number looks like a North American 555 number, but its country or region is not certain. This rule cannot block on its own.", "202-555-2345 when the region is unknown."),
-        ReasonCode.UnrecognizedNationalFormat => ("The number uses a local format that SpamShield cannot confidently recognize. It may be a valid number from another country.", "020 7946 0958 without its country code."),
-        ReasonCode.ImplausibleNumberPattern => ("The number has a suspicious pattern, such as the same digit repeated. It may still be valid.", "2222222222."),
+        ReasonCode.UnusualEmailSyntax => ("An email uses an unusual format. It may still be valid.", "A mailbox name containing spaces in quotes, such as \"first last\"@example.org."),
+        ReasonCode.DisposableEmailDomain => ("The provider offers temporary inboxes used for short-term sign-ups.", "newuser@disposable.example.org (a test-only provider)."),
+        ReasonCode.RelatedWatchedDomain => ("A number is added to a domain your app watches. It may still be valid.", "Example42.org if example.org is a watched name."),
+        ReasonCode.RecentlyRegisteredDomain => ("The domain (the part after @) was recently registered.", "A website registered yesterday if the app checks the last 14 days."),
+        ReasonCode.RegistrationVelocity => ("Too many sign-ups come from the same verified network source in a short time. Your app sets the limit.", "Many registration attempts in a few minutes. This is separate from verification code limits."),
+        ReasonCode.WatchedIpAddress => ("The registration comes from an IP address on your app’s watchlist.", "A registration from an address already on the watchlist."),
+        ReasonCode.DomainExplicitlyRejectsMail => ("The domain says it does not accept email (a null MX record).", "A website that explicitly says it has no email service."),
+        ReasonCode.DomainNotFound => ("A lookup confirms the domain after @ does not exist.", "A made-up website name that is confirmed not to exist."),
+        ReasonCode.DomainHasNoMailRoute => ("A lookup finds no usable way to deliver email to the domain.", "A website name without usable mail or address records."),
+        ReasonCode.Nanp555Exchange => ("A confirmed North American number uses 555 in the middle. Some are valid. Reserved fictional numbers have a separate rule.", "+1 202-555-2345 (example format)."),
+        ReasonCode.PossibleNanp555Exchange => ("A number looks like a North American 555 number, but its region is unknown. This rule cannot block.", "202-555-2345 when the region is unknown."),
+        ReasonCode.UnrecognizedNationalFormat => ("SpamShield does not recognize the local format. It may be valid in another country.", "020 7946 0958 without its country code."),
+        ReasonCode.ImplausibleNumberPattern => ("A number has an unusual pattern, such as repeated digits. It may still be valid.", "2222222222."),
         _ => throw new ArgumentOutOfRangeException(nameof(reason))
     };
 

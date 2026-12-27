@@ -54,16 +54,16 @@ public static class DashboardPage
             query = ParseQuery(http.Request.Query, DateTimeOffset.UtcNow, export == "registrations");
         }
         catch (ArgumentException)
-        { return Results.Text("Invalid dashboard filters. Choose a valid UTC range and chart interval, page size, reasons, risk and masked contact filters.", statusCode: 400); }
+        { return Results.Text("These filters are not valid. Check the dates, chart grouping and search fields.", statusCode: 400); }
         try
         {
             var result = await reader.ReadAsync(query, http.RequestAborted);
             if (export == "registrations")
             {
                 if (query.Outcome == RegistrationOutcome.RateLimited)
-                    return Results.Text("Rate-limit history is aggregate-only. Export analytics instead.", statusCode: 400);
+                    return Results.Text("Rate limits are stored as counts. Export the chart data instead.", statusCode: 400);
                 if (result.HasMore || result.MatchingDetails.GetValueOrDefault() > result.Rows.Count)
-                    return Results.Text("Narrow your filters to at most 1,000 matching records before exporting.", statusCode: 400);
+                    return Results.Text("Too many records to export at once. Choose a shorter date range or narrow your filters to 1,000 records or fewer.", statusCode: 400);
                 return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Details(result)), "text/csv; charset=utf-8", "spamshield-registrations.csv");
             }
             if (export == "analytics")
@@ -266,7 +266,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
 .chart-scroll{overflow-x:auto;padding:12px 18px 10px}.plot{display:flex;gap:3px;align-items:stretch;min-width:100%;height:164px;background:repeating-linear-gradient(to top,transparent 0,transparent 34px,var(--line) 34px,var(--line) 35px);border-bottom:1px solid var(--line)}.hour{flex:1 0 10px;min-width:10px;display:flex;flex-direction:column;justify-content:end;position:relative;padding:0 1px 22px}.bar-stack{display:flex;flex-direction:column-reverse;justify-content:flex-start}.seg{background:var(--bar);min-height:0;width:100%}.tick{position:absolute;bottom:0;left:0;font-size:10px;color:var(--muted);white-space:nowrap}.chart-data{padding:0 18px 12px;color:var(--muted);font-size:12px}.chart-data summary{cursor:pointer}.chart-data ul{columns:3;padding-left:20px}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;min-width:1080px}th,td{padding:11px 13px;border-top:1px solid var(--line);vertical-align:top}th{background:var(--soft);color:var(--muted);font-size:12px;white-space:nowrap}td{overflow-wrap:anywhere;max-width:280px}td.time{white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}.contact{min-width:185px}.numbers{min-width:170px;font-variant-numeric:tabular-nums}.tag{display:inline-block;border-radius:5px;padding:3px 8px;background:var(--soft);color:var(--text);font-size:12px;font-weight:600;white-space:nowrap}.tag.good{background:var(--goodbg);color:var(--green)}.tag.bad{background:var(--badbg);color:var(--red)}.tag.review,.tag.warn{background:var(--reviewbg);color:var(--amber)}.tag.limited{background:var(--limitedbg);color:var(--purple)}.risk{font-size:15px;font-weight:bold;font-variant-numeric:tabular-nums}.reason-list{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}.reason-chip{font-size:11px;white-space:normal;background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.entry-detail summary{cursor:pointer;color:var(--blue);font-size:12px}.entry-detail dl{margin:6px 0;font-size:12px}.entry-detail dt{font-weight:600}.entry-detail dd{margin:0 0 3px}.entry-detail ul{padding-left:15px;margin:6px 0;font-size:12px}.foot{padding:12px 18px;font-size:12px;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;justify-content:space-between}.pager{display:flex;gap:7px;align-items:center}.empty{text-align:center;padding:30px}.context-note{padding:10px 18px;font-size:12px;color:var(--muted)}
 @media(max-width:1050px){.metrics{grid-template-columns:repeat(3,minmax(100px,1fr))}.chart-head{flex-direction:column}}@media(max-width:600px){.metrics{grid-template-columns:repeat(2,minmax(100px,1fr))}.heading,.foot{flex-wrap:wrap}.chart-data ul{columns:1}.theme{font-size:12px}.filters{padding:12px}.field input[type=datetime-local]{max-width:100%}}
-.range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled{opacity:.45;cursor:default}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
+.range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled,.export-filtered:disabled{opacity:.45;cursor:default}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
 @media(max-width:900px){.chart-options{margin-left:0}.detail-content{grid-template-columns:1fr}.detail-content dl{grid-template-columns:repeat(2,minmax(100px,1fr))}.pager{flex-wrap:wrap}}
 .risk-breakdown{margin:0 0 12px;padding:12px;border:1px solid var(--line);border-radius:7px;background:var(--soft)}.risk-breakdown h3{margin:0 0 8px}.risk-breakdown p{margin:5px 0}.risk-points{display:flex;justify-content:space-between;gap:12px;padding:4px 0}.risk-total{border-top:1px solid var(--line);margin-top:4px;padding-top:8px;font-weight:700}.risk-track{height:8px;border-radius:8px;background:var(--line);overflow:hidden;margin:8px 0}.risk-track span{display:block;height:100%;background:var(--blue)}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
@@ -334,8 +334,8 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             html.Append("</div>");
         }
         html.Append("</div></div></div><div class=\"chart-actions\"><a class=\"button\" href=\"")
-            .Append(Link(query.Outcome, 0, theme, export: "analytics")).Append("\">Export analytics CSV</a></div>");
-        html.Append("<details class=\"chart-data\"><summary>View accessible chart data (").Append(Number(buckets.Length))
+            .Append(Link(query.Outcome, 0, theme, export: "analytics")).Append("\">Export chart CSV</a><span class=\"muted\">All outcomes for the displayed chart. Times in UTC.</span></div>");
+        html.Append("<details class=\"chart-data\"><summary>View chart data (").Append(Number(buckets.Length))
             .Append(" intervals)</summary><div class=\"scroll\"><table><thead><tr><th>Interval</th><th>Total</th>");
         foreach (var o in Enum.GetValues<RegistrationOutcome>()) html.Append("<th>").Append(Label(o)).Append("</th>");
         html.Append("</tr></thead><tbody>");
@@ -377,23 +377,23 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
         }
         html.Append("<button type=\"submit\" class=\"primary\">Apply filters</button><a class=\"button\" href=\"?theme=").Append(theme)
             .Append("&amp;zone=").Append(zone).Append("#history\">Reset</a></form>");
-        html.Append("<p class=\"context-note\">Accepted means registration or verification was admitted, not necessarily completed. Chart totals ignore detail-only filters.</p>");
+        html.Append("<p class=\"context-note\">Accepted means the attempt was allowed, not that the account was created. History filters do not change the chart totals.</p>");
         if (query.Outcome == RegistrationOutcome.RateLimited)
         {
-            html.Append("<div class=\"agg\"><p class=\"context-note\">Rate limits are aggregated by the selected chart interval. No individual contact records or batch identifiers are shown.</p><div class=\"scroll\"><table><thead><tr><th>Interval (")
+            html.Append("<div class=\"agg\"><p class=\"context-note\">Rate limited means too many requests in a short time. Only totals are stored here, not contact details.</p><div class=\"scroll\"><table><thead><tr><th>Interval (")
                 .Append(E(axisUnit)).Append(")</th><th>Rate-limited attempts</th></tr></thead><tbody>");
             foreach (var bucket in buckets.Where(b => BucketCount(b, RegistrationOutcome.RateLimited) > 0).Reverse())
                 html.Append("<tr><td>").Append(E(BucketLabel(bucket))).Append("</td><td>").Append(Number(BucketCount(bucket, RegistrationOutcome.RateLimited))).Append("</td></tr>");
             if (totals[RegistrationOutcome.RateLimited] == 0) html.Append("<tr><td colspan=\"2\" class=\"empty\">No recorded rate limits in this range.</td></tr>");
             html.Append("</tbody></table></div><div class=\"foot\"><span>").Append(Number(totals[RegistrationOutcome.RateLimited]))
                 .Append(" rate-limited attempts</span><a class=\"button\" href=\"").Append(Link(query.Outcome, 0, theme, export: "analytics"))
-                .Append("\">Export analytics CSV</a></div></div>");
+                .Append("\">Export chart CSV</a></div></div>");
         }
         else
         {
             html.Append("<div class=\"scroll history-scroll\"><table><thead><tr><th>Date / time (").Append(E(tz.Label))
                 .Append(")</th><th>Email</th><th>Phone</th><th>Cell</th><th>Actual outcome</th><th>Recommendation</th><th>Mode</th><th title=\"Detector score from 0 to 100, not a probability. Hard findings can reject at any score.\">Risk</th><th>Reasons</th></tr></thead><tbody>");
-            if (report.Rows.Count == 0) html.Append("<tr><td class=\"empty\" colspan=\"9\">No matching retained registration details.</td></tr>");
+            if (report.Rows.Count == 0) html.Append("<tr><td class=\"empty\" colspan=\"9\">No saved registrations match these filters.</td></tr>");
             foreach (var row in report.Rows)
             {
                 string Contact(string? value) => !report.CanSearchContacts ? "Hidden" : value ?? "Not stored";
@@ -459,16 +459,23 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
                 .Append(lastPage).Append("</span><button type=\"submit\">Go</button></form>");
             PagerLink("Next", query.Offset + query.PageSize, report.HasMore);
             PagerLink("Last", lastOffset, lastOffset > query.Offset);
-            html.Append("</div><a class=\"button export-filtered\" aria-label=\"Export filtered registrations CSV\" href=\"")
-                .Append(Link(query.Outcome, 0, theme, export: "registrations")).Append("\">Export CSV</a></div>");
-            if (report.MatchingDetails >= RegistrationReportQuery.MaxCount) html.Append("<p class=\"context-note\">More than 10,000 matches. Narrow the date or other filters to inspect deeper history.</p>");
+            html.Append("</div>");
+            if (report.MatchingDetails > RegistrationReportQuery.MaxExportSize)
+                html.Append("<button type=\"button\" class=\"export-filtered\" disabled title=\"Narrow your filters before exporting\">Export CSV</button>");
+            else
+                html.Append("<a class=\"button export-filtered\" aria-label=\"Export filtered registrations CSV\" href=\"")
+                    .Append(Link(query.Outcome, 0, theme, export: "registrations")).Append("\">Export CSV</a>");
+            html.Append("</div>");
+            if (report.MatchingDetails >= RegistrationReportQuery.MaxCount) html.Append("<p class=\"context-note\">More than 10,000 matches. Narrow your filters to see older records.</p>");
         }
         html.Append("<div class=\"footer-notes\"><span>")
-            .Append(report.EvictedDetails.HasValue ? "Local activity resets on restart. Hourly counts retain seven days; individual history may be shorter." :
-                "SQL totals reflect committed reporting only. Older receipts may have expired while analytics remain. Reads are current, not a frozen snapshot.")
+            .Append(report.EvictedDetails.HasValue ? "Local history clears on restart. Chart counts last up to 7 days; details may be removed sooner." :
+                "Only saved SQL records are shown. Chart counts can outlast registration details. Results may change as new records arrive.")
             .Append("</span>");
         if (query.Outcome != RegistrationOutcome.RateLimited)
-            html.Append("<span>CSV export limit: 1,000 matching records.</span>");
+            html.Append(report.MatchingDetails > RegistrationReportQuery.MaxExportSize
+                ? "<span>Narrow your filters to 1,000 records or fewer to export.</span>"
+                : "<span>Exports all matching records, up to 1,000 per file.</span>");
         html.Append("</div></section></main></body></html>");
         return html.ToString();
 
@@ -478,7 +485,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             html.Append("<section class=\"risk-breakdown\"><h3>How the risk score was calculated</h3>");
             if (!risk.RecordedScore.HasValue)
             {
-                html.Append("<p>No detector score was recorded for this attempt. Other protections may still have affected the outcome.</p></section>");
+                html.Append("<p>No risk score was saved. Other protections may have blocked or limited this attempt.</p></section>");
                 return;
             }
             int safeScore = Math.Max(0, Math.Min(100, risk.RecordedScore.Value));
@@ -494,20 +501,20 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
                 html.Append("<div class=\"risk-points risk-total\"><span>Recorded total</span><span>")
                     .Append(Number(risk.RecordedScore.Value)).Append("</span></div>");
             }
-            else html.Append("<p>Available points do not reproduce the recorded score. The complete calculation is unavailable.</p>");
-            if (risk.HasUnscoredFindings) html.Append("<p class=\"muted\">Some findings have no recorded point value.</p>");
+            else html.Append("<p>The saved points do not add up to this score. The full calculation is unavailable.</p>");
+            if (risk.HasUnscoredFindings) html.Append("<p class=\"muted\">Some reasons have no saved points.</p>");
             if (risk.HasHardFinding)
-                html.Append("<p><strong>Hard rejection rule:</strong> A recorded finding can recommend Reject regardless of the total score.</p>");
+                html.Append("<p><strong>Block rule:</strong> This rule can recommend Reject at any score.</p>");
             if (row.Recommendation != null)
                 html.Append("<p>Recorded recommendation: <strong>").Append(E(row.Recommendation)).Append("</strong>.</p>");
-            html.Append("<p class=\"muted\">Points are not a probability of spam. Review thresholds and forced actions can vary by policy. The original threshold was not recorded, so current settings are not used to explain old decisions. The actual outcome can differ from the recommendation.</p></section>");
+            html.Append("<p class=\"muted\">A score is not a percent chance of spam. The original review threshold was not saved.</p></section>");
         }
 
         void Finding(RegistrationReportFinding finding)
         {
             html.Append("<li>").Append(E(FriendlyReason(finding.Code))).Append(" (").Append(E(finding.Code)).Append(")");
             if (finding.Score.HasValue) html.Append(" · +").Append(Number(finding.Score.Value));
-            if (IsDiagnostic(finding.Code)) html.Append(" — No trusted client IP was available; source-based checks may be limited. This is not itself a spam finding.");
+            if (IsDiagnostic(finding.Code)) html.Append(" — The source IP address could not be verified. Some checks may be limited.");
             if (finding.HardReject == true) html.Append(" · Hard finding");
             html.Append("</li>");
         }

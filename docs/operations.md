@@ -18,13 +18,13 @@ The breakdown is historical. It never reruns detection against today's rules, in
 
 | Section | Scope | Interpretation |
 | --- | --- | --- |
-| Reporting connection | Current writer connection | Read-only schema and writer-permission probe; not a successful write test |
+| Database connection | Current writer connection | Read-only schema and writer-permission probe; not a successful write test |
 | Activity and alerts | One trusted deployment and scope | Last 24 completed UTC hours of actual outcomes, not a count of confirmed spam |
-| Reporting delivery | Current process since startup | Represented attempts written, failed, dropped, pending in the rate-limit aggregator, and invalid events; not a count of distinct persisted attempts or the whole queue |
+| Saving reports | Current process since startup | Represented attempts written, failed, dropped, pending in the rate-limit aggregator, and invalid events; not a count of distinct persisted attempts or the whole queue |
 | Data retention | All scopes in the configured deployment | Whether expired events or hourly rollups exist under the configured cutoffs; not the last cleanup result |
 | Database storage | Four reporting tables in the connected database | Approximate row counts and used/reserved MiB including indexes, across all deployments/scopes |
 
-A warning appears if the latest completed hour has at least 100 combined blocked and rate-limited attempts (configurable by the host). This threshold is a starting point, not a universal measure of abusive traffic. Change it based on approved expected volume. The current partial hour is excluded so that hour-to-hour measurements are consistent. Buffered delivery, outages and delayed aggregates can make recent numbers incomplete. Missing sections mean unavailable, never zero. Failed, dropped and invalid observations also produce a warning; pending rate-limit attempts alone are not a failure. Counters reset on process restart and are not a cross-worker total.
+A warning appears if the latest completed hour has at least 100 combined blocked and rate-limited attempts (configurable by the host). The alert shows its UTC hour. Expand the recent alerts list to see threshold-crossing hours within the last 24 completed hours, even if the latest hour is quiet. This list is calculated from the existing hourly totals using the current threshold; it is not a separately persisted alert log. This threshold is a starting point, not a universal measure of abusive traffic. Change it based on approved expected volume. The current partial hour is excluded so that hour-to-hour measurements are consistent. Buffered delivery, outages and delayed aggregates can make recent numbers incomplete. Missing sections mean unavailable, never zero. Failed, dropped and invalid observations also produce a warning; pending rate-limit attempts alone are not a failure. Counters reset on process restart and are not a cross-worker total.
 
 The page performs diagnostics only when requested. Refresh manually; there is no background polling, outbound notification service or automatic enforcement change. An authorized host may consume the snapshot in its existing monitoring system with an independently scheduled, bounded cadence.
 
