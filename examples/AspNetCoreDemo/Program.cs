@@ -112,7 +112,7 @@ if (dashboardDemo && !selfTest)
 {
     app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy", "/spamshield/operations"));
     app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), retentionSettings);
-    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>(), policies);
     app.MapDemoRetentionDashboard("/spamshield/retention", retentionSettings);
 }
 else app.MapGet("/spamshield", DashboardPage.RenderResponse);
@@ -124,7 +124,7 @@ if (selfTest)
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
         app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy", operationsPath: "/staff-test/operations");
     app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
-        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting");
+        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting", policyManager: policies);
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
         app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting", retentionPath: "/staff-test/retention",
         retentionStore: retentionSettings, retentionAuthorizationPolicy: "RetentionAdminTest");
@@ -469,6 +469,7 @@ try
         authorizedOps.Headers.CacheControl?.NoStore != true ||
         !operationsBody.Contains("Local memory", StringComparison.Ordinal) ||
         !operationsBody.Contains("Activity and alerts", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Settings sync", StringComparison.Ordinal) ||
         !operationsBody.Contains("Storage information is not set up", StringComparison.Ordinal) ||
         !operationsBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
         operationsBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||

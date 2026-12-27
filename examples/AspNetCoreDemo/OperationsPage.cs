@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Encodings.Web;
 using SpamShield.Events;
+using SpamShield.Policies;
 
 namespace SpamShield.Dashboard;
 
@@ -11,21 +12,23 @@ public static class OperationsPage
 {
     public static RouteHandlerBuilder MapProtectedOperationsDashboard(this IEndpointRouteBuilder endpoints,
         string path, string authorizationPolicy, Func<CancellationToken, Task<RegistrationOperationsSnapshot>> read,
-        string? registrationPath = null)
+        string? registrationPath = null, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("An explicit operations authorization policy is required.", nameof(authorizationPolicy));
         if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)))
             throw new ArgumentException("Expected fixed local paths.");
         ArgumentNullException.ThrowIfNull(read);
-        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, read, path, registrationPath, false)))
+        if (policyStaleAfter.HasValue && (policyManager == null || policyStaleAfter.Value <= TimeSpan.Zero))
+            throw new ArgumentException("A positive policy sync age requires a policy manager.");
+        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, read, path, registrationPath, false, policyManager, policyStaleAfter)))
             .RequireAuthorization(authorizationPolicy);
     }
 
-    internal static void MapDemoOperationsDashboard(this IEndpointRouteBuilder endpoints, string path, RegistrationAudit audit)
+    internal static void MapDemoOperationsDashboard(this IEndpointRouteBuilder endpoints, string path, RegistrationAudit audit, DetectorPolicyManager? policyManager = null)
     {
         endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, ct => ReadLocal(audit, ct), path, "/spamshield", true)));
+            Handle(http, ct => ReadLocal(audit, ct), path, "/spamshield", true, policyManager, null)));
     }
 
     internal static Task<RegistrationOperationsSnapshot> ReadLocal(RegistrationAudit audit, CancellationToken ct)
@@ -35,7 +38,7 @@ public static class OperationsPage
     }
 
     private static async Task<IResult> Handle(HttpContext http, Func<CancellationToken, Task<RegistrationOperationsSnapshot>> read,
-        string path, string? registrationPath, bool demo)
+        string path, string? registrationPath, bool demo, DetectorPolicyManager? policyManager, TimeSpan? policyStaleAfter)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -48,7 +51,7 @@ public static class OperationsPage
         try
         {
             var snapshot = await read(http.RequestAborted);
-            return Results.Content(Render(snapshot, path, registrationPath, DashboardChrome.Theme(http.Request.Query["theme"].ToString()), demo),
+            return Results.Content(Render(snapshot, path, registrationPath, DashboardChrome.Theme(http.Request.Query["theme"].ToString()), demo, policyManager, policyStaleAfter),
                 "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
@@ -58,7 +61,7 @@ public static class OperationsPage
         }
     }
 
-    internal static string Render(RegistrationOperationsSnapshot snapshot, string path, string? registrationPath, string theme, bool demo)
+    internal static string Render(RegistrationOperationsSnapshot snapshot, string path, string? registrationPath, string theme, bool demo, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null)
     {
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(DashboardChrome.Theme(theme)).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Operations</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510;--good:#176443}
@@ -76,6 +79,20 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
                 snapshot.Connection is ReportingConnectionHealth.LocalMemory or ReportingConnectionHealth.Disabled ? "muted" : "warning")
             .Append("\">").Append(E(ConnectionLabel(snapshot.Connection))).Append("</p><p class=\"muted\">")
             .Append(E(ConnectionNote(snapshot.Connection))).Append("</p></section>");
+
+        if (policyManager != null)
+        {
+            var status = policyManager.SyncStatus;
+            bool stale = status.RefreshFailed || snapshot.CheckedAt - status.LastSuccessfulReadUtc >
+                (policyStaleAfter ?? TimeSpan.FromMinutes(1));
+            html.Append("<section class=\"panel\"><h2>Settings sync</h2><p class=\"state ")
+                .Append(stale ? "warning" : "good").Append("\">")
+                .Append(stale ? "Settings may be out of date" : "Settings checked")
+                .Append("</p><p>Active in this app: ").Append(policyManager.Current.Version == 0 ? "Host defaults" : "Version " + N(policyManager.Current.Version))
+                .Append("</p><p class=\"muted\">Last successful check: ").Append(E(Time(status.LastSuccessfulReadUtc))).Append("</p>");
+            if (stale) html.Append("<p class=\"message warning\">This app is using its last known settings. Check the policy store before changing protection.</p>");
+            html.Append("</section>");
+        }
 
         html.Append("<div class=\"grid\"><section class=\"panel\"><h2>Activity and alerts</h2><p class=\"scope\">Last 24 full hours (UTC) · reported attempts only</p>");
         if (snapshot.Activity is { } activity)
