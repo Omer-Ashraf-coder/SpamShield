@@ -20,7 +20,7 @@ public sealed class SqlServerRegistrationOperationsReader
 
     public SqlServerRegistrationOperationsReader(SqlServerRegistrationReporting reporting,
         Func<DbConnection> reader, string deploymentId, string trustedScope,
-        int detailDays = 30, int analyticsMonths = 13, int alertThreshold = 100,
+        int detailDays = 30, int analyticsMonths = 0, int alertThreshold = 100,
         int commandTimeoutSeconds = 5, Func<DbConnection>? storageReader = null, bool useSavedRetentionSettings = false)
     {
         _reporting = reporting ?? throw new ArgumentNullException(nameof(reporting));
@@ -86,7 +86,7 @@ IF @@ROWCOUNT<>1 THROW 50028, 'Managed retention has not been provisioned.', 1;
 " : "") + @"
 DECLARE @now datetime2(7)=SYSUTCDATETIME();
 DECLARE @detail datetime2(7)=DATEADD(day,-@days,@now);
-DECLARE @analytics datetime2(7)=DATEADD(month,-@months,@now);
+DECLARE @analytics datetime2(7)=CASE WHEN @months=0 THEN NULL ELSE DATEADD(month,-@months,@now) END;
 IF @analytics>@detail THROW 50026, 'Analytics retention must cover details.', 1;
 SELECT
 CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId=@deployment AND EventUtc<@detail) THEN 1 ELSE 0 END AS bit),

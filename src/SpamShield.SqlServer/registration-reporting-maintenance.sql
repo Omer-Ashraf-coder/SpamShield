@@ -39,13 +39,24 @@ BEGIN
             CONSTRAINT PK_SpamShieldReportingRetentionSetting PRIMARY KEY,
         Revision bigint NOT NULL CONSTRAINT DF_SpamShieldRetentionRevision DEFAULT 1,
         DetailRetentionDays int NOT NULL CONSTRAINT DF_SpamShieldRetentionDays DEFAULT 30,
-        AnalyticsRetentionMonths int NOT NULL CONSTRAINT DF_SpamShieldRetentionMonths DEFAULT 13,
+        AnalyticsRetentionMonths int NOT NULL CONSTRAINT DF_SpamShieldRetentionMonths DEFAULT 0,
         SavedUtc datetime2(7) NOT NULL CONSTRAINT DF_SpamShieldRetentionSavedUtc DEFAULT SYSUTCDATETIME(),
         SavedBy nvarchar(128) NOT NULL CONSTRAINT DF_SpamShieldRetentionSavedBy DEFAULT N'dba',
         CONSTRAINT CK_SpamShieldRetentionRevision CHECK (Revision >= 1),
         CONSTRAINT CK_SpamShieldRetentionDays CHECK (DetailRetentionDays BETWEEN 30 AND 365),
-        CONSTRAINT CK_SpamShieldRetentionMonths CHECK (AnalyticsRetentionMonths BETWEEN 13 AND 60)
+        CONSTRAINT CK_SpamShieldRetentionMonths CHECK (AnalyticsRetentionMonths = 0 OR AnalyticsRetentionMonths BETWEEN 13 AND 60)
     );
+END
+ELSE
+BEGIN
+    -- Upgrade an earlier managed-retention installation. Preserve every existing
+    -- DBA-approved cutoff; only newly provisioned rows default to no expiry.
+    ALTER TABLE dbo.SpamShieldReportingRetentionSetting DROP CONSTRAINT CK_SpamShieldRetentionMonths;
+    ALTER TABLE dbo.SpamShieldReportingRetentionSetting ADD CONSTRAINT CK_SpamShieldRetentionMonths
+        CHECK (AnalyticsRetentionMonths = 0 OR AnalyticsRetentionMonths BETWEEN 13 AND 60);
+    ALTER TABLE dbo.SpamShieldReportingRetentionSetting DROP CONSTRAINT DF_SpamShieldRetentionMonths;
+    ALTER TABLE dbo.SpamShieldReportingRetentionSetting ADD CONSTRAINT DF_SpamShieldRetentionMonths
+        DEFAULT 0 FOR AnalyticsRetentionMonths;
 END;
 
 -- The same per-deployment application lock is held by pruning. A save cannot
@@ -118,7 +129,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.SpamS
 EXEC(N'CREATE OR ALTER PROCEDURE dbo.SpamShieldPruneRegistrationReporting
     @DeploymentId varchar(128),
     @DetailRetentionDays int = 30,
-    @AnalyticsRetentionMonths int = 13,
+    @AnalyticsRetentionMonths int = 0,
     @BatchSize int = 500,
     @MaxBatchesPerTable int = 20,
     @DryRun bit = 1,
@@ -139,7 +150,7 @@ BEGIN
         OR @DeploymentId COLLATE Latin1_General_100_BIN2 LIKE ''%[^a-zA-Z0-9_-]%''
         THROW 50024, ''Invalid reporting deployment ID.'', 1;
     IF @DetailRetentionDays IS NULL OR @DetailRetentionDays NOT BETWEEN 30 AND 365
-        OR @AnalyticsRetentionMonths IS NULL OR @AnalyticsRetentionMonths NOT BETWEEN 2 AND 60
+        OR @AnalyticsRetentionMonths IS NULL OR (@AnalyticsRetentionMonths <> 0 AND @AnalyticsRetentionMonths NOT BETWEEN 2 AND 60)
         OR @BatchSize IS NULL OR @BatchSize NOT BETWEEN 1 AND 1000
         OR @MaxBatchesPerTable IS NULL OR @MaxBatchesPerTable NOT BETWEEN 1 AND 50
         OR @DryRun IS NULL OR @UseSavedSettings IS NULL
@@ -166,7 +177,7 @@ BEGIN
 
     DECLARE @Now datetime2(7) = SYSUTCDATETIME();
     DECLARE @DetailCutoff datetime2(7) = DATEADD(day, -@DetailRetentionDays, @Now);
-    DECLARE @AnalyticsCutoff datetime2(7) = DATEADD(month, -@AnalyticsRetentionMonths, @Now);
+    DECLARE @AnalyticsCutoff datetime2(7) = CASE WHEN @AnalyticsRetentionMonths = 0 THEN NULL ELSE DATEADD(month, -@AnalyticsRetentionMonths, @Now) END;
     IF @AnalyticsCutoff > @DetailCutoff
         THROW 50026, ''Analytics retention must cover the detail retention window.'', 1;
     DECLARE @Deployment varchar(64) = @DeploymentId;
@@ -197,6 +208,9 @@ BEGIN
             IF @Deleted < @BatchSize BREAK;
         END;
 
+        -- No chart truncation or scan for expiry when the DBA leaves the default.
+        IF @AnalyticsCutoff IS NOT NULL
+        BEGIN
         SET @Batch = 0;
         WHILE @Batch < @MaxBatchesPerTable
         BEGIN
@@ -227,6 +241,7 @@ BEGIN
             SET @ReasonsDeleted += @Deleted;
             SET @Batch += 1;
             IF @Deleted < @BatchSize BREAK;
+        END;
         END;
 
     END;

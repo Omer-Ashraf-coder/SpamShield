@@ -132,7 +132,7 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
         {
             html.Append("<div class=\"metrics\">");
             MetricText("Detailed records", N(retention.DetailDays) + " days");
-            MetricText("Chart totals", N(retention.AnalyticsMonths) + " months");
+            MetricText("Chart totals", retention.AnalyticsMonths == 0 ? "Kept indefinitely" : N(retention.AnalyticsMonths) + " months");
             html.Append("</div><p class=\"message").Append(retention.HasBacklog ? " warning" : "").Append("\"><strong>")
                 .Append(retention.HasBacklog ? "Old data waiting to be deleted" : "No expired data found")
                 .Append("</strong></p>");

@@ -8,7 +8,7 @@ namespace SpamShield.Events;
 public sealed class ReportingRetentionSettings
 {
     public const int DefaultDetailDays = 30;
-    public const int DefaultAnalyticsMonths = 13;
+    public const int DefaultAnalyticsMonths = 0; // 0 = no automatic chart expiry
     public string DeploymentId { get; }
     public long Version { get; }
     public int DetailDays { get; }
@@ -21,9 +21,9 @@ public sealed class ReportingRetentionSettings
     {
         ValidateDeployment(deploymentId);
         ValidateDetailDays(detailDays);
-        // Thirteen calendar months cover every permitted detail window. Chart retention
-        // remains a DBA-owned setting and is never changed by the web editor.
-        if (analyticsMonths < 13 || analyticsMonths > 60) throw new ArgumentOutOfRangeException(nameof(analyticsMonths));
+        // Zero keeps chart totals until a DBA explicitly chooses a finite window.
+        // Thirteen calendar months cover every permitted detail window.
+        if (analyticsMonths != 0 && (analyticsMonths < 13 || analyticsMonths > 60)) throw new ArgumentOutOfRangeException(nameof(analyticsMonths));
         if (version < 1) throw new ArgumentOutOfRangeException(nameof(version));
         ValidateActor(savedBy);
         DeploymentId = deploymentId; Version = version; DetailDays = detailDays;
