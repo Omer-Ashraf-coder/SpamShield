@@ -120,7 +120,7 @@ public sealed class VelocityTests
         Assert.Equal(1, store.Record("a", c, Now).Count);
         Assert.Equal(3, store.Record("a", a, Now).Count);
         Assert.Equal(1, store.Record("a", b, Now).Count);
-        Assert.Equal(2, store.Record("a", Ip, Now).Count);
+        Assert.Equal(2, store.Record("a", IPAddress.Parse("192.0.2.1"), Now).Count);
         Assert.Equal(1, store.Record("a", a, Now.AddMinutes(1)).Count);
     }
 }
