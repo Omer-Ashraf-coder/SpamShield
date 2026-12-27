@@ -578,8 +578,9 @@ try
     using var retentionEditor = await RetentionRequest(HttpMethod.Get, retentionRole);
     string retentionBody = await retentionEditor.Content.ReadAsStringAsync();
     if (!retentionEditor.IsSuccessStatusCode || retentionEditor.Headers.CacheControl?.NoStore != true ||
-        !retentionBody.Contains("value=\"30\" selected", StringComparison.Ordinal) ||
-        !retentionBody.Contains("Chart totals are kept indefinitely", StringComparison.Ordinal) ||
+        !retentionBody.Contains("min=\"30\" max=\"365\" step=\"1\" required", StringComparison.Ordinal) ||
+        !retentionBody.Contains("value=\"30\"><span>days</span>", StringComparison.Ordinal) ||
+        !retentionBody.Contains("SQL chart totals have no automatic expiry.", StringComparison.Ordinal) ||
         editorBody.Contains("id=\"retention\"", StringComparison.Ordinal))
         throw new InvalidOperationException("Retention defaults or navigation missing.");
     using var combinedSettings = await PolicyRequest(HttpMethod.Get, policyRole + "," + retentionRole, theme: "dark");
@@ -592,29 +593,32 @@ try
     string retentionToken = Field(retentionBody, "__RequestVerificationToken");
     var retentionFields = new Dictionary<string, string>
     {
-        ["operation"] = "save", ["version"] = Field(retentionBody, "version"), ["days"] = "90"
+        ["operation"] = "save", ["version"] = Field(retentionBody, "version"), ["days"] = "73"
     };
     using var retentionNoCsrf = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
     if (retentionNoCsrf.StatusCode != HttpStatusCode.BadRequest)
         throw new InvalidOperationException("Retention accepted a missing CSRF token.");
     retentionFields["__RequestVerificationToken"] = retentionToken;
-    retentionFields["days"] = "7";
-    using var unsafeRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
-    if (unsafeRetention.StatusCode != HttpStatusCode.BadRequest)
-        throw new InvalidOperationException("Unsafe retention accepted.");
-    retentionFields["days"] = "90";
+    foreach (string invalidDays in new[] { "7", "366", "45.5", "" })
+    {
+        retentionFields["days"] = invalidDays;
+        using var unsafeRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
+        if (unsafeRetention.StatusCode != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException("Unsafe or invalid retention accepted.");
+    }
+    retentionFields["days"] = "73";
     using var longerRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
-    if (longerRetention.StatusCode != HttpStatusCode.Redirect || (await retentionSettings.ReadAsync()).DetailDays != 90)
+    if (longerRetention.StatusCode != HttpStatusCode.Redirect || (await retentionSettings.ReadAsync()).DetailDays != 73)
         throw new InvalidOperationException("Retention increase was not saved.");
     using var staleRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
     if (staleRetention.StatusCode != HttpStatusCode.Conflict)
         throw new InvalidOperationException("Stale retention update accepted.");
     retentionFields["version"] = "2";
-    retentionFields["days"] = "30";
+    retentionFields["days"] = "45";
     using var reductionPreview = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionFields);
     string reductionBody = await reductionPreview.Content.ReadAsStringAsync();
     if (!reductionPreview.IsSuccessStatusCode || !reductionBody.Contains("Shorten registration history?", StringComparison.Ordinal) ||
-        (await retentionSettings.ReadAsync()).DetailDays != 90)
+        (await retentionSettings.ReadAsync()).DetailDays != 73)
         throw new InvalidOperationException("Retention reduction did not require confirmation.");
     var retentionConfirm = new Dictionary<string, string>
     {
@@ -622,7 +626,7 @@ try
         ["__RequestVerificationToken"] = retentionToken
     };
     using var confirmedRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionConfirm);
-    if (confirmedRetention.StatusCode != HttpStatusCode.Redirect || (await retentionSettings.ReadAsync()).DetailDays != 30)
+    if (confirmedRetention.StatusCode != HttpStatusCode.Redirect || (await retentionSettings.ReadAsync()).DetailDays != 45)
         throw new InvalidOperationException("Confirmed retention reduction failed.");
     using var replayedRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionConfirm);
     if (replayedRetention.StatusCode != HttpStatusCode.Conflict)
@@ -631,13 +635,17 @@ try
     using var inlineSave = await RetentionRequest(HttpMethod.Post, policyRole + "," + retentionRole, combinedCookie,
         new Dictionary<string, string>
         {
-            ["operation"] = "save", ["version"] = "3", ["days"] = "60", ["returnToSettings"] = "yes",
+            ["operation"] = "save", ["version"] = "3", ["days"] = "61", ["returnToSettings"] = "yes",
             ["__RequestVerificationToken"] = Field(combinedBody, "__RequestVerificationToken")
         });
     if (inlineSave.StatusCode != HttpStatusCode.Redirect ||
         inlineSave.Headers.Location?.OriginalString != "/staff-test/policy?theme=dark#retention" ||
-        (await retentionSettings.ReadAsync()).DetailDays != 60)
+        (await retentionSettings.ReadAsync()).DetailDays != 61)
         throw new InvalidOperationException("Inline retention save did not return to settings.");
+    using var savedSettings = await PolicyRequest(HttpMethod.Get, policyRole + "," + retentionRole, theme: "dark");
+    if (!savedSettings.IsSuccessStatusCode ||
+        !(await savedSettings.Content.ReadAsStringAsync()).Contains("value=\"61\"><span>days</span>", StringComparison.Ordinal))
+        throw new InvalidOperationException("Custom retention value did not persist in settings.");
     Console.WriteLine("Retention settings: defaults, separate authorization, CSRF, safe bounds, confirmation and revision conflicts passed.");
 
     Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 6 withheld before endpoint-budget test, identical public responses.");
