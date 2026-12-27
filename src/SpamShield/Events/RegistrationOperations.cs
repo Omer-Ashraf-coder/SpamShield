@@ -61,6 +61,17 @@ public sealed class ReportingTableUsage
     }
 }
 
+/// <summary>A completed UTC hour whose observed count meets the configured alert threshold.</summary>
+public sealed class RegistrationActivityAlert
+{
+    public DateTimeOffset HourStart { get; }
+    public DateTimeOffset HourEnd => HourStart.AddHours(1);
+    public long RejectedOrLimited { get; }
+
+    internal RegistrationActivityAlert(DateTimeOffset hourStart, long rejectedOrLimited)
+    { HourStart = hourStart; RejectedOrLimited = rejectedOrLimited; }
+}
+
 /// <summary>Scope-bound observed outcomes for the last 24 completed UTC hours. No contact data.</summary>
 public sealed class RegistrationOperationsActivity
 {
@@ -68,6 +79,8 @@ public sealed class RegistrationOperationsActivity
     public DateTimeOffset Until { get; }
     public IReadOnlyDictionary<RegistrationOutcome, long> Outcomes { get; }
     public long LatestHourBlockedOrLimited { get; }
+    // Reconstructed from the existing hourly totals, newest first; never separately persisted.
+    public IReadOnlyList<RegistrationActivityAlert> AlertHours { get; }
     public int AlertThreshold { get; }
     public bool Alert => LatestHourBlockedOrLimited >= AlertThreshold;
     public long Total { get; }
@@ -78,7 +91,8 @@ public sealed class RegistrationOperationsActivity
         Until = RegistrationReportQuery.Hour(until); From = Until.AddHours(-24);
         AlertThreshold = alertThreshold;
         var totals = Enum.GetValues(typeof(RegistrationOutcome)).Cast<RegistrationOutcome>().ToDictionary(o => o, _ => 0L);
-        long alertCount = 0, total = 0;
+        var rejectedOrLimited = new Dictionary<DateTimeOffset, long>();
+        long total = 0;
         foreach (var hour in hours ?? throw new ArgumentNullException(nameof(hours)))
         {
             if (hour.Hour < From || hour.Hour >= Until) continue;
@@ -86,11 +100,19 @@ public sealed class RegistrationOperationsActivity
                 throw new ArgumentException("Invalid hourly observation.");
             totals[hour.Outcome] = Add(totals[hour.Outcome], hour.Attempts);
             total = Add(total, hour.Attempts);
-            if (hour.Hour >= Until.AddHours(-1) && (hour.Outcome == RegistrationOutcome.Blocked || hour.Outcome == RegistrationOutcome.RateLimited))
-                alertCount = Add(alertCount, hour.Attempts);
+            if (hour.Outcome == RegistrationOutcome.Blocked || hour.Outcome == RegistrationOutcome.RateLimited)
+            {
+                var key = RegistrationReportQuery.Hour(hour.Hour);
+                rejectedOrLimited.TryGetValue(key, out long previous);
+                rejectedOrLimited[key] = Add(previous, hour.Attempts);
+            }
         }
         Outcomes = new ReadOnlyDictionary<RegistrationOutcome, long>(totals);
-        LatestHourBlockedOrLimited = alertCount; Total = total;
+        rejectedOrLimited.TryGetValue(Until.AddHours(-1), out long latest);
+        LatestHourBlockedOrLimited = latest; Total = total;
+        AlertHours = Array.AsReadOnly(rejectedOrLimited.Where(kv => kv.Value >= alertThreshold)
+            .OrderByDescending(kv => kv.Key)
+            .Select(kv => new RegistrationActivityAlert(kv.Key, kv.Value)).ToArray());
     }
 
     private static long Add(long previous, long next) => previous > long.MaxValue - next ? long.MaxValue : previous + next;

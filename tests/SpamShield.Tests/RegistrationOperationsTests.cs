@@ -25,7 +25,23 @@ public sealed class RegistrationOperationsTests
         Assert.Equal(241L, report.Total);
         Assert.Equal(10L, report.LatestHourBlockedOrLimited);
         Assert.True(report.Alert);
+        Assert.Collection(report.AlertHours,
+            a => { Assert.Equal(hour.AddHours(-1), a.HourStart); Assert.Equal(hour, a.HourEnd); Assert.Equal(10L, a.RejectedOrLimited); },
+            a => { Assert.Equal(hour.AddHours(-2), a.HourStart); Assert.Equal(200L, a.RejectedOrLimited); });
         Assert.Equal(0L, report.Outcomes[RegistrationOutcome.Held]);
+    }
+
+    [Fact]
+    public void EarlierAlertRemainsVisibleWhenLatestHourIsQuiet()
+    {
+        var hour = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow);
+        var report = new RegistrationOperationsActivity(hour, new[]
+        {
+            new RegistrationReportHour(hour.AddHours(-3), RegistrationOutcome.Blocked, 100),
+            new RegistrationReportHour(hour.AddHours(-1), RegistrationOutcome.RateLimited, 5)
+        });
+        Assert.False(report.Alert);
+        Assert.Equal(hour.AddHours(-3), Assert.Single(report.AlertHours).HourStart);
     }
 
     [Fact]
@@ -34,6 +50,7 @@ public sealed class RegistrationOperationsTests
         var hour = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow);
         var empty = new RegistrationOperationsActivity(hour, Array.Empty<RegistrationReportHour>());
         Assert.False(empty.Alert);
+        Assert.Empty(empty.AlertHours);
         Assert.Equal(0L, empty.Total);
         var missing = new RegistrationOperationsSnapshot(hour, ReportingConnectionHealth.ConnectionUnavailable);
         Assert.Null(missing.Activity);
@@ -46,6 +63,7 @@ public sealed class RegistrationOperationsTests
         });
         Assert.Equal(long.MaxValue, huge.Total);
         Assert.Equal(long.MaxValue, huge.LatestHourBlockedOrLimited);
+        Assert.Equal(long.MaxValue, Assert.Single(huge.AlertHours).RejectedOrLimited);
     }
 
     [Fact]
