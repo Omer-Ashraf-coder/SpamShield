@@ -16,7 +16,9 @@ public sealed class RegistrationReportQuery
     public const int MaxCount = MaxOffset + 1;
     public const int MaxExportSize = 1000;
     public const int MaxBuckets = 400;
+    // Retained for source compatibility; reports are now limited by bucket count, not five years.
     public const int MaxAnalyticsMonths = 60;
+    public static readonly DateTimeOffset EarliestReportingHour = new DateTimeOffset(1901, 1, 1, 0, 0, 0, TimeSpan.Zero);
     public DateTimeOffset From { get; }
     public DateTimeOffset Until { get; }
     public RegistrationOutcome? Outcome { get; }
@@ -34,7 +36,8 @@ public sealed class RegistrationReportQuery
     public RegistrationReportInterval EffectiveInterval => Interval != RegistrationReportInterval.Auto ? Interval :
         Until - From <= TimeSpan.FromDays(2) ? RegistrationReportInterval.Hourly :
         Until - From <= TimeSpan.FromDays(31) ? RegistrationReportInterval.Daily :
-        Until - From <= TimeSpan.FromDays(100) ? RegistrationReportInterval.Weekly : RegistrationReportInterval.Monthly;
+        Until - From <= TimeSpan.FromDays(100) ? RegistrationReportInterval.Weekly :
+        Until - From <= TimeSpan.FromDays(1830) ? RegistrationReportInterval.Monthly : RegistrationReportInterval.Yearly;
 
     public static DateTimeOffset Hour(DateTimeOffset time)
     {
@@ -49,8 +52,8 @@ public sealed class RegistrationReportQuery
     {
         From = from.ToUniversalTime();
         Until = until.ToUniversalTime();
-        if (From != Hour(From) || Until != Hour(Until) || Until <= From || Until - From > TimeSpan.FromDays(1830))
-            throw new ArgumentException("Choose a whole-hour UTC range of up to 60 months.");
+        if (From != Hour(From) || Until != Hour(Until) || Until <= From)
+            throw new ArgumentException("Choose a valid whole-hour UTC range.");
         if (From.Year < 1901 || Until.Year > 9998)
             throw new ArgumentException("Unsupported reporting date.");
         if (!Enum.IsDefined(typeof(RegistrationReportInterval), interval) || (allRetained && interval != RegistrationReportInterval.Auto))
@@ -85,7 +88,7 @@ public sealed class RegistrationReportQuery
         PageSize = pageSize;
     }
 
-    /// <summary>Resolve a Max request against the oldest retained scoped hourly observation.</summary>
+    /// <summary>Resolve an all-time request against the oldest retained scoped hourly observation.</summary>
     public RegistrationReportQuery ResolveRetainedRange(DateTimeOffset? firstHour)
     {
         if (!AllRetained) return this;
