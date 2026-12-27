@@ -266,9 +266,14 @@ public sealed class DetectorPolicyTests
         Assert.Equal(before.Version, manager.Current.Version);
     }
 
-    private sealed class FailingReadStore(string scope) : IDetectorPolicyStore
+    private sealed class FailingReadStore : IDetectorPolicyStore
     {
-        private readonly InMemoryDetectorPolicyStore _inner = new(scope);
+        private readonly InMemoryDetectorPolicyStore _inner;
+
+        public FailingReadStore(string scope)
+        {
+            _inner = new InMemoryDetectorPolicyStore(scope);
+        }
         public bool FailReads { get; set; }
         public string Scope => _inner.Scope;
         public string BindingKey => _inner.BindingKey;

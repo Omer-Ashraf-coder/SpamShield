@@ -93,8 +93,15 @@ builder.Services.AddSingleton(policyManager);
 builder.Services.AddHostedService<PolicyRefreshWorker>();
 
 // A separate class in the host project:
-sealed class PolicyRefreshWorker(DetectorPolicyManager manager) : BackgroundService
+sealed class PolicyRefreshWorker : BackgroundService
 {
+    private readonly DetectorPolicyManager manager;
+
+    public PolicyRefreshWorker(DetectorPolicyManager manager)
+    {
+        this.manager = manager;
+    }
+
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         manager.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stoppingToken);
 }

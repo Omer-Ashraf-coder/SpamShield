@@ -706,8 +706,15 @@ internal sealed class FakeMailSender
 }
 
 // A production host can register the same worker with a durable shared policy store.
-internal sealed class PolicyRefreshWorker(DetectorPolicyManager manager) : BackgroundService
+internal sealed class PolicyRefreshWorker : BackgroundService
 {
+    private readonly DetectorPolicyManager manager;
+
+    public PolicyRefreshWorker(DetectorPolicyManager manager)
+    {
+        this.manager = manager;
+    }
+
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         manager.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stoppingToken);
 }
