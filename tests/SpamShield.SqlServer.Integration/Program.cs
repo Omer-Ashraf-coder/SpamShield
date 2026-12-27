@@ -266,6 +266,43 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
     }
     Console.WriteLine("SQL read-only dashboard scope, filters, masked contacts and pagination checks passed.");
 
+    // More than one thousand synthetic receipts at precisely the same datetime2(7) value
+    // exercise the stable SQL GUID tie-breaker and fractional-second keyset cursor.
+    await Execute(@"DECLARE @t datetime2(7)='2026-06-01T12:00:00.1234567';
+WITH n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<1005)
+INSERT INTO dbo.SpamShieldRegistrationEvent
+    (DeploymentId,Scope,AttemptId,EventUtc,SchemaVersion,PolicyVersion,Outcome,RiskScore,VerificationAdmission,Completion,MaskedEmail,HasDetail,RepresentedAttempts)
+SELECT 'export-test','tenant-a',NEWID(),@t,1,0,'Blocked',65,'NotAttempted','Unknown','***@example.org',1,1 FROM n OPTION(MAXRECURSION 0);
+INSERT INTO dbo.SpamShieldRegistrationEvent
+    (DeploymentId,Scope,AttemptId,EventUtc,SchemaVersion,PolicyVersion,Outcome,RiskScore,VerificationAdmission,Completion,MaskedEmail,HasDetail,RepresentedAttempts)
+VALUES ('export-test','tenant-b',NEWID(),@t,1,0,'Blocked',65,'NotAttempted','Unknown','***@example.org',1,1),
+       ('export-other','tenant-a',NEWID(),@t,1,0,'Blocked',65,'NotAttempted','Unknown','***@example.org',1,1),
+       ('export-test','tenant-a',NEWID(),@t,1,0,'RateLimited',NULL,'NotAttempted','Unknown',NULL,0,10);
+INSERT INTO dbo.SpamShieldRegistrationFinding (DeploymentId,Scope,AttemptId,Reason,Score,HardReject)
+SELECT DeploymentId,Scope,AttemptId,'DisposableEmailDomain',65,1 FROM dbo.SpamShieldRegistrationEvent
+WHERE DeploymentId IN ('export-test','export-other') AND HasDetail=1;
+INSERT INTO dbo.SpamShieldRegistrationFinding (DeploymentId,Scope,AttemptId,Reason,Score,HardReject)
+SELECT DeploymentId,Scope,AttemptId,'UnusualEmailSyntax',0,0 FROM dbo.SpamShieldRegistrationEvent
+WHERE DeploymentId IN ('export-test','export-other') AND HasDetail=1;");
+    var exportHour = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+    var exportQuery = new RegistrationReportQuery(exportHour, exportHour.AddHours(1),
+        reasons: new[] { "DisposableEmailDomain" }, minimumRisk: 65, offset: 25);
+    var bulkReader = new SqlServerRegistrationReportReader(Connect, "export-test", "tenant-a");
+    var bulkIds = new List<Guid>();
+    await foreach (var exported in bulkReader.ExportAsync(exportQuery))
+    {
+        Require(exported.Email == null && exported.Outcome == RegistrationOutcome.Blocked &&
+            exported.Findings.Count == 2, "Bulk export leaked contacts, ignored filtering or lost findings.");
+        bulkIds.Add(exported.AttemptId);
+    }
+    Require(bulkIds.Count == 1005 && bulkIds.Distinct().Count() == 1005,
+        "Bulk export skipped or duplicated attempts or included another scope.");
+    var limitedIds = new List<Guid>();
+    await foreach (var exported in bulkReader.ExportAsync(exportQuery, 260))
+        limitedIds.Add(exported.AttemptId);
+    Require(limitedIds.SequenceEqual(bulkIds.Take(260)), "Custom export size or stable keyset order failed.");
+    Console.WriteLine("SQL scoped streaming export exceeded 1,000 records, with stable ordering and requested count.");
+
     // Retention is explicitly installed and invoked only in this disposable database.
     string maintenance = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-reporting-maintenance.sql"));
     await Execute(maintenance);

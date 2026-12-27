@@ -5,7 +5,7 @@ using System.Text;
 
 namespace SpamShield.Events;
 
-/// <summary>Bounded CSV rendering for already authorized reporting data. No database access.</summary>
+/// <summary>CSV rendering for already authorized reporting data, including per-row streaming formatting. No database access.</summary>
 public static class RegistrationReportCsv
 {
     public static string Analytics(RegistrationReportPage report, RegistrationReportQuery query)
@@ -29,27 +29,45 @@ public static class RegistrationReportCsv
 
     public static string Details(RegistrationReportPage report)
     {
-        // Reject oversized exports, not a silent partial download.
+        // Legacy buffered complete export: reject oversized results, not a silent partial download.
         if (report.Rows.Count > RegistrationReportQuery.MaxExportSize || report.HasMore ||
             (report.MatchingDetails.HasValue && report.MatchingDetails.Value > report.Rows.Count))
             throw new ArgumentException("Narrow your filters to at most 1000 matching records.");
-        var csv = new StringBuilder("EventUtc,AttemptId,Outcome,Recommendation,DetectorDecision,Mode,Risk,Email,Phone,Cell,VerificationAdmission,Completion,BudgetDimension,PolicyVersion,Findings\r\n");
-        foreach (var row in report.Rows)
-        {
-            csv.Append(Date(row.Time)).Append(',').Append(row.AttemptId).Append(',')
-                .Append(Cell(row.Outcome.ToString())).Append(',').Append(Cell(row.Recommendation)).Append(',')
-                .Append(Cell(row.DetectorDecision)).Append(',').Append(Cell(row.Mode)).Append(',')
-                .Append(row.RiskScore?.ToString(CultureInfo.InvariantCulture)).Append(',')
-                .Append(Cell(report.CanSearchContacts ? row.Email : null)).Append(',')
-                .Append(Cell(report.CanSearchContacts ? row.Phone : null)).Append(',')
-                .Append(Cell(report.CanSearchContacts ? row.Cell : null)).Append(',')
-                .Append(Cell(row.VerificationAdmission)).Append(',').Append(Cell(row.Completion)).Append(',')
-                .Append(Cell(row.BudgetDimension)).Append(',')
-                .Append(Number(row.PolicyVersion)).Append(',')
-                .Append(Cell(string.Join("; ", row.Findings.Select(f => f.Code +
-                    (f.Score.HasValue ? " (" + Number(f.Score.Value) + ")" : "") +
-                    (f.HardReject == true ? " [hard]" : ""))))).Append("\r\n");
-        }
+        return WriteRows(report);
+    }
+
+    public const string DetailHeader = "EventUtc,AttemptId,Outcome,Recommendation,DetectorDecision,Mode,Risk,Email,Phone,Cell,VerificationAdmission,Completion,BudgetDimension,PolicyVersion,Findings\r\n";
+
+    // Deliberate current-page export, not a claimed complete result.
+    public static string CurrentPage(RegistrationReportPage report)
+    {
+        if (report.Rows.Count > RegistrationReportQuery.MaxPageSize) throw new ArgumentException("Invalid page size.");
+        return WriteRows(report);
+    }
+
+    private static string WriteRows(RegistrationReportPage report)
+    {
+        var csv = new StringBuilder(DetailHeader);
+        foreach (var row in report.Rows) csv.Append(DetailLine(row, report.CanSearchContacts));
+        return csv.ToString();
+    }
+
+    public static string DetailLine(RegistrationReportRow row, bool includeContacts)
+    {
+        var csv = new StringBuilder();
+        csv.Append(Date(row.Time)).Append(',').Append(row.AttemptId).Append(',')
+            .Append(Cell(row.Outcome.ToString())).Append(',').Append(Cell(row.Recommendation)).Append(',')
+            .Append(Cell(row.DetectorDecision)).Append(',').Append(Cell(row.Mode)).Append(',')
+            .Append(row.RiskScore?.ToString(CultureInfo.InvariantCulture)).Append(',')
+            .Append(Cell(includeContacts ? row.Email : null)).Append(',')
+            .Append(Cell(includeContacts ? row.Phone : null)).Append(',')
+            .Append(Cell(includeContacts ? row.Cell : null)).Append(',')
+            .Append(Cell(row.VerificationAdmission)).Append(',').Append(Cell(row.Completion)).Append(',')
+            .Append(Cell(row.BudgetDimension)).Append(',')
+            .Append(Number(row.PolicyVersion)).Append(',')
+            .Append(Cell(string.Join("; ", row.Findings.Select(f => f.Code +
+                (f.Score.HasValue ? " (" + Number(f.Score.Value) + ")" : "") +
+                (f.HardReject == true ? " [hard]" : ""))))).Append("\r\n");
         return csv.ToString();
     }
 

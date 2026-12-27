@@ -209,3 +209,15 @@ public interface IRegistrationReportReader
 {
     Task<RegistrationReportPage> ReadAsync(RegistrationReportQuery query, CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// Optional streaming export capability. Export starts from the newest matching retained detail regardless of
+/// query.Offset or query.PageSize. The reader enforces its trusted scope and contact-display policy.
+/// A null maximum means all matching detail records, not unretained history or aggregate rate-limit counts.
+/// </summary>
+public interface IRegistrationReportExportReader : IRegistrationReportReader
+{
+    bool CanExportContacts { get; }
+    IAsyncEnumerable<RegistrationReportRow> ExportAsync(RegistrationReportQuery query, long? maximum = null,
+        CancellationToken cancellationToken = default);
+}

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using SpamShield;
 using SpamShield.Events;
 
@@ -28,7 +29,7 @@ public sealed record AuditSnapshot(IReadOnlyDictionary<AuditOutcome, long> Count
 
 // Process-local and bounded. Contact details are masked unless the host explicitly opts in.
 // Never record codes, passwords, tokens, IP addresses, or provider responses.
-public sealed class RegistrationAudit : IRegistrationReportReader
+public sealed class RegistrationAudit : IRegistrationReportExportReader
 {
     private readonly object _gate = new();
     // Separate per-outcome retention prevents ordinary traffic or a rate-limit flood
@@ -160,6 +161,29 @@ public sealed class RegistrationAudit : IRegistrationReportReader
         return Task.FromResult(QuerySnapshot(Snapshot(), query));
     }
 
+    public bool CanExportContacts => true;
+
+    public async IAsyncEnumerable<RegistrationReportRow> ExportAsync(RegistrationReportQuery query, long? maximum = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (maximum <= 0) throw new ArgumentOutOfRangeException(nameof(maximum));
+        cancellationToken.ThrowIfCancellationRequested();
+        var snapshot = Snapshot(); // bounded by the configured local retention and capacity; no writes
+        if (query.AllRetained)
+            query = query.ResolveRetainedRange(snapshot.Hours.Where(h => h.Hour >= query.From && h.Hour < query.Until)
+                .OrderBy(h => h.Hour).FirstOrDefault()?.Hour);
+        long emitted = 0;
+        foreach (var entry in MatchingDetails(snapshot, query))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (maximum.HasValue && emitted >= maximum.Value) yield break;
+            yield return ToReportRow(entry);
+            emitted++;
+            // Avoid a synchronous long export loop; the HTTP writer supplies backpressure.
+            if (emitted % 100 == 0) await Task.Yield();
+        }
+    }
+
     internal static RegistrationReportPage QuerySnapshot(AuditSnapshot snapshot, RegistrationReportQuery query)
     {
         if (query.AllRetained)
@@ -172,16 +196,8 @@ public sealed class RegistrationAudit : IRegistrationReportReader
             (query.Outcome == null || ReportOutcome(e.Outcome) == query.Outcome) && e.Outcome != AuditOutcome.RateLimited).ToArray();
         var reasons = inRange.SelectMany(e => e.Findings.Select(f => f.Code)).Distinct(StringComparer.Ordinal)
             .OrderBy(c => c, StringComparer.Ordinal).Take(128).ToArray();
-        var matches = inRange.Where(e =>
-            (query.Reasons.Count == 0 || e.Findings.Any(f => query.Reasons.Contains(f.Code, StringComparer.Ordinal))) &&
-            (!query.MinimumRisk.HasValue || e.RiskScore >= query.MinimumRisk) &&
-            (!query.MaximumRisk.HasValue || e.RiskScore <= query.MaximumRisk) &&
-            (query.EmailDomain == null || e.Email.EndsWith("@" + query.EmailDomain, StringComparison.OrdinalIgnoreCase)) &&
-            (query.PhoneLastFour == null || EndsWithPhone(e.Phone, query.PhoneLastFour) || EndsWithPhone(e.Cell, query.PhoneLastFour)))
-            .OrderByDescending(e => e.Time).ThenBy(e => e.AttemptId).ToArray();
-        var rows = matches.Skip(query.Offset).Take(query.PageSize).Select(e => new RegistrationReportRow(e.AttemptId, e.Time, ReportOutcome(e.Outcome),
-            e.Email, e.Phone, e.Cell, e.RiskScore, e.Recommendation?.ToString(), e.DetectorDecision, e.Mode,
-            e.VerificationAdmission, "Unknown", e.BudgetDimension, e.PolicyVersion, e.Findings));
+        var matches = MatchingDetails(snapshot, query).ToArray();
+        var rows = matches.Skip(query.Offset).Take(query.PageSize).Select(ToReportRow);
         var hours = snapshot.Hours.Where(h => h.Hour >= query.From && h.Hour < query.Until)
             .GroupBy(h => (Bucket: RegistrationReportQuery.BucketStart(h.Hour, query.EffectiveInterval), h.Outcome))
             .Select(g => new RegistrationReportHour(g.Key.Bucket, g.Key.Outcome,
@@ -191,6 +207,20 @@ public sealed class RegistrationAudit : IRegistrationReportReader
             "Local memory", snapshot.Evicted, canSearchContacts: true,
             matchingDetails: Math.Min(matches.Length, RegistrationReportQuery.MaxCount), effectiveFrom: query.From);
     }
+
+    private static IEnumerable<AuditEntry> MatchingDetails(AuditSnapshot snapshot, RegistrationReportQuery query) =>
+        snapshot.Recent.Where(e => e.Time >= query.From && e.Time < query.Until &&
+            (query.Outcome == null || ReportOutcome(e.Outcome) == query.Outcome) && e.Outcome != AuditOutcome.RateLimited).Where(e =>
+            (query.Reasons.Count == 0 || e.Findings.Any(f => query.Reasons.Contains(f.Code, StringComparer.Ordinal))) &&
+            (!query.MinimumRisk.HasValue || e.RiskScore >= query.MinimumRisk) &&
+            (!query.MaximumRisk.HasValue || e.RiskScore <= query.MaximumRisk) &&
+            (query.EmailDomain == null || e.Email.EndsWith("@" + query.EmailDomain, StringComparison.OrdinalIgnoreCase)) &&
+            (query.PhoneLastFour == null || EndsWithPhone(e.Phone, query.PhoneLastFour) || EndsWithPhone(e.Cell, query.PhoneLastFour)))
+            .OrderByDescending(e => e.Time).ThenBy(e => e.AttemptId);
+
+    private static RegistrationReportRow ToReportRow(AuditEntry e) => new(e.AttemptId, e.Time, ReportOutcome(e.Outcome),
+        e.Email, e.Phone, e.Cell, e.RiskScore, e.Recommendation?.ToString(), e.DetectorDecision, e.Mode,
+        e.VerificationAdmission, "Unknown", e.BudgetDimension, e.PolicyVersion, e.Findings);
 
     private static bool EndsWithPhone(string value, string suffix)
     {
