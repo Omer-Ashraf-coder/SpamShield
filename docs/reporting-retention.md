@@ -68,3 +68,134 @@ Run `registration-reporting-usage.sql` periodically as an approved diagnostic us
 The helper's `GetCounters()` reports process-local receipt writes, failures, drops and invalid inputs. `GetAttemptCounters()` weights those receipts by their represented attempts, including overflow before dispatch; `PendingRateLimited` counts observations waiting in the aggregator, not the dispatch queue. Alert when failed/dropped attempt counters or invalid-input counts increase and when expected writes stop. Counters reset on restart, are not an atomic snapshot, and are not authoritative persisted totals (duplicate successful receipts and ambiguous commits can skew counts). The SQL hourly totals are the authoritative counts of successfully committed reporting receipts. Hosts need to wire metric collection and alerts; no monitoring service or retention scheduler is automatically provisioned.
 
 Before adoption, verify fresh receipts survive, expired receipts/findings disappear only from the intended deployment, stale retries fail, 13-month hourly history remains, unauthorized writers cannot prune, production-scale data does not stall registration, and real SQL failure modes are understood. The disposable integration harness exercises the procedure and role under synthetic data; production workload, SQL scheduler and permissions still require staging validation.
+
+## Optional staff-managed retention settings
+
+The protected **Settings → Data retention** page changes the lifetime of registration
+receipts and findings for one trusted deployment (all schools/scopes within it).
+The defaults are 30 days for registration details and 13 months for chart totals.
+Staff can choose 30, 60, 90, 180 or 365 days; a previously approved custom value
+between 30 and 365 remains selectable. The chart window stays fixed at the DBA's
+approved value. The page asks for confirmation before shortening retention and
+never deletes anything itself. It does not change accounts, policies, guard
+state or backup retention. The single settings row stores only the current
+revision, retention windows, last-change time and administrator ID.
+
+To try the UI with synthetic data, run the local dashboard and open
+[Data retention](http://localhost:5080/spamshield/retention) from Settings.
+Preview settings reset on restart and do not prune even the synthetic history.
+
+### Enable managed retention in an approved SQL staging deployment
+
+This is opt-in. Existing explicit-parameter maintenance schedules continue to
+work on deployments without a settings row. The updated maintenance script
+installs the small settings table, the settings-only stored procedure and
+the `SpamShieldReportingRetentionAdmin` role, without provisioning any deployment
+or changing any retention value automatically.
+
+1. Pause the existing cleanup schedule for the target deployment, wait for any
+   in-flight cleanup to finish, verify all reporting writers are upgraded and
+   confirm a database backup under your organization's retention policy.
+   Review existing cutoff parameters. Do not change a longer retention window
+   just to adopt the dashboard.
+2. As the DBA, rerun the updated `registration-reporting-maintenance.sql`
+   after the reporting schema. It creates only the settings objects missing
+   from earlier versions and updates the existing pruning procedure. Grant
+   the existing restricted reporting reader access to the settings table
+   using `registration-reporting-roles.sql` if that role was provisioned later.
+3. Explicitly provision one settings row under the DBA identity, using the
+   trusted deployment ID and the current approved settings. For example,
+   **only for a staging deployment with the existing 30-day/13-month defaults**:
+
+   ```sql
+   INSERT INTO dbo.SpamShieldReportingRetentionSetting
+       (DeploymentId, DetailRetentionDays, AnalyticsRetentionMonths)
+   VALUES ('staging-reporting', 30, 13);
+   ```
+
+   Skip the insert for a deployment already provisioned. Managed chart retention
+   is limited to 13–60 months so even 365 days of detail are always covered.
+   If an older schedule used a shorter chart window, obtain DBA/privacy approval
+   for a new window before opting in. Do not silently extend it.
+4. Create a separate, restricted connection identity for the retention editor
+   and explicitly add its existing database user to the settings role:
+
+   ```sql
+   ALTER ROLE [SpamShieldReportingRetentionAdmin]
+       ADD MEMBER [YourExistingRetentionAdminUser];
+   ```
+
+   This role can read the settings table and execute the settings update
+   procedure. It cannot directly modify rows, delete reports, read registration
+   contacts, or run maintenance by virtue of this role. Like the maintenance
+   role, it is database-wide for these settings; the host must bind it to
+   the trusted deployment and a distinct **deployment-wide administrator**
+   authorization policy. Do not grant it to general staff, school-scoped
+   policy administrators, the reporting writer or the scheduler.
+5. Change the existing approved schedule to use saved settings. First run
+   this exact staging preview as the maintenance identity:
+
+   ```sql
+   EXEC dbo.SpamShieldPruneRegistrationReporting
+       @DeploymentId = 'staging-reporting',
+       @UseSavedSettings = 1,
+       @BatchSize = 500,
+       @MaxBatchesPerTable = 20,
+       @DryRun = 1;
+   ```
+
+   Check the cutoffs. Once a deployment has a settings row, the procedure
+   rejects legacy invocations without `@UseSavedSettings = 1`; it never silently
+   uses stale parameters. Conversely, managed invocations fail if the row is
+   absent. Do not pass separate detail/analytics cutoff overrides in a managed
+   job. After staging and approval, set `@DryRun = 0` in the existing scheduled
+   job, supervise a run, then resume the schedule. The dashboard does not
+   create, start, stop or verify SQL Agent jobs. A save and cleanup for the same
+   deployment share an application lock, so a save cannot succeed while
+   an earlier cutoff is being used by the cleanup procedure; a busy operation
+   can fail and be retried. Use a dedicated non-pooled maintenance connection
+   and close it on cancellation. A failed run can retain earlier committed
+   batches and must be monitored. Keep all reporting maintenance on the updated
+   procedure; direct SQL deletion is not governed by dashboard settings.
+
+### Wire the authorized reference UI
+
+Copy `RetentionPage.cs` along with the other reference dashboard source files.
+Use the host's existing antiforgery, Data Protection (shared key ring for
+multi-instance deployment), authentication and explicit staff authorization.
+Derive identifiers and actor identity only on the server.
+
+```csharp
+var retentionSettings = new SqlServerReportingRetentionSettingsStore(
+    OpenRetentionSettingsAdminConnection, "approved-deployment");
+
+app.MapProtectedRetentionDashboard("/admin/spamshield/retention",
+    "SpamShieldRetentionAdmin", retentionSettings,
+    registrationPath: "/admin/spamshield",
+    policyPath: "/admin/spamshield/policy");
+
+// Add this optional argument to the existing policy mapping to show the link:
+// retentionPath: "/admin/spamshield/retention"
+// Add this optional argument to the existing SQL operations reader
+// to display the same saved cutoff as the scheduler:
+// useSavedRetentionSettings: true
+```
+
+The page returns unavailable rather than inventing a managed setting when the
+row is missing or cannot be read. The operations reader also fails its retention
+section instead of inventing a default when managed settings are requested.
+The settings role needs no cleanup credentials. Assign the named host policy
+only to administrators approved to manage retention across the deployment;
+a link from the scoped policy page does not grant that role. Confirmations are
+bound to the authenticated actor, deployment, server route and current revision;
+they expire after ten minutes. Saves use optimistic revision checks and a
+database lock. An ambiguous save result should be verified by reloading.
+
+Shortening retention makes older receipts and findings eligible for permanent
+deletion on the **next scheduled cleanup**, not immediately. Export retained
+records first if there is a legitimate need. Increasing retention cannot
+restore deleted data. Existing DBA-managed backups remain separate, may still
+contain older records, and must follow the organization's own retention and
+access policy; do not automatically archive expired details. Do not restore
+historical reporting settings on a live deployment without rechecking and
+pausing its cleanup schedule.

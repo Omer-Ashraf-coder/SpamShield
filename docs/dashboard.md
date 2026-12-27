@@ -137,4 +137,4 @@ Test the actual reader identity on synthetic data in staging, including differen
 
 ## Operations and historical risk breakdown
 
-The optional [operations page](operations.md) displays read-only reporting health, delivery observations, activity alerts, retention backlog and approved database storage statistics. It requires a separate authorized operations role. Registration details explain recorded point contributions and hard findings without replaying current policies on historical events.
+The optional [data retention settings page](reporting-retention.md#optional-staff-managed-retention-settings) changes a deployment-wide managed cutoff after explicit DBA setup. It has separate authorization and never deletes records itself. The optional [operations page](operations.md) displays read-only reporting health, delivery observations, activity alerts, retention backlog and approved database storage statistics. It requires a separate authorized operations role. Registration details explain recorded point contributions and hard findings without replaying current policies on historical events.

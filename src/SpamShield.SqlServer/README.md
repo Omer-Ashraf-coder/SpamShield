@@ -15,3 +15,5 @@ Optional staff dashboard reader: `SqlServerRegistrationReportReader` binds the a
 Optional detector policy administration uses the independently installed `detector-policy-schema.sql` migration and separate policy roles. See [detector policy administration](../../docs/detector-policy.md) for scoped persistence, append-only revisions, rollback and staging gates.
 
 For optional operator-only reporting diagnostics, see [reporting operations](../../docs/operations.md). The diagnostics reader uses existing tables, does not change permissions or run cleanup, and requires separately approved access for database-wide storage metrics.
+
+Optional deployment-wide staff-managed retention uses the existing maintenance script and a settings-only role; see [reporting retention](../../docs/reporting-retention.md#optional-staff-managed-retention-settings). The web editor never performs cleanup.
