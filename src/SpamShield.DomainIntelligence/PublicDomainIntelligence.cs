@@ -145,7 +145,7 @@ public sealed class PublicDomainIntelligence : IDomainIntelligenceProvider, IDis
         try
         {
             await _bootstrapGate.WaitAsync(token).ConfigureAwait(false);
-            Uri? lookup;
+            (Uri Uri, string RegisteredDomain)? lookup;
             try
             {
                 if (_clock() >= _bootstrapExpiry)
@@ -173,8 +173,8 @@ public sealed class PublicDomainIntelligence : IDomainIntelligenceProvider, IDis
             finally { _bootstrapGate.Release(); }
 
             if (lookup == null) return null;
-            using var result = await GetJsonAsync(lookup, token).ConfigureAwait(false);
-            return result == null ? null : RdapProtocol.RegistrationDate(result.RootElement, domain);
+            using var result = await GetJsonAsync(lookup.Value.Uri, token).ConfigureAwait(false);
+            return result == null ? null : RdapProtocol.RegistrationDate(result.RootElement, lookup.Value.RegisteredDomain);
         }
         catch (OperationCanceledException) { return null; }
     }

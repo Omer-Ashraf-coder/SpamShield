@@ -11,6 +11,8 @@
     <ProjectReference Include="../SpamShield/SpamShield.csproj" />
     <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <None Include="README.md" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="Data/public_suffix_list.dat" LogicalName="SpamShield.DomainIntelligence.PublicSuffixList" />
+    <Content Include="Data/public_suffix_list.dat;Data/MPL-2.0.txt;Data/README.md" Pack="true" PackagePath="third-party/public-suffix-list/" />
     <InternalsVisibleTo Include="SpamShield.Tests" />
   </ItemGroup>
 </Project>

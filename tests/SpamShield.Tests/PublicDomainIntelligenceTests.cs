@@ -196,13 +196,54 @@ public sealed class PublicDomainIntelligenceTests
     }
 
     [Fact]
-    public async Task RdapNeverInfersSubdomainAgeFromParent()
+    public async Task RdapRejectsMismatchedRegisteredDomainObject()
     {
         var transport = new Transport(uri => uri.Host == "data.iana.org"
             ? Json("{\"services\":[[[\"example\"],[\"https://registry.example/\"]]]}")
-            : Json("{\"objectClassName\":\"domain\",\"ldhName\":\"sample.example\",\"events\":[{\"eventAction\":\"registration\",\"eventDate\":\"2020-01-01T00:00:00Z\"}]}"));
+            : Json("{\"objectClassName\":\"domain\",\"ldhName\":\"unrelated.example\",\"events\":[{\"eventAction\":\"registration\",\"eventDate\":\"2020-01-01T00:00:00Z\"}]}"));
         using var provider = new PublicDomainIntelligence(RdapOnly(), transport, () => Now);
         Assert.Null((await provider.LookupAsync("child.sample.example")).DomainCreatedAt);
+    }
+
+    [Theory]
+    [InlineData("mail.sample.example", "sample.example")]
+    [InlineData("mail.sample.co.uk", "sample.co.uk")]
+    [InlineData("mail.sample.city.kawasaki.jp", "city.kawasaki.jp")]
+    [InlineData("mail.sample.foo.kawasaki.jp", "sample.foo.kawasaki.jp")]
+    [InlineData("mail.sample.blogspot.com", "blogspot.com")]
+    [InlineData("mail.sample.xn--55qx5d.cn", "sample.xn--55qx5d.cn")]
+    public async Task RdapChecksRegisteredDomainButDnsChecksOriginalDomain(string domain, string registered)
+    {
+        var transport = new Transport(uri =>
+        {
+            if (uri.Host == "data.iana.org")
+                return Json("{\"services\":[[[\"example\",\"uk\",\"jp\",\"com\",\"cn\"],[\"https://registry.example/\"]]]}");
+            if (uri.Host == "dns.google")
+                return Dns(uri, answers: new[] { "10 mx.sample.example." });
+            return Json(JsonSerializer.Serialize(new
+            {
+                objectClassName = "domain", ldhName = registered,
+                events = new[] { new { eventAction = "registration", eventDate = "2020-01-01T00:00:00Z" } }
+            }));
+        });
+        using var provider = new PublicDomainIntelligence(new DomainIntelligenceOptions(), transport, () => Now);
+        var result = await provider.LookupAsync(domain);
+        Assert.Equal(2020, result.DomainCreatedAt?.Year);
+        Assert.Equal(MailRoutingStatus.ExplicitMx, result.MailRouting);
+        Assert.Contains(transport.Requests, u => u.AbsoluteUri == "https://registry.example/domain/" + registered);
+        Assert.Contains(transport.Requests, u => u.Host == "dns.google" && Name(u) == domain);
+        Assert.Equal(3, transport.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("co.uk")]
+    [InlineData("foo.kawasaki.jp")]
+    public async Task PublicSuffixItselfIsNotQueriedAsRegisteredDomain(string suffix)
+    {
+        var transport = new Transport(_ => Json("{\"services\":[[[\"uk\",\"jp\"],[\"https://registry.example/\"]]]}"));
+        using var provider = new PublicDomainIntelligence(RdapOnly(), transport, () => Now);
+        Assert.Null((await provider.LookupAsync(suffix)).DomainCreatedAt);
+        Assert.Single(transport.Requests);
     }
 
     [Theory]
