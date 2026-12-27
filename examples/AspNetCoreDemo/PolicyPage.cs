@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.Features;
 using SpamShield.Events;
@@ -18,32 +19,39 @@ public static class PolicyPage
 {
     public static void MapProtectedPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         string authorizationPolicy, DetectorPolicyManager manager, SpamDetector detector,
-        IRegistrationReportReader? scopedReporting = null, string? registrationPath = null)
+        IRegistrationReportReader? scopedReporting = null, string? registrationPath = null, string? retentionPath = null,
+        IReportingRetentionSettingsStore? retentionStore = null, string? retentionAuthorizationPolicy = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("A dedicated policy-management authorization policy is required.", nameof(authorizationPolicy));
         ArgumentNullException.ThrowIfNull(manager);
         ArgumentNullException.ThrowIfNull(detector);
-        if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)))
+        if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)) ||
+            (retentionPath != null && !DashboardChrome.IsLocalPath(retentionPath)))
             throw new ArgumentException("Expected fixed local dashboard paths.");
+        if (retentionPath != null || retentionStore != null || retentionAuthorizationPolicy != null)
+        {
+            if (retentionPath == null || retentionStore == null || string.IsNullOrWhiteSpace(retentionAuthorizationPolicy))
+                throw new ArgumentException("Inline retention requires its own store, route and authorization policy.");
+        }
         endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false, registrationPath))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath, retentionStore, retentionAuthorizationPolicy))).RequireAuthorization(authorizationPolicy);
         endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false, registrationPath))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath, retentionStore, retentionAuthorizationPolicy))).RequireAuthorization(authorizationPolicy);
     }
 
     // Synthetic loopback demo only. Never map this route in a real application.
     internal static void MapDemoPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
-        DetectorPolicyManager manager, SpamDetector detector, IRegistrationReportReader reporting)
+        DetectorPolicyManager manager, SpamDetector detector, IRegistrationReportReader reporting, IReportingRetentionSettingsStore retentionStore)
     {
-        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield")));
-        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield")));
+        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention", retentionStore, null)));
+        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention", retentionStore, null)));
     }
 
     private sealed record Ticket(string Actor, long ExpectedVersion, string Payload, long? RestoreVersion);
 
     private static async Task<IResult> Handle(HttpContext http, DetectorPolicyManager manager, SpamDetector detector,
-        IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath)
+        IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath, string? retentionPath, IReportingRetentionSettingsStore? retentionStore, string? retentionAuthorizationPolicy)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -70,7 +78,9 @@ public static class PolicyPage
             {
                 var current = await manager.RefreshAsync(ct);
                 var history = await manager.ReadHistoryAsync(ct);
-                return Html(Render(current, history, Token(antiforgery, http), detector, demo, registrationPath, theme));
+                string token = Token(antiforgery, http);
+                string? retentionPanel = await ReadRetentionPanel(token);
+                return Html(Render(current, history, token, detector, demo, registrationPath, theme, retentionPanel: retentionPanel));
             }
 
             // Bound form parsing and accept only standard same-origin HTML forms.
@@ -112,8 +122,10 @@ public static class PolicyPage
             if (restore == null && draft.Encode() == active.Policy.Encode())
             {
                 var history = await manager.ReadHistoryAsync(ct);
-                return Html(Render(active, history, Token(antiforgery, http), detector, demo, registrationPath, theme,
-                    "No changes to review. Choose a different setting first. Your current settings are still active."));
+                string token = Token(antiforgery, http);
+                string? retentionPanel = await ReadRetentionPanel(token);
+                return Html(Render(active, history, token, detector, demo, registrationPath, theme,
+                    "No changes to review. Choose a different setting first. Your current settings are still active.", retentionPanel));
             }
             string impact = await PreviewImpact(reporting, active.Policy, draft, ct);
             string preview = protector.Protect(JsonSerializer.Serialize(new Ticket(actor, active.Version, draft.Encode(), restore)),
@@ -131,6 +143,36 @@ public static class PolicyPage
         {
             // Do not expose storage errors or claim a write failed when commit status is uncertain.
             return Results.Text("Policy storage is unavailable or the update could not be confirmed. Reload to verify the active revision before retrying.", statusCode: 503);
+        }
+
+        async Task<string?> ReadRetentionPanel(string token)
+        {
+            if (retentionPath == null || retentionStore == null) return null;
+            // Scoped detection-policy access is not deployment-wide retention access.
+            if (!demo)
+            {
+                if (retentionAuthorizationPolicy == null) return null;
+                var policy = await http.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>()
+                    .GetPolicyAsync(retentionAuthorizationPolicy);
+                // Do not treat a principal authenticated for another scheme as a
+                // retention admin. Alternate-scheme policies use the standalone route.
+                if (policy == null || policy.AuthenticationSchemes.Count != 0 ||
+                    !(await http.RequestServices.GetRequiredService<IAuthorizationService>()
+                        .AuthorizeAsync(http.User, http, policy.Requirements)).Succeeded) return null;
+            }
+            try
+            {
+                var active = await retentionStore.ReadAsync(ct);
+                if (active.DeploymentId != retentionStore.DeploymentId)
+                    throw new InvalidOperationException("Retention deployment mismatch.");
+                return RetentionPage.RenderSettingsPanel(active, token, retentionPath, theme, true, demo);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception)
+            {
+                // An unavailable optional settings store must not disable policy settings.
+                return "<section class=\"panel\" id=\"retention\"><h2>Data retention</h2><p class=\"muted\">Retention settings are unavailable. Try again later.</p></section>";
+            }
         }
     }
 
@@ -214,7 +256,7 @@ public static class PolicyPage
     {
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Detection policy</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}@media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.summary{display:flex;gap:32px;flex-wrap:wrap}.summary span{display:block;color:var(--muted);font-size:12px}.summary strong{font-size:18px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:580px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:middle}th{color:var(--muted);background:var(--soft);font-size:12px}td small{display:block;color:var(--muted)}select,input,button,.button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px}input[type=number]{width:100px}.threshold-field{display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap}.threshold-field input::placeholder{color:var(--muted);opacity:1}select{width:145px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}.warning{color:var(--alert)}.locked{color:var(--muted);padding:12px;background:var(--soft);border-radius:6px}.restore{display:inline-block}code{overflow-wrap:anywhere}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:650px){.panel{padding:12px}.summary{gap:15px}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.summary{display:flex;gap:32px;flex-wrap:wrap}.summary span{display:block;color:var(--muted);font-size:12px}.summary strong{font-size:18px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:580px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:middle}th{color:var(--muted);background:var(--soft);font-size:12px}td small{display:block;color:var(--muted)}select,input,button,.button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px}input[type=number]{width:100px}.retention-field{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.retention-field input[type=number]{width:90px}.threshold-field{display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap}.threshold-field input::placeholder{color:var(--muted);opacity:1}select{width:145px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}.warning{color:var(--alert)}.locked{color:var(--muted);padding:12px;background:var(--soft);border-radius:6px}.restore{display:inline-block}code{overflow-wrap:anywhere}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:650px){.panel{padding:12px}.summary{gap:15px}}
 .notice{margin:16px 0 0;padding:12px 14px;border-radius:6px;border:1px solid var(--blue);background:var(--soft)}.action-key{margin:14px 0 18px;padding:12px 14px;background:var(--soft);border-radius:6px}.action-key>summary{font-weight:700;cursor:pointer}.action-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin-top:12px}.action-grid strong{display:block}.action-grid p{margin:3px 0}.rule-info summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}.rule-info summary::-webkit-details-marker{display:none}.info-icon{display:inline-grid;place-items:center;flex:0 0 18px;height:18px;border:1px solid var(--blue);border-radius:50%;color:var(--blue);font-size:12px;font-weight:700}.rule-info p{max-width:420px;margin:8px 0;color:var(--muted)}.baseline{white-space:nowrap;color:var(--muted)}summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:850px){.action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.action-grid{grid-template-columns:1fr}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.SettingsHeader(html, registrationPath, theme);
@@ -231,9 +273,10 @@ public static class PolicyPage
     }
 
     private static string Render(DetectorPolicyRevision current, IReadOnlyList<DetectorPolicyRevision> history,
-        string token, SpamDetector detector, bool demo, string? registrationPath, string theme, string? notice = null)
+        string token, SpamDetector detector, bool demo, string? registrationPath, string theme, string? notice = null, string? retentionPanel = null)
     {
         var html = Start(current, detector, demo, registrationPath, theme);
+        if (retentionPanel != null) html.Append(retentionPanel);
         if (notice != null) html.Append("<p role=\"status\" class=\"notice\">").Append(E(notice)).Append("</p>");
         html.Append("<section class=\"panel\"><h2>Detection rules</h2><form method=\"post\">")
             .Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)))

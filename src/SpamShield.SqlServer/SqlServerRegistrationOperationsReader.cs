@@ -16,11 +16,12 @@ public sealed class SqlServerRegistrationOperationsReader
     private readonly Func<DbConnection>? _storageReader;
     private readonly string _deployment, _scope;
     private readonly int _detailDays, _analyticsMonths, _alertThreshold, _timeout;
+    private readonly bool _useSavedRetentionSettings;
 
     public SqlServerRegistrationOperationsReader(SqlServerRegistrationReporting reporting,
         Func<DbConnection> reader, string deploymentId, string trustedScope,
-        int detailDays = 30, int analyticsMonths = 13, int alertThreshold = 100,
-        int commandTimeoutSeconds = 5, Func<DbConnection>? storageReader = null)
+        int detailDays = 30, int analyticsMonths = 0, int alertThreshold = 100,
+        int commandTimeoutSeconds = 5, Func<DbConnection>? storageReader = null, bool useSavedRetentionSettings = false)
     {
         _reporting = reporting ?? throw new ArgumentNullException(nameof(reporting));
         _reader = reader ?? throw new ArgumentNullException(nameof(reader));
@@ -35,6 +36,7 @@ public sealed class SqlServerRegistrationOperationsReader
             throw new ArgumentOutOfRangeException(nameof(commandTimeoutSeconds));
         _deployment = deploymentId; _scope = trustedScope; _detailDays = detailDays; _analyticsMonths = analyticsMonths;
         _alertThreshold = alertThreshold; _timeout = commandTimeoutSeconds; _storageReader = storageReader;
+        _useSavedRetentionSettings = useSavedRetentionSettings;
     }
 
     public async Task<RegistrationOperationsSnapshot> ReadAsync(CancellationToken cancellationToken = default)
@@ -77,21 +79,26 @@ GROUP BY HourUtc, Outcome;");
         var retention = await ReadSection(_reader, async (connection, ct) =>
         {
             // Same database clock, cutoffs and deployment filters as the explicit maintenance procedure.
-            using var command = Command(connection, @"
+            using var command = Command(connection, (_useSavedRetentionSettings ? @"
+SELECT @days=DetailRetentionDays, @months=AnalyticsRetentionMonths
+FROM dbo.SpamShieldReportingRetentionSetting WHERE DeploymentId=@deployment;
+IF @@ROWCOUNT<>1 THROW 50028, 'Managed retention has not been provisioned.', 1;
+" : "") + @"
 DECLARE @now datetime2(7)=SYSUTCDATETIME();
 DECLARE @detail datetime2(7)=DATEADD(day,-@days,@now);
-DECLARE @analytics datetime2(7)=DATEADD(month,-@months,@now);
+DECLARE @analytics datetime2(7)=CASE WHEN @months=0 THEN NULL ELSE DATEADD(month,-@months,@now) END;
 IF @analytics>@detail THROW 50026, 'Analytics retention must cover details.', 1;
 SELECT
 CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId=@deployment AND EventUtc<@detail) THEN 1 ELSE 0 END AS bit),
 CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId=@deployment AND HourUtc<@analytics) THEN 1 ELSE 0 END AS bit),
-CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId=@deployment AND HourUtc<@analytics) THEN 1 ELSE 0 END AS bit);");
+CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId=@deployment AND HourUtc<@analytics) THEN 1 ELSE 0 END AS bit),
+@days, @months;");
             Add(command, "@deployment", DbType.AnsiString, _deployment, 64);
             Add(command, "@days", DbType.Int32, _detailDays);
             Add(command, "@months", DbType.Int32, _analyticsMonths);
             using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
             if (!await rows.ReadAsync(ct).ConfigureAwait(false)) throw new InvalidOperationException("Missing retention result.");
-            return new ReportingRetentionStatus(_detailDays, _analyticsMonths, rows.GetBoolean(0), rows.GetBoolean(1), rows.GetBoolean(2));
+            return new ReportingRetentionStatus(rows.GetInt32(3), rows.GetInt32(4), rows.GetBoolean(0), rows.GetBoolean(1), rows.GetBoolean(2));
         }, cancellationToken).ConfigureAwait(false);
 
         var storage = _storageReader == null ? null : await ReadSection(_storageReader, async (connection, ct) =>

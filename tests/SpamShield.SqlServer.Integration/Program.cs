@@ -306,7 +306,9 @@ WHERE DeploymentId IN ('export-test','export-other') AND HasDetail=1;");
     // Retention is explicitly installed and invoked only in this disposable database.
     string maintenance = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "registration-reporting-maintenance.sql"));
     await Execute(maintenance);
+    await Execute("INSERT dbo.SpamShieldReportingRetentionSetting (DeploymentId,AnalyticsRetentionMonths) VALUES ('existing-finite-retention',13);");
     await Execute(maintenance);
+    await Execute("IF NOT EXISTS (SELECT 1 FROM dbo.SpamShieldReportingRetentionSetting WHERE DeploymentId='existing-finite-retention' AND AnalyticsRetentionMonths=13) THROW 50035, 'Existing chart retention was changed by migration.', 1;");
     await Execute(@"CREATE USER [SpamShieldMaintenanceProbe] WITHOUT LOGIN;
 ALTER ROLE [SpamShieldReportingMaintenance] ADD MEMBER [SpamShieldMaintenanceProbe];
 DECLARE @now datetime2(7) = SYSUTCDATETIME();
@@ -332,7 +334,7 @@ WHERE DeploymentId IN ('retention-test','retention-other');");
     await using var disabledReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions(),
         _ => null, SqlClientFactory.Instance);
     var retentionOps = new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "retention-test", "tenant-a",
-        storageReader: Connect);
+        analyticsMonths: 13, storageReader: Connect);
     var beforeCleanup = await retentionOps.ReadAsync();
     Require(beforeCleanup.Connection == ReportingConnectionHealth.Disabled && beforeCleanup.Delivery == null &&
         beforeCleanup.Retention is { ExpiredEvents: true, ExpiredHours: true, ExpiredReasons: true } &&
@@ -359,7 +361,7 @@ IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldPruneRegistrationReporting','OBJECT',
  OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','DELETE'),0) <> 0
  OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','SELECT'),0) <> 0
     THROW 50028, 'Incorrect maintenance privileges.', 1;
-EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test';
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @AnalyticsRetentionMonths=13;
 REVERT;
 IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test') <> 3
  OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='retention-test') <> 3
@@ -378,15 +380,15 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='ret
     }
     catch (SqlException ex) when (ex.Number == 50026) { }
     await Execute(@"EXECUTE AS USER = 'SpamShieldMaintenanceProbe';
-EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @BatchSize=1, @MaxBatchesPerTable=1, @DryRun=0;
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @AnalyticsRetentionMonths=13, @BatchSize=1, @MaxBatchesPerTable=1, @DryRun=0;
 REVERT;
 IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test') <> 2
  OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationFinding WHERE DeploymentId='retention-test') <> 2
  OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='retention-test') <> 5
  OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='retention-test') <> 5
     THROW 50030, 'Bounded retention or independent rollups failed.', 1;
-EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @DryRun=0;
-EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @DryRun=0;
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @AnalyticsRetentionMonths=13, @DryRun=0;
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-test', @AnalyticsRetentionMonths=13, @DryRun=0;
 IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test') <> 1
  OR NOT EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-test' AND AttemptId='00000000-0000-0000-0000-000000000003')
  OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationFinding WHERE DeploymentId='retention-test') <> 1
@@ -420,6 +422,123 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='ret
         maxHistory.Hours.Sum(h => h.Attempts) == 5 && maxHistory.MatchingDetails == 1,
         "Max reporting lost retained history or exposed another deployment.");
     Console.WriteLine("SQL reporting maintenance, least privilege, bounded expiry and stale replay checks passed.");
+
+    // Managed retention is explicitly provisioned, with a distinct settings-only role.
+    await Execute(@"CREATE USER [SpamShieldRetentionAdminProbe] WITHOUT LOGIN;
+ALTER ROLE [SpamShieldReportingRetentionAdmin] ADD MEMBER [SpamShieldRetentionAdminProbe];
+INSERT INTO dbo.SpamShieldReportingRetentionSetting (DeploymentId) VALUES ('managed-retention');
+INSERT INTO dbo.SpamShieldRegistrationEvent
+    (DeploymentId,Scope,AttemptId,EventUtc,SchemaVersion,PolicyVersion,Outcome,VerificationAdmission,Completion,HasDetail,RepresentedAttempts)
+VALUES ('managed-retention','tenant-a','00000000-0000-0000-0000-000000000001',DATEADD(day,-40,SYSUTCDATETIME()),1,0,'Blocked','NotAttempted','Unknown',1,1),
+       ('managed-retention','tenant-b','00000000-0000-0000-0000-000000000002',DATEADD(day,-29,SYSUTCDATETIME()),1,0,'Blocked','NotAttempted','Unknown',1,1);
+DECLARE @hour datetime2(7)=DATEADD(hour,DATEDIFF(hour,'20000101',SYSUTCDATETIME()),'20000101');
+INSERT INTO dbo.SpamShieldRegistrationHourly (DeploymentId,Scope,HourUtc,Outcome,Recommendation,AttemptCount)
+VALUES ('managed-retention','tenant-a',DATEADD(day,-40,@hour),'Blocked','Reject',1),
+       ('managed-retention','tenant-a',DATEADD(year,-7,@hour),'Blocked','Reject',4),
+       ('managed-retention','tenant-b',DATEADD(year,-8,@hour),'Blocked','Reject',99);
+INSERT INTO dbo.SpamShieldRegistrationReasonHourly (DeploymentId,Scope,HourUtc,Outcome,Reason,AttemptCount)
+VALUES ('managed-retention','tenant-a',DATEADD(year,-7,@hour),'Blocked','DisposableEmailDomain',4);
+EXECUTE AS USER = 'SpamShieldRetentionAdminProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldSaveReportingRetention','OBJECT','EXECUTE'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldPruneRegistrationReporting','OBJECT','EXECUTE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldReportingRetentionSetting','OBJECT','UPDATE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','DELETE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldRegistrationEvent','OBJECT','SELECT'),0) <> 0
+    THROW 50035, 'Retention administrator received excessive privileges.', 1;
+EXEC dbo.SpamShieldSaveReportingRetention @DeploymentId='managed-retention', @ExpectedRevision=1,
+    @DetailRetentionDays=60, @ConfirmShortening=0, @Actor='admin-role-test';
+REVERT;
+EXECUTE AS USER = 'SpamShieldWriterProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldSaveReportingRetention','OBJECT','EXECUTE'),0) <> 0
+    THROW 50035, 'Writer can alter retention settings.', 1;
+REVERT;
+EXECUTE AS USER = 'SpamShieldMaintenanceProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldSaveReportingRetention','OBJECT','EXECUTE'),0) <> 0
+    THROW 50035, 'Maintenance role can alter retention settings.', 1;
+REVERT;");
+    var managedStore = new SqlServerReportingRetentionSettingsStore(Connect, "managed-retention");
+    var managed = await managedStore.ReadAsync();
+    Require(managed is { DetailDays: 60, Version: 2, AnalyticsMonths: 0 }, "Managed settings were not persisted.");
+    Require(await managedStore.TrySaveAsync(1, 30, true, "admin") == null, "Stale retention revision was accepted.");
+    Require(await managedStore.TrySaveAsync(2, 30, false, "admin") == null, "Unconfirmed shortening was accepted.");
+    // A separate cleanup session holding the deployment lock must prevent a
+    // settings save until it finishes. This makes the ordering test deterministic.
+    using (var lockConnection = Connect())
+    {
+        await lockConnection.OpenAsync();
+        using var hold = lockConnection.CreateCommand();
+        hold.CommandText = @"DECLARE @r int;
+EXEC @r=sys.sp_getapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+    @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=2000, @DbPrincipal='public';
+IF @r<0 THROW 50035, 'Could not obtain test lock.', 1;";
+        await hold.ExecuteNonQueryAsync();
+        try
+        {
+            try
+            {
+                await managedStore.TrySaveAsync(2, 30, true, "admin");
+                throw new InvalidOperationException("Settings save bypassed active cleanup lock.");
+            }
+            catch (SqlException ex) when (ex.Number == 50027) { }
+        }
+        finally
+        {
+            hold.CommandText = @"EXEC sys.sp_releaseapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+    @LockOwner='Session', @DbPrincipal='public';";
+            await hold.ExecuteNonQueryAsync();
+        }
+    }
+    Require((await managedStore.ReadAsync()).DetailDays == 60, "Busy save changed settings.");
+    var missingManaged = await new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "retention-other", "tenant-a",
+        useSavedRetentionSettings: true).ReadAsync();
+    Require(missingManaged.Retention == null, "Missing managed settings were reported as a default.");
+
+    var managedOperations = new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "managed-retention", "tenant-a",
+        useSavedRetentionSettings: true);
+    Require((await managedOperations.ReadAsync()).Retention is { DetailDays: 60, HasBacklog: false },
+        "Operations did not use the saved retention interval.");
+    try
+    {
+        await Execute("EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='managed-retention', @DryRun=0;");
+        throw new InvalidOperationException("Legacy cleanup bypassed managed retention.");
+    }
+    catch (SqlException ex) when (ex.Number == 50028) { }
+    try
+    {
+        await Execute("EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='retention-other', @UseSavedSettings=1, @DryRun=0;");
+        throw new InvalidOperationException("Unprovisioned managed cleanup fell back to a default.");
+    }
+    catch (SqlException ex) when (ex.Number == 50028) { }
+    await Execute(@"EXECUTE AS USER = 'SpamShieldMaintenanceProbe';
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='managed-retention', @UseSavedSettings=1, @DryRun=0;
+REVERT;
+IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='managed-retention') <> 2
+    THROW 50035, 'Managed cleanup deleted records inside the saved 60-day window.', 1;");
+    Require((await managedStore.TrySaveAsync(2, 30, true, "admin")) is { DetailDays: 30, Version: 3 }, "Confirmed settings update failed.");
+    Require((await managedOperations.ReadAsync()).Retention is { DetailDays: 30, ExpiredEvents: true },
+        "Operations did not reflect the new cutoff.");
+    await Execute(@"IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='managed-retention') <> 2
+    THROW 50035, 'Saving settings deleted a registration.', 1;
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='managed-retention', @UseSavedSettings=1;
+IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='managed-retention') <> 2
+    THROW 50035, 'Managed dry run deleted a registration.', 1;
+EXECUTE AS USER = 'SpamShieldMaintenanceProbe';
+EXEC dbo.SpamShieldPruneRegistrationReporting @DeploymentId='managed-retention', @UseSavedSettings=1, @DryRun=0;
+REVERT;
+IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='managed-retention') <> 1
+ OR NOT EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='managed-retention' AND Scope='tenant-b')
+ OR (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='retention-other') <> 1
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='managed-retention') <> 104
+ OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='managed-retention') <> 4
+    THROW 50035, 'Managed retention deleted fresh/foreign records or erased retained chart history.', 1;");
+    var allTimeQuery = new RegistrationReportQuery(RegistrationReportQuery.EarliestReportingHour, maxEnd, allRetained: true);
+    var allTimeHistory = await new SqlServerRegistrationReportReader(Connect, "managed-retention", "tenant-a").ReadAsync(allTimeQuery);
+    Require(allTimeHistory.EffectiveFrom < maxEnd.AddYears(-6) && allTimeHistory.Hours.Sum(h => h.Attempts) == 5,
+        "All time excluded old chart totals or included another scope.");
+    Require(allTimeQuery.ResolveRetainedRange(allTimeHistory.EffectiveFrom).EffectiveInterval == RegistrationReportInterval.Yearly,
+        "Long all-time chart did not group by year.");
+    Console.WriteLine("SQL managed retention: least privilege, persisted revisions, managed-only scheduling, dry run, and retained chart counts passed.");
+
 
     await SqlServerSmokeProbe.RunAsync(Connect, "test-snapshot");
     await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);

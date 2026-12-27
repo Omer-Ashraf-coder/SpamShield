@@ -39,7 +39,7 @@ public sealed class ReportingRetentionStatus
     public bool HasBacklog => ExpiredEvents || ExpiredHours || ExpiredReasons;
     public ReportingRetentionStatus(int detailDays, int analyticsMonths, bool expiredEvents, bool expiredHours, bool expiredReasons)
     {
-        if (detailDays < 30 || detailDays > 365 || analyticsMonths < 2 || analyticsMonths > 60)
+        if (detailDays < 30 || detailDays > 365 || (analyticsMonths != 0 && (analyticsMonths < 2 || analyticsMonths > 60)))
             throw new ArgumentOutOfRangeException(nameof(detailDays));
         DetailDays = detailDays; AnalyticsMonths = analyticsMonths;
         ExpiredEvents = expiredEvents; ExpiredHours = expiredHours; ExpiredReasons = expiredReasons;

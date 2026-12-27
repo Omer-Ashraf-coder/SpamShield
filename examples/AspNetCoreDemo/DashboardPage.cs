@@ -235,7 +235,7 @@ public static class DashboardPage
             {
                 "24h" => end.AddHours(-24), "7d" => end.AddDays(-7), "30d" => end.AddDays(-30),
                 "90d" => end.AddDays(-90), "1y" => end.AddYears(-1),
-                "max" => end.AddMonths(-RegistrationReportQuery.MaxAnalyticsMonths),
+                "max" => RegistrationReportQuery.EarliestReportingHour,
                 _ => throw new ArgumentException("Invalid date preset.")
             };
         }
@@ -396,8 +396,8 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
         html.Append("</div></header><main><div class=\"heading\"><div><h1>Registration activity</h1><p class=\"period\">")
             .Append(E(report.Source)).Append(" · ").Append(E(tz.Label)).Append(" · ").Append(E(TimeText(query.From)))
             .Append(" to ").Append(E(TimeText(query.Until)));
-        if (maxRequested) html.Append(" · Max retained (up to 60 months)");
-        html.Append("</p></div><a class=\"button\" href=\"").Append(Link(query.Outcome, query.Offset, theme)).Append("\">Refresh</a></div>");
+        if (maxRequested) html.Append(" · All time (available history)");
+        html.Append("</p></div><a class=\"button\" href=\"").Append(Link(query.Outcome, query.Offset, theme, preset: maxRequested ? "max" : null)).Append("\">Refresh</a></div>");
         html.Append("<section class=\"metrics\" aria-label=\"Selected period totals\">");
         Metric(null, "All attempts", Sum(totals.Values), "neutral");
         foreach (var outcome in Enum.GetValues<RegistrationOutcome>())
@@ -408,7 +408,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
         foreach (var o in Enum.GetValues<RegistrationOutcome>())
             html.Append("<span class=\"").Append(StatusClass(o)).Append("\">").Append(Label(o)).Append("</span>");
         html.Append("</div></div><div class=\"range-controls\" aria-label=\"Date range presets\">");
-        foreach (var preset in new[] { ("24h", "24H"), ("7d", "7D"), ("30d", "30D"), ("90d", "90D"), ("1y", "1Y"), ("max", "Max") })
+        foreach (var preset in new[] { ("24h", "24H"), ("7d", "7D"), ("30d", "30D"), ("90d", "90D"), ("1y", "1Y"), ("max", "All time") })
             html.Append("<a class=\"button\" href=\"").Append(Link(query.Outcome, 0, theme, preset: preset.Item1)).Append("\">")
                 .Append(preset.Item2).Append("</a>");
         html.Append("<form class=\"chart-options\" method=\"get\">");
