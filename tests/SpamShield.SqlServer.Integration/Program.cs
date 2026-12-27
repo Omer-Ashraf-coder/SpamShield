@@ -345,10 +345,14 @@ DECLARE @hour datetime2(7)=DATEADD(hour,DATEDIFF(hour,@base,SYSUTCDATETIME())-2,
 INSERT INTO dbo.SpamShieldRegistrationHourly (DeploymentId,Scope,HourUtc,Outcome,Recommendation,AttemptCount)
 VALUES ('operations-test','tenant-a',@hour,'RateLimited','Reject',7),
        ('operations-test','tenant-b',@hour,'RateLimited','Reject',999),
-       ('operations-other','tenant-a',@hour,'RateLimited','Reject',999);");
+       ('operations-other','tenant-a',@hour,'RateLimited','Reject',999);
+INSERT INTO dbo.SpamShieldRegistrationReasonHourly (DeploymentId,Scope,HourUtc,Outcome,Reason,AttemptCount)
+VALUES ('operations-test','tenant-a',@hour,'RateLimited','HistoryCapacityReached',3),
+       ('operations-test','tenant-b',@hour,'RateLimited','HistoryCapacityReached',999),
+       ('operations-other','tenant-a',@hour,'RateLimited','HistoryCapacityReached',999);");
     var activeOps = await new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "operations-test", "tenant-a")
         .ReadAsync();
-    Require(activeOps.Activity?.Total == 7 && activeOps.Storage == null && !activeOps.StorageRequested,
+    Require(activeOps.Activity is { Total: 7, VelocityCapacityAttempts: 3 } && activeOps.Storage == null && !activeOps.StorageRequested,
         "Registration operations reported activity outside its trusted scope or invented storage data.");
     // The application writer cannot run or impersonate maintenance. The dedicated
     // role can execute only the procedure, not issue arbitrary deletes or read state.

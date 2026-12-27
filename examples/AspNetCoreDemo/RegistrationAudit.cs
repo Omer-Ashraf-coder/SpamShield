@@ -43,6 +43,7 @@ public sealed class RegistrationAudit : IRegistrationReportExportReader
         .ToDictionary(outcome => outcome, _ => 0L);
     // Independent seven-day rolling hourly counts survive detail eviction.
     private readonly Dictionary<(DateTimeOffset Hour, RegistrationOutcome Outcome), long> _hours = new();
+    private readonly Dictionary<DateTimeOffset, long> _velocityCapacityHours = new();
     private readonly int _capacity;
     private readonly bool _includeContactDetails;
     private readonly TimeSpan _retention;
@@ -92,6 +93,11 @@ public sealed class RegistrationAudit : IRegistrationReportExportReader
             var hourKey = (RegistrationReportQuery.Hour(now), ReportOutcome(outcome));
             _hours.TryGetValue(hourKey, out long count);
             if (count < long.MaxValue) _hours[hourKey] = count + 1;
+            if (detection?.Findings.Any(f => f.Code == ReasonCode.HistoryCapacityReached) == true)
+            {
+                _velocityCapacityHours.TryGetValue(hourKey.Item1, out long capacityCount);
+                if (capacityCount < long.MaxValue) _velocityCapacityHours[hourKey.Item1] = capacityCount + 1;
+            }
             Guid id = attemptId ?? Guid.NewGuid();
             if (_sink != null)
             {
@@ -148,9 +154,14 @@ public sealed class RegistrationAudit : IRegistrationReportExportReader
         {
             var now = Now();
             Prune(now);
+            var until = RegistrationReportQuery.Hour(now);
+            long capacityCount = 0;
+            foreach (var entry in _velocityCapacityHours)
+                if (entry.Key >= until.AddHours(-24) && entry.Key <= until)
+                    capacityCount = capacityCount > long.MaxValue - entry.Value ? long.MaxValue : capacityCount + entry.Value;
             return new RegistrationOperationsSnapshot(now, ReportingConnectionHealth.LocalMemory,
                 activity: new RegistrationOperationsActivity(now,
-                    _hours.Select(kv => new RegistrationReportHour(kv.Key.Hour, kv.Key.Outcome, kv.Value))),
+                    _hours.Select(kv => new RegistrationReportHour(kv.Key.Hour, kv.Key.Outcome, kv.Value)), 100, capacityCount),
                 localEvictedDetails: _evicted, localCaptureFailures: CaptureFailures);
         }
     }
@@ -252,6 +263,7 @@ public sealed class RegistrationAudit : IRegistrationReportExportReader
         if (_lastHourPruned < oldest)
         {
             foreach (var key in _hours.Keys.Where(k => k.Hour < oldest).ToArray()) _hours.Remove(key);
+            foreach (var key in _velocityCapacityHours.Keys.Where(k => k < oldest).ToArray()) _velocityCapacityHours.Remove(key);
             _lastHourPruned = oldest;
         }
         foreach (var queue in _recent.Values)

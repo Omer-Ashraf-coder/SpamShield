@@ -109,4 +109,21 @@ public sealed class RegistrationAuditTests
         Assert.Equal(20, snapshot.Counts[AuditOutcome.RateLimited]);
         Assert.Equal(2, snapshot.Recent.Count(e => e.Outcome == AuditOutcome.RateLimited));
     }
+
+    [Fact]
+    public void CapacityWarningIncludesCurrentHourAndSurvivesDetailEviction()
+    {
+        var now = new DateTimeOffset(2026, 12, 27, 3, 5, 0, TimeSpan.Zero);
+        var audit = new RegistrationAudit(1, clock: () => now);
+        var detector = new SpamDetector(new ShieldOptions { MaxTrackedIps = 1 }, clock: () => now);
+        var first = new RegistrationContext("u@example.org", trustedClientIp: System.Net.IPAddress.Parse("192.0.2.1"));
+        var other = new RegistrationContext("u@example.org", trustedClientIp: System.Net.IPAddress.Parse("198.51.100.1"));
+        detector.Analyze(first);
+        var result = detector.Analyze(other);
+        audit.Record(AuditOutcome.Admitted, other, result);
+        audit.Record(AuditOutcome.Admitted, first, detector.Analyze(first));
+        Assert.Equal(1L, audit.ReadOperations().Activity!.VelocityCapacityAttempts);
+        now = now.AddHours(25);
+        Assert.Equal(0L, audit.ReadOperations().Activity!.VelocityCapacityAttempts);
+    }
 }

@@ -455,10 +455,12 @@ try
         {
             new RegistrationReportHour(sampleHour.AddHours(-2), RegistrationOutcome.Blocked, 100),
             new RegistrationReportHour(sampleHour.AddHours(-1), RegistrationOutcome.RateLimited, 120)
-        })), "/staff-test/operations", "/staff-test/reporting", "dark", false);
+        }, 100, 12)), "/staff-test/operations", "/staff-test/reporting", "dark", false);
     if (!alertPreview.Contains("Dec 27, 2026 02:00 to 03:00 UTC", StringComparison.Ordinal) ||
         !alertPreview.Contains("Dec 27, 2026 01:00 to 02:00 UTC", StringComparison.Ordinal) ||
         !alertPreview.Contains("Alerts in the last 24 hours (2)", StringComparison.Ordinal) ||
+        !alertPreview.Contains("Activity tracking is under pressure", StringComparison.Ordinal) ||
+        !alertPreview.Contains("12 reported attempts", StringComparison.Ordinal) ||
         !alertPreview.Contains("&#128295;", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations alert timestamps, history or icon are missing.");
     string oversizedExportPage = DashboardPage.Render(new RegistrationReportPage(
