@@ -13,6 +13,7 @@ public sealed record AuditEntry(DateTimeOffset Time, AuditOutcome Outcome, strin
 {
     public Guid AttemptId { get; init; }
     public string? Mode { get; init; }
+    public long PolicyVersion { get; init; }
     public string? DetectorDecision { get; init; }
     public string VerificationAdmission { get; init; } = "NotAttempted";
     public string? BudgetDimension { get; init; }
@@ -116,6 +117,7 @@ public sealed class RegistrationAudit : IRegistrationReportReader
                 detection?.RiskScore, detection?.Recommendation, reason)
             {
                 AttemptId = id, Mode = detection?.Mode.ToString(), DetectorDecision = detection?.Decision.ToString(),
+                PolicyVersion = detection?.PolicyVersion ?? 0,
                 VerificationAdmission = verificationAdmission.ToString(),
                 BudgetDimension = budgetDimension != null && budgetDimension.Length <= 64 &&
                     budgetDimension.All(c => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') ? budgetDimension : null,
@@ -165,7 +167,7 @@ public sealed class RegistrationAudit : IRegistrationReportReader
             .OrderByDescending(e => e.Time).ThenBy(e => e.AttemptId).ToArray();
         var rows = matches.Skip(query.Offset).Take(query.PageSize).Select(e => new RegistrationReportRow(e.AttemptId, e.Time, ReportOutcome(e.Outcome),
             e.Email, e.Phone, e.Cell, e.RiskScore, e.Recommendation?.ToString(), e.DetectorDecision, e.Mode,
-            e.VerificationAdmission, "Unknown", e.BudgetDimension, 0, e.Findings));
+            e.VerificationAdmission, "Unknown", e.BudgetDimension, e.PolicyVersion, e.Findings));
         var hours = snapshot.Hours.Where(h => h.Hour >= query.From && h.Hour < query.Until)
             .GroupBy(h => (Bucket: RegistrationReportQuery.BucketStart(h.Hour, query.EffectiveInterval), h.Outcome))
             .Select(g => new RegistrationReportHour(g.Key.Bucket, g.Key.Outcome,

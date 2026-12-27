@@ -13,6 +13,7 @@ using SpamShield.Verification;
 using SpamShield.SendGrid;
 using SpamShield.Dashboard;
 using SpamShield.Events;
+using SpamShield.Policies;
 
 // Loopback-only teaching example. No real email, accounts, credentials or proxy trust.
 bool selfTest = args.Contains("--self-test", StringComparer.Ordinal);
@@ -60,6 +61,9 @@ builder.Services.AddSingleton(new VerificationGuard(new VerificationGuardOptions
     OnStorageFailure = d => Console.Error.WriteLine($"Storage unavailable: {d.Operation}/{d.Kind}")
 }));
 builder.Services.AddSingleton<FakeMailSender>();
+builder.Services.AddAntiforgery(options => options.Cookie.SameSite = SameSiteMode.Strict);
+var policies = await DetectorPolicyManager.LoadAsync(new InMemoryDetectorPolicyStore("example-staging"));
+builder.Services.AddSingleton(policies);
 if (selfTest)
 {
     // Exercise the protected mapping with real cookie authentication on the ephemeral test
@@ -77,8 +81,11 @@ if (selfTest)
             return Task.CompletedTask;
         };
     });
-    builder.Services.AddAuthorization(options => options.AddPolicy("DashboardStaffTest",
-        policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationSecurityAdmin")));
+    builder.Services.AddAuthorization(options =>
+    {
+        options.AddPolicy("DashboardStaffTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationSecurityAdmin"));
+        options.AddPolicy("PolicyAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationPolicyAdmin"));
+    });
 }
 var app = builder.Build();
 // Reject non-loopback Host names to reduce DNS-rebinding risk for the local preview.
@@ -94,17 +101,24 @@ app.Use(async (context, next) =>
 app.UseRateLimiter();
 // Synthetic loopback-only demo. Real deployments must use MapProtectedDashboard with
 // the host's authenticated, authorized staff policy. Do not expose this demo externally.
-app.MapGet("/spamshield", DashboardPage.RenderResponse);
+if (dashboardDemo && !selfTest)
+{
+    app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy"));
+    app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
+}
+else app.MapGet("/spamshield", DashboardPage.RenderResponse);
 if (selfTest)
 {
     app.UseAuthentication();
     app.UseAuthorization();
     app.MapProtectedDashboard("/staff-test/spamshield", "DashboardStaffTest");
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
-        app.Services.GetRequiredService<RegistrationAudit>());
+        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy");
+    app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
+        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting");
 }
 app.MapPost("/registration/verification", (RegistrationInput input, HttpContext context,
-    SpamDetector detector, VerificationGuard guard, FakeMailSender sender, RegistrationAudit audit) =>
+    SpamDetector detector, VerificationGuard guard, FakeMailSender sender, RegistrationAudit audit, DetectorPolicyManager policyManager) =>
 {
     // Demo only: allow synthetic recipients exclusively. Scope and source are server-owned.
     const string scope = "example-staging";
@@ -113,7 +127,7 @@ app.MapPost("/registration/verification", (RegistrationInput input, HttpContext 
     if (input.Email?.EndsWith("@example.org", StringComparison.OrdinalIgnoreCase) == true ||
         input.Email?.EndsWith("@disposable.example.org", StringComparison.OrdinalIgnoreCase) == true)
     {
-        var risk = detector.Analyze(registration);
+        var risk = detector.AnalyzeWithPolicy(registration, policyManager.Current);
         if (risk.Decision == SpamDecision.Reject)
             audit.Record(AuditOutcome.Rejected, registration, risk);
         else if (risk.Decision == SpamDecision.Review)
@@ -327,6 +341,119 @@ try
         await StaffStatus("RegistrationSecurityAdmin", "/staff-test/reporting?outcome=Rejected&export=registrations") != HttpStatusCode.OK)
         throw new InvalidOperationException("Staff dashboard role isolation failed.");
     Console.WriteLine("Protected dashboard: anonymous=401, ordinary user=403, staff=200.");
+    // Policy management has a different staff role; preview and publish both require CSRF tokens.
+    using var policyClient = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
+        { BaseAddress = new Uri(address) };
+    string AdminCookie(string role)
+    {
+        var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get("DashboardTest");
+        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, "synthetic-" + role),
+            new Claim(ClaimTypes.Role, role) }, "DashboardTest");
+        string value = options.TicketDataFormat.Protect(new AuthenticationTicket(new ClaimsPrincipal(identity),
+            new AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(2) }, "DashboardTest"));
+        return options.Cookie.Name + "=" + value;
+    }
+    async Task<HttpResponseMessage> PolicyRequest(HttpMethod method, string? role = null, string? antiCookie = null,
+        IEnumerable<KeyValuePair<string, string>>? form = null, string theme = "auto")
+    {
+        using var request = new HttpRequestMessage(method, "/staff-test/policy?theme=" + theme);
+        if (role != null) request.Headers.Add("Cookie", AdminCookie(role) + (antiCookie == null ? "" : "; " + antiCookie));
+        if (form != null) request.Content = new FormUrlEncodedContent(form);
+        return await policyClient.SendAsync(request);
+    }
+    string Field(string body, string name)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(body,
+            "name=\"" + System.Text.RegularExpressions.Regex.Escape(name) + "\" value=\"([^\"]*)\"");
+        return match.Success ? WebUtility.HtmlDecode(match.Groups[1].Value) ?? "" : throw new InvalidOperationException("Missing policy form field: " + name);
+    }
+    const string policyRole = "RegistrationPolicyAdmin";
+    using var reportingRequest = new HttpRequestMessage(HttpMethod.Get, "/staff-test/reporting?theme=dark");
+    reportingRequest.Headers.Add("Cookie", AdminCookie("RegistrationSecurityAdmin"));
+    using var themedReporting = await policyClient.SendAsync(reportingRequest);
+    string reportingBody = await themedReporting.Content.ReadAsStringAsync();
+    if (!themedReporting.IsSuccessStatusCode || !reportingBody.Contains("href=\"/staff-test/policy?theme=dark\"", StringComparison.Ordinal) ||
+        !reportingBody.Contains(">Settings</a>", StringComparison.Ordinal))
+        throw new InvalidOperationException("Settings navigation is missing.");
+    using var noPolicyAuth = await PolicyRequest(HttpMethod.Get);
+    using var readOnlyPolicyAuth = await PolicyRequest(HttpMethod.Get, "RegistrationSecurityAdmin");
+    using var noPolicyPost = await PolicyRequest(HttpMethod.Post, "Customer");
+    if (noPolicyAuth.StatusCode != HttpStatusCode.Unauthorized || readOnlyPolicyAuth.StatusCode != HttpStatusCode.Forbidden ||
+        noPolicyPost.StatusCode != HttpStatusCode.Forbidden) throw new InvalidOperationException("Policy authorization failed.");
+    using var editor = await PolicyRequest(HttpMethod.Get, policyRole, theme: "dark");
+    if (!editor.IsSuccessStatusCode) throw new InvalidOperationException("Policy editor unavailable.");
+    string editorBody = await editor.Content.ReadAsStringAsync();
+    if (!editorBody.Contains("Host default: 35", StringComparison.Ordinal) ||
+        !editorBody.Contains("Action key", StringComparison.Ordinal) ||
+        !editorBody.Contains("Default action &amp; points", StringComparison.Ordinal) ||
+        !editorBody.Contains("About this rule", StringComparison.Ordinal) ||
+        !editorBody.Contains("null MX record", StringComparison.Ordinal) ||
+        !editorBody.Contains("data-theme=\"dark\"", StringComparison.Ordinal) ||
+        !editorBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
+        !editorBody.Contains(">Review changes</button>", StringComparison.Ordinal))
+        throw new InvalidOperationException("Policy editor default values or explanations are missing.");
+    string antiCookie = editor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+    string antiforgeryName = "__RequestVerificationToken";
+    string token = Field(editorBody, antiforgeryName);
+    using var noCsrf = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie,
+        new[] { new KeyValuePair<string, string>("operation", "preview") });
+    if (noCsrf.StatusCode != HttpStatusCode.BadRequest || policies.Current.Version != 0)
+        throw new InvalidOperationException("Policy CSRF protection failed.");
+    var draftFields = new Dictionary<string, string>
+    {
+        [antiforgeryName] = token, ["operation"] = "preview", ["version"] = "0", ["threshold"] = ""
+    };
+    foreach (var reason in DetectorPolicy.EditableReasons)
+    {
+        draftFields["a" + (int)reason] = reason == ReasonCode.DisposableEmailDomain ? "Review" : "Default";
+        draftFields["s" + (int)reason] = "20";
+    }
+    var unchangedFields = new Dictionary<string, string>(draftFields)
+    {
+        ["a" + (int)ReasonCode.DisposableEmailDomain] = "Default"
+    };
+    using var unchanged = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, unchangedFields);
+    string unchangedBody = await unchanged.Content.ReadAsStringAsync();
+    if (!unchanged.IsSuccessStatusCode || policies.Current.Version != 0 ||
+        !unchangedBody.Contains("No changes to review", StringComparison.Ordinal))
+        throw new InvalidOperationException("Unchanged settings did not return a helpful message.");
+    using var preview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, draftFields, theme: "dark");
+    string previewBody = await preview.Content.ReadAsStringAsync();
+    if (!preview.IsSuccessStatusCode || policies.Current.Version != 0 ||
+        !previewBody.Contains("Related registration activity", StringComparison.Ordinal) ||
+        !previewBody.Contains("Nothing has changed yet", StringComparison.Ordinal))
+        throw new InvalidOperationException("Policy preview changed active state or failed.");
+    var confirm = new Dictionary<string, string>
+    {
+        [antiforgeryName] = Field(previewBody, antiforgeryName), ["operation"] = "publish",
+        ["preview"] = Field(previewBody, "preview"), ["confirm"] = "yes"
+    };
+    var unconfirmed = new Dictionary<string, string>(confirm);
+    unconfirmed.Remove("confirm");
+    using var notConfirmed = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, unconfirmed);
+    if (notConfirmed.StatusCode != HttpStatusCode.BadRequest || policies.Current.Version != 0)
+        throw new InvalidOperationException("Unconfirmed policy publication was accepted.");
+    using var applied = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm, theme: "dark");
+    if (applied.StatusCode != HttpStatusCode.Redirect || applied.Headers.Location?.OriginalString != "/staff-test/policy?theme=dark" || policies.Current.Version != 1 ||
+        policies.Current.Policy.Overrides[ReasonCode.DisposableEmailDomain].Action != RuleAction.Review)
+        throw new InvalidOperationException("Confirmed policy publication failed.");
+    using var stale = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm);
+    if (stale.StatusCode != HttpStatusCode.Conflict || policies.Current.Version != 1)
+        throw new InvalidOperationException("Stale policy preview was accepted.");
+    using var restore = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, new Dictionary<string, string>
+    {
+        [antiforgeryName] = token, ["operation"] = "restore", ["version"] = "1", ["target"] = "0"
+    });
+    string restoreBody = await restore.Content.ReadAsStringAsync();
+    if (!restore.IsSuccessStatusCode || policies.Current.Version != 1)
+        throw new InvalidOperationException("Restore preview failed.");
+    confirm[antiforgeryName] = Field(restoreBody, antiforgeryName);
+    confirm["preview"] = Field(restoreBody, "preview");
+    using var restored = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm);
+    if (restored.StatusCode != HttpStatusCode.Redirect || policies.Current.Version != 2 ||
+        policies.Current.RestoredFrom != 0 || policies.Current.Policy.Encode() != DetectorPolicy.Default.Encode())
+        throw new InvalidOperationException("Policy restore failed.");
+    Console.WriteLine("Policy admin: separate authorization, CSRF, preview, confirmed publish, stale conflict and rollback passed.");
     Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 6 withheld before endpoint-budget test, identical public responses.");
 }
 finally

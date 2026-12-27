@@ -5,6 +5,7 @@ using Microsoft.Data.SqlClient;
 using SpamShield.Examples;
 using SpamShield;
 using SpamShield.Events;
+using SpamShield.Policies;
 using SpamShield.SqlServer;
 using SpamShield.Verification;
 using SpamShield.Challenges;
@@ -57,6 +58,50 @@ VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('tes
        ('test-seal-indexed',1,0x),('test-seal-indexed',2,0x);";
         await rows.ExecuteNonQueryAsync();
     }
+
+    // Policy schema is separate and must be installed explicitly. No runtime DDL or customer data.
+    var policySchema = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "detector-policy-schema.sql"));
+    await Execute(policySchema);
+    await Execute(policySchema);
+    await Execute(@"CREATE USER [PolicyReaderProbe] WITHOUT LOGIN;
+CREATE USER [PolicyAdminProbe] WITHOUT LOGIN;
+ALTER ROLE [SpamShieldPolicyReader] ADD MEMBER [PolicyReaderProbe];
+ALTER ROLE [SpamShieldPolicyAdmin] ADD MEMBER [PolicyAdminProbe];
+EXECUTE AS USER = 'PolicyReaderProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldDetectorPolicy','OBJECT','SELECT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldDetectorPolicy','OBJECT','INSERT'),0) <> 0
+    THROW 50042, 'Policy reader privileges incorrect.', 1;
+REVERT;
+EXECUTE AS USER = 'PolicyAdminProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldDetectorPolicy','OBJECT','INSERT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldDetectorPolicy','OBJECT','UPDATE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldDetectorPolicy','OBJECT','DELETE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','SELECT'),0) <> 0
+    THROW 50043, 'Policy admin privileges incorrect.', 1;
+REVERT;");
+    var policyStore = new SqlServerDetectorPolicyStore(Connect, "policy-test", "tenant-a");
+    var policyManager = await DetectorPolicyManager.LoadAsync(policyStore);
+    var draftPolicy = new DetectorPolicy(40, new[] { new RuleOverride(ReasonCode.DisposableEmailDomain, RuleAction.Review, 20) });
+    var publishedPolicy = await policyManager.PublishAsync(0, draftPolicy, "synthetic-admin");
+    Require(publishedPolicy.Version == 1 && publishedPolicy.Policy.Encode() == draftPolicy.Encode(), "Policy publish failed.");
+    var reloadedPolicy = await DetectorPolicyManager.LoadAsync(new SqlServerDetectorPolicyStore(Connect, "policy-test", "tenant-a"));
+    Require(reloadedPolicy.Current.Version == 1 && reloadedPolicy.Current.Policy.Encode() == draftPolicy.Encode(), "Policy did not survive reload.");
+    try
+    {
+        await policyStore.PublishAsync(0, DetectorPolicy.Default, "stale-editor");
+        throw new InvalidOperationException("Stale policy publish succeeded.");
+    }
+    catch (PolicyConflictException) { }
+    Require((await new SqlServerDetectorPolicyStore(Connect, "policy-test", "tenant-b").ReadCurrentAsync()).Version == 0 &&
+        (await new SqlServerDetectorPolicyStore(Connect, "policy-other", "tenant-a").ReadCurrentAsync()).Version == 0,
+        "Policy leaked across deployment or tenant scope.");
+    var restoredPolicy = await reloadedPolicy.PublishAsync(1, DetectorPolicy.Default, "synthetic-admin", 0);
+    var policyHistory = await policyStore.ReadHistoryAsync();
+    Require(restoredPolicy.Version == 2 && restoredPolicy.RestoredFrom == 0 &&
+        policyHistory.Select(r => r.Version).SequenceEqual(new long[] { 2, 1, 0 }) &&
+        (await policyStore.ReadVersionAsync(1))?.Policy.Encode() == draftPolicy.Encode(),
+        "Policy rollback did not retain immutable history.");
+    Console.WriteLine("SQL policy persistence, least privilege, conflict, isolation and rollback checks passed.");
 
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "replay-schema.sql")));
     await Execute(@"INSERT INTO dbo.SpamShieldTurnstileReplayState (DeploymentId, LastUtcTicks, MaxClaims)
