@@ -19,6 +19,94 @@ IF OBJECT_ID(N'dbo.SpamShieldPruneRegistrationReporting') IS NOT NULL
 IF DATABASE_PRINCIPAL_ID(N'SpamShieldReportingMaintenance') IS NULL
     CREATE ROLE [SpamShieldReportingMaintenance] AUTHORIZATION [dbo];
 
+-- Optional managed retention: one small row per explicitly provisioned deployment.
+IF OBJECT_ID(N'dbo.SpamShieldReportingRetentionSetting') IS NOT NULL
+    AND OBJECT_ID(N'dbo.SpamShieldReportingRetentionSetting', N'U') IS NULL
+    THROW 50022, 'Retention settings object name is already in use.', 1;
+IF OBJECT_ID(N'dbo.SpamShieldSaveReportingRetention') IS NOT NULL
+    AND OBJECT_ID(N'dbo.SpamShieldSaveReportingRetention', N'P') IS NULL
+    THROW 50022, 'Retention settings procedure name is already in use.', 1;
+IF EXISTS (SELECT 1 FROM sys.database_principals
+    WHERE name = N'SpamShieldReportingRetentionAdmin' AND type <> 'R')
+    THROW 50021, 'Retention settings role name is already in use.', 1;
+IF DATABASE_PRINCIPAL_ID(N'SpamShieldReportingRetentionAdmin') IS NULL
+    CREATE ROLE [SpamShieldReportingRetentionAdmin] AUTHORIZATION [dbo];
+
+IF OBJECT_ID(N'dbo.SpamShieldReportingRetentionSetting', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SpamShieldReportingRetentionSetting (
+        DeploymentId varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL
+            CONSTRAINT PK_SpamShieldReportingRetentionSetting PRIMARY KEY,
+        Revision bigint NOT NULL CONSTRAINT DF_SpamShieldRetentionRevision DEFAULT 1,
+        DetailRetentionDays int NOT NULL CONSTRAINT DF_SpamShieldRetentionDays DEFAULT 30,
+        AnalyticsRetentionMonths int NOT NULL CONSTRAINT DF_SpamShieldRetentionMonths DEFAULT 13,
+        SavedUtc datetime2(7) NOT NULL CONSTRAINT DF_SpamShieldRetentionSavedUtc DEFAULT SYSUTCDATETIME(),
+        SavedBy nvarchar(128) NOT NULL CONSTRAINT DF_SpamShieldRetentionSavedBy DEFAULT N'dba',
+        CONSTRAINT CK_SpamShieldRetentionRevision CHECK (Revision >= 1),
+        CONSTRAINT CK_SpamShieldRetentionDays CHECK (DetailRetentionDays BETWEEN 30 AND 365),
+        CONSTRAINT CK_SpamShieldRetentionMonths CHECK (AnalyticsRetentionMonths BETWEEN 13 AND 60)
+    );
+END;
+
+-- The same per-deployment application lock is held by pruning. A save cannot
+-- succeed while a cleanup using prior settings is still running.
+EXEC(N'CREATE OR ALTER PROCEDURE dbo.SpamShieldSaveReportingRetention
+    @DeploymentId varchar(128),
+    @ExpectedRevision bigint,
+    @DetailRetentionDays int,
+    @ConfirmShortening bit,
+    @Actor nvarchar(4000)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @@TRANCOUNT <> 0 OR (@@OPTIONS & 2) = 2
+    BEGIN
+        RAISERROR(''Save retention without an outer or implicit transaction.'', 16, 1);
+        RETURN;
+    END;
+    SET XACT_ABORT ON;
+    IF @DeploymentId IS NULL OR LEN(@DeploymentId) NOT BETWEEN 1 AND 64
+        OR DATALENGTH(@DeploymentId) <> LEN(@DeploymentId)
+        OR @DeploymentId COLLATE Latin1_General_100_BIN2 LIKE ''%[^a-zA-Z0-9_-]%''
+        THROW 50024, ''Invalid reporting deployment ID.'', 1;
+    IF @ExpectedRevision IS NULL OR @ExpectedRevision < 1
+        OR @DetailRetentionDays IS NULL OR @DetailRetentionDays NOT BETWEEN 30 AND 365
+        OR @ConfirmShortening IS NULL OR @Actor IS NULL OR LEN(@Actor) NOT BETWEEN 1 AND 128
+        OR DATALENGTH(@Actor) > 256
+        THROW 50025, ''Invalid reporting retention settings.'', 1;
+    DECLARE @resource nvarchar(255) = N''SpamShield.Reporting.Retention.'' + @DeploymentId;
+    DECLARE @lockResult int;
+    DECLARE @result TABLE (Revision bigint, DetailRetentionDays int, AnalyticsRetentionMonths int,
+        SavedUtc datetime2(7), SavedBy nvarchar(128));
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        EXEC @lockResult = sys.sp_getapplock @Resource=@resource, @LockMode=''Exclusive'',
+            @LockOwner=''Transaction'', @LockTimeout=2000, @DbPrincipal=''public'';
+        IF @lockResult < 0 THROW 50027, ''Retention maintenance or settings update busy.'', 1;
+        UPDATE dbo.SpamShieldReportingRetentionSetting
+        SET Revision = Revision + CASE WHEN DetailRetentionDays <> @DetailRetentionDays THEN 1 ELSE 0 END,
+            SavedUtc = CASE WHEN DetailRetentionDays <> @DetailRetentionDays THEN SYSUTCDATETIME() ELSE SavedUtc END,
+            SavedBy = CASE WHEN DetailRetentionDays <> @DetailRetentionDays THEN @Actor ELSE SavedBy END,
+            DetailRetentionDays = @DetailRetentionDays
+        OUTPUT inserted.Revision, inserted.DetailRetentionDays, inserted.AnalyticsRetentionMonths,
+            inserted.SavedUtc, inserted.SavedBy INTO @result
+        WHERE DeploymentId = @DeploymentId AND Revision = @ExpectedRevision
+            AND (@ConfirmShortening = 1 OR @DetailRetentionDays >= DetailRetentionDays);
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+    -- Empty result means a stale revision, missing deployment, or unconfirmed reduction.
+    SELECT Revision, DetailRetentionDays, AnalyticsRetentionMonths, SavedUtc, SavedBy FROM @result;
+END;
+');
+GRANT SELECT ON OBJECT::dbo.SpamShieldReportingRetentionSetting TO [SpamShieldReportingRetentionAdmin];
+GRANT EXECUTE ON OBJECT::dbo.SpamShieldSaveReportingRetention TO [SpamShieldReportingRetentionAdmin];
+IF DATABASE_PRINCIPAL_ID(N'SpamShieldReportingReader') IS NOT NULL
+    GRANT SELECT ON OBJECT::dbo.SpamShieldReportingRetentionSetting TO [SpamShieldReportingReader];
+
 -- Deployment + time access paths keep scoped expiry checks and ordered deletes bounded.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.SpamShieldRegistrationEvent') AND name = N'IX_SpamShieldRegistrationEvent_DeploymentExpiry')
     CREATE INDEX IX_SpamShieldRegistrationEvent_DeploymentExpiry ON dbo.SpamShieldRegistrationEvent (DeploymentId, EventUtc);
@@ -33,7 +121,8 @@ EXEC(N'CREATE OR ALTER PROCEDURE dbo.SpamShieldPruneRegistrationReporting
     @AnalyticsRetentionMonths int = 13,
     @BatchSize int = 500,
     @MaxBatchesPerTable int = 20,
-    @DryRun bit = 1
+    @DryRun bit = 1,
+    @UseSavedSettings bit = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -53,8 +142,27 @@ BEGIN
         OR @AnalyticsRetentionMonths IS NULL OR @AnalyticsRetentionMonths NOT BETWEEN 2 AND 60
         OR @BatchSize IS NULL OR @BatchSize NOT BETWEEN 1 AND 1000
         OR @MaxBatchesPerTable IS NULL OR @MaxBatchesPerTable NOT BETWEEN 1 AND 50
-        OR @DryRun IS NULL
+        OR @DryRun IS NULL OR @UseSavedSettings IS NULL
         THROW 50025, ''Invalid reporting retention limits.'', 1;
+
+    DECLARE @resource nvarchar(255) = N''SpamShield.Reporting.Retention.'' + @DeploymentId;
+    DECLARE @lockResult int, @releaseResult int;
+    EXEC @lockResult = sys.sp_getapplock @Resource=@resource, @LockMode=''Exclusive'',
+        @LockOwner=''Session'', @LockTimeout=2000, @DbPrincipal=''public'';
+    IF @lockResult < 0 THROW 50027, ''Retention maintenance or settings update busy.'', 1;
+
+    BEGIN TRY
+    DECLARE @SavedDays int, @SavedMonths int;
+    SELECT @SavedDays=DetailRetentionDays, @SavedMonths=AnalyticsRetentionMonths
+        FROM dbo.SpamShieldReportingRetentionSetting WHERE DeploymentId=@DeploymentId;
+    IF @UseSavedSettings = 1
+    BEGIN
+        IF @SavedDays IS NULL THROW 50028, ''Managed retention has not been provisioned.'', 1;
+        SET @DetailRetentionDays=@SavedDays;
+        SET @AnalyticsRetentionMonths=@SavedMonths;
+    END
+    ELSE IF @SavedDays IS NOT NULL
+        THROW 50028, ''Use saved settings for this managed reporting deployment.'', 1;
 
     DECLARE @Now datetime2(7) = SYSUTCDATETIME();
     DECLARE @DetailCutoff datetime2(7) = DATEADD(day, -@DetailRetentionDays, @Now);
@@ -134,6 +242,12 @@ BEGIN
             WHERE DeploymentId = @Deployment AND HourUtc < @AnalyticsCutoff) THEN 1 ELSE 0 END AS bit) AS MoreExpiredHourly,
         CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationReasonHourly
             WHERE DeploymentId = @Deployment AND HourUtc < @AnalyticsCutoff) THEN 1 ELSE 0 END AS bit) AS MoreExpiredReasons;
+    END TRY
+    BEGIN CATCH
+        EXEC @releaseResult = sys.sp_releaseapplock @Resource=@resource, @LockOwner=''Session'', @DbPrincipal=''public'';
+        THROW;
+    END CATCH;
+    EXEC @releaseResult = sys.sp_releaseapplock @Resource=@resource, @LockOwner=''Session'', @DbPrincipal=''public'';
 END;
 ');
 GRANT EXECUTE ON OBJECT::dbo.SpamShieldPruneRegistrationReporting TO [SpamShieldReportingMaintenance];
