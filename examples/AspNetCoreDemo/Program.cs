@@ -280,6 +280,20 @@ try
             body.Contains("@example.org", StringComparison.Ordinal))
             throw new InvalidOperationException("Analytics CSV download failed.");
     }
+    using (var csv = await client.GetAsync("/spamshield?export=registrations&exportMode=count&exportCount=1"))
+    {
+        string body = await csv.Content.ReadAsStringAsync();
+        if (!csv.IsSuccessStatusCode || body.TrimEnd('\r', '\n').Split('\n').Length != 2)
+            throw new InvalidOperationException("Custom-size CSV download failed.");
+    }
+    using (var csv = await client.GetAsync("/spamshield?export=registrations&exportMode=page&outcome=Allowed&offset=1"))
+    {
+        string body = await csv.Content.ReadAsStringAsync();
+        if (!csv.IsSuccessStatusCode || body.TrimEnd('\r', '\n').Split('\n').Length != 2)
+            throw new InvalidOperationException("Current-page CSV download failed.");
+    }
+    using (var invalidExport = await client.GetAsync("/spamshield?export=registrations&exportMode=count&exportCount=0"))
+        if (invalidExport.StatusCode != HttpStatusCode.BadRequest) throw new InvalidOperationException("Invalid export count was accepted.");
     // The loopback source has used eight requests; exhaust its endpoint budget
     // without issuing real or synthetic mail, then require a generic 429.
     for (int i = 0; i < 22; i++)
@@ -384,6 +398,8 @@ try
         throw new InvalidOperationException("Settings navigation is missing.");
     if (!reportingBody.Contains("href=\"/staff-test/operations?theme=dark\"", StringComparison.Ordinal) ||
         !reportingBody.Contains("Export chart CSV", StringComparison.Ordinal) ||
+        !reportingBody.Contains("All matching records", StringComparison.Ordinal) ||
+        !reportingBody.Contains("Newest records", StringComparison.Ordinal) ||
         !reportingBody.Contains("How the risk score was calculated", StringComparison.Ordinal) ||
         !reportingBody.Contains("A score is not a percent chance of spam", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations navigation or recorded risk explanations are missing.");
@@ -431,6 +447,12 @@ try
     if (!oversizedExportPage.Contains("class=\"export-filtered\" disabled", StringComparison.Ordinal) ||
         !oversizedExportPage.Contains("Narrow your filters to 1,000 records or fewer to export.", StringComparison.Ordinal))
         throw new InvalidOperationException("Oversized detail export guidance is missing.");
+    string fullExportMenu = DashboardPage.Render(new RegistrationReportPage(Array.Empty<RegistrationReportRow>(),
+        Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), true, "Test", matchingDetails: 1001),
+        new RegistrationReportQuery(sampleHour.AddHours(-24), sampleHour), streamingExports: true);
+    if (!fullExportMenu.Contains("All matching records", StringComparison.Ordinal) ||
+        fullExportMenu.Contains("class=\"export-filtered\" disabled", StringComparison.Ordinal))
+        throw new InvalidOperationException("Streaming reader incorrectly shows the legacy export cap.");
     Console.WriteLine("Operations dashboard: dedicated staff role, no contact data, read-only route and no-store passed.");
     using var noPolicyAuth = await PolicyRequest(HttpMethod.Get);
     using var readOnlyPolicyAuth = await PolicyRequest(HttpMethod.Get, "RegistrationSecurityAdmin");

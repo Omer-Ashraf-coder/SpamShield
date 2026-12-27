@@ -48,20 +48,45 @@ public static class DashboardPage
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
         RegistrationReportQuery query;
         string export = http.Request.Query["export"].ToString();
+        string exportMode = http.Request.Query["exportMode"].ToString();
+        long? exportCount = null;
+        bool streaming = reader is IRegistrationReportExportReader;
         try
         {
             if (export != "" && export != "analytics" && export != "registrations") throw new ArgumentException("Invalid export.");
-            query = ParseQuery(http.Request.Query, DateTimeOffset.UtcNow, export == "registrations");
+            if (export == "registrations")
+            {
+                if (exportMode == "") exportMode = "all";
+                if (exportMode is not ("all" or "page" or "count")) throw new ArgumentException("Invalid export mode.");
+                if (exportMode == "count")
+                {
+                    if (!long.TryParse(http.Request.Query["exportCount"].ToString(), NumberStyles.None,
+                        CultureInfo.InvariantCulture, out long count) || count < 1)
+                        throw new ArgumentException("Invalid export count.");
+                    exportCount = count;
+                }
+                if (!streaming && exportMode == "count") throw new ArgumentException("Custom export size is unavailable.");
+            }
+            bool legacyExport = export == "registrations" && !streaming && exportMode == "all";
+            query = ParseQuery(http.Request.Query, DateTimeOffset.UtcNow, legacyExport);
         }
         catch (ArgumentException)
         { return Results.Text("These filters are not valid. Check the dates, chart grouping and search fields.", statusCode: 400); }
         try
         {
+            if (export == "registrations" && query.Outcome == RegistrationOutcome.RateLimited)
+                return Results.Text("Rate limits are stored as counts. Export the chart data instead.", statusCode: 400);
+            if (export == "registrations" && exportMode != "page" && reader is IRegistrationReportExportReader exporter)
+            {
+                if (!exporter.CanExportContacts && (query.EmailDomain != null || query.PhoneLastFour != null))
+                    return Results.Text("Contact search is not available.", statusCode: 400);
+                return new StreamingRegistrationCsv(exporter, query, exportCount);
+            }
             var result = await reader.ReadAsync(query, http.RequestAborted);
             if (export == "registrations")
             {
-                if (query.Outcome == RegistrationOutcome.RateLimited)
-                    return Results.Text("Rate limits are stored as counts. Export the chart data instead.", statusCode: 400);
+                if (exportMode == "page")
+                    return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.CurrentPage(result)), "text/csv; charset=utf-8", "spamshield-registrations.csv");
                 if (result.HasMore || result.MatchingDetails.GetValueOrDefault() > result.Rows.Count)
                     return Results.Text("Too many records to export at once. Choose a shorter date range or narrow your filters to 1,000 records or fewer.", statusCode: 400);
                 return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Details(result)), "text/csv; charset=utf-8", "spamshield-registrations.csv");
@@ -69,7 +94,7 @@ public static class DashboardPage
             if (export == "analytics")
                 return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Analytics(result, query)), "text/csv; charset=utf-8", "spamshield-analytics.csv");
             return Results.Content(Render(result, query, Theme(http.Request.Query["theme"].ToString()),
-                http.Request.Query["zone"].ToString(), policyPath, operationsPath), "text/html; charset=utf-8");
+                http.Request.Query["zone"].ToString(), policyPath, operationsPath, streaming), "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
         catch (ArgumentException)
@@ -79,6 +104,66 @@ public static class DashboardPage
             // No provider errors, credentials or contacts in the response. A failed read is
             // not a zero-attempt report and never falls back to a different scope.
             return Results.Text("Registration reporting is temporarily unavailable. Please retry or contact your administrator.", statusCode: 503);
+        }
+    }
+
+    // One long export per app process; cancel failed or disconnected downloads rather than
+    // returning an apparently successful partial CSV. Individual SQL batches have their own deadlines.
+    private sealed class StreamingRegistrationCsv : IResult
+    {
+        private static readonly SemaphoreSlim ExportSlot = new(1, 1);
+        private readonly IRegistrationReportExportReader reader;
+        private readonly RegistrationReportQuery query;
+        private readonly long? maximum;
+
+        internal StreamingRegistrationCsv(IRegistrationReportExportReader reader, RegistrationReportQuery query, long? maximum)
+        { this.reader = reader; this.query = query; this.maximum = maximum; }
+
+        public async Task ExecuteAsync(HttpContext http)
+        {
+            if (!ExportSlot.Wait(0))
+            {
+                await Results.Text("Another export is running. Try again shortly.", statusCode: 429).ExecuteAsync(http);
+                return;
+            }
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
+            deadline.CancelAfter(TimeSpan.FromMinutes(10));
+            var ct = deadline.Token;
+            try
+            {
+                await using var rows = reader.ExportAsync(query, maximum, ct).GetAsyncEnumerator(ct);
+                bool hasRow = await rows.MoveNextAsync(); // validate/open the first batch before sending CSV headers
+                http.Response.ContentType = "text/csv; charset=utf-8";
+                http.Response.Headers["Content-Disposition"] = "attachment; filename=spamshield-registrations.csv";
+                var buffer = new StringBuilder(RegistrationReportCsv.DetailHeader);
+                int bufferedRows = 0;
+                while (hasRow)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    buffer.Append(RegistrationReportCsv.DetailLine(rows.Current, reader.CanExportContacts));
+                    if (++bufferedRows >= 64 || buffer.Length >= 65536)
+                    {
+                        await http.Response.WriteAsync(buffer.ToString(), ct);
+                        buffer.Clear();
+                        bufferedRows = 0;
+                    }
+                    hasRow = await rows.MoveNextAsync();
+                }
+                if (buffer.Length > 0) await http.Response.WriteAsync(buffer.ToString(), ct);
+                ct.ThrowIfCancellationRequested();
+            }
+            catch (Exception)
+            {
+                if (http.Response.HasStarted || http.RequestAborted.IsCancellationRequested)
+                {
+                    http.Abort(); // never quietly present a truncated download as complete
+                    return;
+                }
+                http.Response.Headers.Remove("Content-Disposition");
+                http.Response.ContentType = null;
+                await Results.Text("Export unavailable. Try a shorter date range or try again later.", statusCode: 503).ExecuteAsync(http);
+            }
+            finally { ExportSlot.Release(); }
         }
     }
 
@@ -222,7 +307,7 @@ public static class DashboardPage
         return Render(RegistrationAudit.QuerySnapshot(snapshot, query), query);
     }
 
-    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null, string? operationsPath = null)
+    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null, string? operationsPath = null, bool streamingExports = false)
     {
         theme = Theme(theme);
         var tz = DisplayZone(zone);
@@ -266,7 +351,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
 .chart-scroll{overflow-x:auto;padding:12px 18px 10px}.plot{display:flex;gap:3px;align-items:stretch;min-width:100%;height:164px;background:repeating-linear-gradient(to top,transparent 0,transparent 34px,var(--line) 34px,var(--line) 35px);border-bottom:1px solid var(--line)}.hour{flex:1 0 10px;min-width:10px;display:flex;flex-direction:column;justify-content:end;position:relative;padding:0 1px 22px}.bar-stack{display:flex;flex-direction:column-reverse;justify-content:flex-start}.seg{background:var(--bar);min-height:0;width:100%}.tick{position:absolute;bottom:0;left:0;font-size:10px;color:var(--muted);white-space:nowrap}.chart-data{padding:0 18px 12px;color:var(--muted);font-size:12px}.chart-data summary{cursor:pointer}.chart-data ul{columns:3;padding-left:20px}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;min-width:1080px}th,td{padding:11px 13px;border-top:1px solid var(--line);vertical-align:top}th{background:var(--soft);color:var(--muted);font-size:12px;white-space:nowrap}td{overflow-wrap:anywhere;max-width:280px}td.time{white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}.contact{min-width:185px}.numbers{min-width:170px;font-variant-numeric:tabular-nums}.tag{display:inline-block;border-radius:5px;padding:3px 8px;background:var(--soft);color:var(--text);font-size:12px;font-weight:600;white-space:nowrap}.tag.good{background:var(--goodbg);color:var(--green)}.tag.bad{background:var(--badbg);color:var(--red)}.tag.review,.tag.warn{background:var(--reviewbg);color:var(--amber)}.tag.limited{background:var(--limitedbg);color:var(--purple)}.risk{font-size:15px;font-weight:bold;font-variant-numeric:tabular-nums}.reason-list{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}.reason-chip{font-size:11px;white-space:normal;background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.entry-detail summary{cursor:pointer;color:var(--blue);font-size:12px}.entry-detail dl{margin:6px 0;font-size:12px}.entry-detail dt{font-weight:600}.entry-detail dd{margin:0 0 3px}.entry-detail ul{padding-left:15px;margin:6px 0;font-size:12px}.foot{padding:12px 18px;font-size:12px;border-top:1px solid var(--line);display:flex;gap:12px;align-items:center;justify-content:space-between}.pager{display:flex;gap:7px;align-items:center}.empty{text-align:center;padding:30px}.context-note{padding:10px 18px;font-size:12px;color:var(--muted)}
 @media(max-width:1050px){.metrics{grid-template-columns:repeat(3,minmax(100px,1fr))}.chart-head{flex-direction:column}}@media(max-width:600px){.metrics{grid-template-columns:repeat(2,minmax(100px,1fr))}.heading,.foot{flex-wrap:wrap}.chart-data ul{columns:1}.theme{font-size:12px}.filters{padding:12px}.field input[type=datetime-local]{max-width:100%}}
-.range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled,.export-filtered:disabled{opacity:.45;cursor:default}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
+.range-controls{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:10px 18px 0}.range-controls .button{font-size:12px;min-height:30px;padding:5px 10px}.range-controls .active{border-color:var(--blue);color:var(--blue)}.chart-options{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-left:auto}.chart-options select{min-height:30px;padding:4px 8px}.metric:hover{border-color:var(--blue);box-shadow:0 2px 8px var(--shadow)}.metric.active{outline:2px solid var(--blue);outline-offset:-2px}.chart-area{display:flex;gap:10px;align-items:start;padding:10px 18px}.axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;min-width:42px;height:142px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}.chart-area .chart-scroll{flex:1;min-width:0;padding:0}.chart-area .plot{gap:4px}.chart-data .scroll{max-height:280px}.chart-data table{min-width:680px}.chart-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 18px 12px}.history-scroll{max-height:72vh;overflow:auto}.history-scroll th{position:sticky;top:0;z-index:2}.history-scroll table{min-width:1380px}.risk.good{color:var(--green)}.risk.review{color:var(--amber)}.risk.bad{color:var(--red)}.mode{display:inline-block;white-space:nowrap;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:2px 6px}.mode.monitor{color:var(--amber);background:var(--reviewbg)}.detail-row td{padding:0 13px 8px;border-top:0}.detail-row details{padding:4px 0}.detail-row summary{cursor:pointer;color:var(--blue);font-size:12px}.detail-content{padding:12px;background:var(--soft);border:1px solid var(--line);border-radius:7px;display:grid;grid-template-columns:2fr 1.5fr;gap:16px;margin-top:6px}.detail-content dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:8px 18px;margin:0}.detail-content dt{font-size:11px;color:var(--muted)}.detail-content dd{margin:2px 0 0;font-size:13px;font-weight:600;overflow-wrap:anywhere}.detail-content h3{font-size:14px;margin:0 0 6px}.detail-content ul{margin:0;padding-left:18px}.detail-content .advanced{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.history-footer{padding:12px 18px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px}.history-summary{color:var(--muted);margin-right:auto}.history-footer .pager{flex-wrap:wrap;gap:6px}.pager form{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}.pager label{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--muted)}.pager .field{flex-direction:row;min-width:0;font-weight:400}.pager .button,.pager button,.pager select,.pager input,.export-filtered{font-size:12px;min-height:34px;padding:6px 10px;line-height:20px}.pager input{width:64px}.pager select{width:68px}.pager .disabled,.export-filtered:disabled{opacity:.45;cursor:default}.export-menu{position:relative}.export-menu summary{list-style:none;cursor:pointer}.export-menu summary::-webkit-details-marker{display:none}.export-menu[open]{flex-basis:100%;text-align:right}.export-menu[open] summary{margin-bottom:8px}.export-options{display:grid;text-align:left;gap:8px;max-width:340px;margin-left:auto;border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--soft)}.export-options h3,.export-options p{margin:0}.export-options label{display:flex;align-items:center;gap:8px;font-size:13px}.export-options input[type=radio]{min-height:0;margin:0}.export-count input{width:110px}.export-menu[open] summary{display:inline-block}.footer-notes{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:8px 18px 12px;font-size:11px;color:var(--muted);border-top:1px solid var(--line)}.small-note{font-size:11px;color:var(--muted);display:block;margin-top:4px}.diagnostic{font-size:11px;color:var(--muted);border:1px dashed var(--line);padding:2px 6px;border-radius:4px}.agg table{min-width:500px}.agg .scroll{max-height:55vh}.agg th{position:sticky;top:0}
 @media(max-width:900px){.chart-options{margin-left:0}.detail-content{grid-template-columns:1fr}.detail-content dl{grid-template-columns:repeat(2,minmax(100px,1fr))}.pager{flex-wrap:wrap}}
 .risk-breakdown{margin:0 0 12px;padding:12px;border:1px solid var(--line);border-radius:7px;background:var(--soft)}.risk-breakdown h3{margin:0 0 8px}.risk-breakdown p{margin:5px 0}.risk-points{display:flex;justify-content:space-between;gap:12px;padding:4px 0}.risk-total{border-top:1px solid var(--line);margin-top:4px;padding-top:8px;font-weight:700}.risk-track{height:8px;border-radius:8px;background:var(--line);overflow:hidden;margin:8px 0}.risk-track span{display:block;height:100%;background:var(--blue)}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
@@ -460,7 +545,19 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             PagerLink("Next", query.Offset + query.PageSize, report.HasMore);
             PagerLink("Last", lastOffset, lastOffset > query.Offset);
             html.Append("</div>");
-            if (report.MatchingDetails > RegistrationReportQuery.MaxExportSize)
+            if (streamingExports)
+            {
+                html.Append("<details class=\"export-menu\"><summary class=\"button export-filtered\">Export CSV</summary><form class=\"export-options\" method=\"get\">")
+                    .Append("<h3>Choose records to export</h3><p class=\"muted\">Uses your current dates and filters.</p>");
+                WriteHiddenFilters(query.Outcome, query.Offset);
+                Hidden("export", "registrations");
+                html.Append("<label><input type=\"radio\" name=\"exportMode\" value=\"page\" checked> Current page (")
+                    .Append(Number(report.Rows.Count)).Append(" records)</label>")
+                    .Append("<label><input type=\"radio\" name=\"exportMode\" value=\"all\"> All matching records</label>")
+                    .Append("<label><input type=\"radio\" name=\"exportMode\" value=\"count\"> Newest records</label><label class=\"export-count\">Number of records <input name=\"exportCount\" type=\"number\" min=\"1\" step=\"1\" value=\"1000\"></label>")
+                    .Append("<p class=\"muted\">Large downloads may take longer. If a download stops, try a shorter date range.</p><button class=\"primary\" type=\"submit\">Download CSV</button></form></details>");
+            }
+            else if (report.MatchingDetails > RegistrationReportQuery.MaxExportSize)
                 html.Append("<button type=\"button\" class=\"export-filtered\" disabled title=\"Narrow your filters before exporting\">Export CSV</button>");
             else
                 html.Append("<a class=\"button export-filtered\" aria-label=\"Export filtered registrations CSV\" href=\"")
@@ -472,7 +569,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             .Append(report.EvictedDetails.HasValue ? "Local history clears on restart. Chart counts last up to 7 days; details may be removed sooner." :
                 "Only saved SQL records are shown. Chart counts can outlast registration details. Results may change as new records arrive.")
             .Append("</span>");
-        if (query.Outcome != RegistrationOutcome.RateLimited)
+        if (query.Outcome != RegistrationOutcome.RateLimited && !streamingExports)
             html.Append(report.MatchingDetails > RegistrationReportQuery.MaxExportSize
                 ? "<span>Narrow your filters to 1,000 records or fewer to export.</span>"
                 : "<span>Exports all matching records, up to 1,000 per file.</span>");
