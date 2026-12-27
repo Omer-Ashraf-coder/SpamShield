@@ -527,6 +527,22 @@ try
         !editorBody.Contains(">Review changes</button>", StringComparison.Ordinal) ||
         !editorBody.Contains("name=\"mode\" value=\"Monitor\"", StringComparison.Ordinal))
         throw new InvalidOperationException("Policy editor default values or explanations are missing.");
+    // The editor keeps an inline Review button without JavaScript and permits only the
+    // fixed enhancement script in its CSP. The floating controls must belong to the preview form.
+    int policyScriptStart = editorBody.IndexOf("<script>", StringComparison.Ordinal);
+    int policyScriptEnd = editorBody.IndexOf("</script>", StringComparison.Ordinal);
+    if (!editorBody.Contains("id=\"policy-edit-form\" method=\"post\"", StringComparison.Ordinal) ||
+        !editorBody.Contains("id=\"policy-review-bar\">", StringComparison.Ordinal) ||
+        !editorBody.Contains("id=\"policy-reset\" type=\"button\" hidden", StringComparison.Ordinal) ||
+        !editorBody.Contains("You have unsaved changes", StringComparison.Ordinal) ||
+        policyScriptStart < 0 || policyScriptEnd <= policyScriptStart + "<script>".Length)
+        throw new InvalidOperationException("Policy unsaved-change controls are missing.");
+    string policyScript = editorBody.Substring(policyScriptStart + "<script>".Length,
+        policyScriptEnd - policyScriptStart - "<script>".Length);
+    string policyScriptHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(policyScript)));
+    if (!editor.Headers.TryGetValues("Content-Security-Policy", out var policyHeaders) ||
+        !policyHeaders.Single().Contains("script-src 'sha256-" + policyScriptHash + "'", StringComparison.Ordinal))
+        throw new InvalidOperationException("Policy editor script is not protected by its exact CSP hash.");
     string antiCookie = editor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
     string antiforgeryName = "__RequestVerificationToken";
     string token = Field(editorBody, antiforgeryName);
@@ -557,7 +573,9 @@ try
     if (!preview.IsSuccessStatusCode || policies.Current.Version != 0 ||
         !previewBody.Contains("Related registration activity", StringComparison.Ordinal) ||
         !previewBody.Contains("Nothing has changed yet", StringComparison.Ordinal) ||
-        !previewBody.Contains("Monitor will stop detector blocks and holds", StringComparison.Ordinal))
+        !previewBody.Contains("Monitor will stop detector blocks and holds", StringComparison.Ordinal) ||
+        previewBody.Contains("id=\"policy-review-bar\"", StringComparison.Ordinal) ||
+        previewBody.Contains("<script>", StringComparison.Ordinal))
         throw new InvalidOperationException("Policy preview changed active state or failed.");
     var confirm = new Dictionary<string, string>
     {

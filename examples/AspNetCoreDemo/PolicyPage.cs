@@ -17,6 +17,42 @@ namespace SpamShield.Dashboard;
 /// Never bind the scope or actor from request data. Mode editing requires explicit host opt-in.</summary>
 public static class PolicyPage
 {
+    // Keep the enhancement self-contained and allow only this exact script through CSP.
+    private static readonly string UnsavedChangesScript = @"(() => {
+    const form = document.getElementById('policy-edit-form');
+    const bar = document.getElementById('policy-review-bar');
+    const reset = document.getElementById('policy-reset');
+    const label = document.getElementById('policy-unsaved-label');
+    if (!form || !bar || !reset || !label) return;
+    const fields = Array.from(form.querySelectorAll('input[type=radio],input[type=number],select'));
+    const changed = field => {
+        if (field.type === 'radio') return field.checked !== field.defaultChecked;
+        if (field.tagName === 'SELECT')
+            return Array.from(field.options).some(option => option.selected !== option.defaultSelected);
+        return field.value !== field.defaultValue || field.validity.badInput;
+    };
+    const update = () => {
+        const dirty = fields.some(changed);
+        bar.hidden = !dirty;
+        document.body.classList.toggle('policy-unsaved', dirty);
+    };
+    bar.classList.add('floating-review');
+    reset.hidden = false;
+    label.hidden = false;
+    form.addEventListener('input', update);
+    form.addEventListener('change', update);
+    reset.addEventListener('click', () => {
+        const firstChanged = fields.find(changed);
+        form.reset();
+        update();
+        if (firstChanged) firstChanged.focus();
+    });
+    window.addEventListener('pageshow', update);
+    update();
+})();".Replace("\r\n", "\n");
+    private static readonly string UnsavedChangesScriptHash =
+        Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(UnsavedChangesScript)));
+
     public static void MapProtectedPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         string authorizationPolicy, DetectorPolicyManager manager, SpamDetector detector,
         IRegistrationReportReader? scopedReporting = null, string? registrationPath = null, string? retentionPath = null,
@@ -54,7 +90,7 @@ public static class PolicyPage
         IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath, string? retentionPath, IReportingRetentionSettingsStore? retentionStore, string? retentionAuthorizationPolicy)
     {
         http.Response.Headers.CacheControl = "no-store";
-        http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+        http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'sha256-" + UnsavedChangesScriptHash + "'";
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         http.Response.Headers["X-Frame-Options"] = "DENY";
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -278,6 +314,10 @@ public static class PolicyPage
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}@media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.summary{display:flex;gap:32px;flex-wrap:wrap}.summary span{display:block;color:var(--muted);font-size:12px}.summary strong{font-size:18px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:580px}th,td{text-align:left;border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:middle}th{color:var(--muted);background:var(--soft);font-size:12px}td small{display:block;color:var(--muted)}select,input,button,.button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 11px}input[type=number]{width:100px}.retention-field{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.retention-field input[type=number]{width:90px}.threshold-field{display:inline-flex;align-items:center;gap:12px;flex-wrap:wrap}.threshold-field input::placeholder{color:var(--muted);opacity:1}select{width:145px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}.warning{color:var(--alert)}.locked{color:var(--muted);padding:12px;background:var(--soft);border-radius:6px}.restore{display:inline-block}code{overflow-wrap:anywhere}input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:650px){.panel{padding:12px}.summary{gap:15px}}
 .mode-options{border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}.mode-options legend{margin-bottom:10px;color:var(--muted)}.mode-option{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--line);border-radius:7px;padding:12px;cursor:pointer}.mode-option:has(input:checked){border-color:var(--blue);background:var(--soft)}.mode-option input{margin-top:4px}.mode-option small{display:block;color:var(--muted);margin-top:4px}.notice{margin:16px 0 0;padding:12px 14px;border-radius:6px;border:1px solid var(--blue);background:var(--soft)}.action-key{margin:14px 0 18px;padding:12px 14px;background:var(--soft);border-radius:6px}.action-key>summary{font-weight:700;cursor:pointer}.action-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 18px;margin-top:12px}.action-grid strong{display:block}.action-grid p{margin:3px 0}.rule-info summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}.rule-info summary::-webkit-details-marker{display:none}.info-icon{display:inline-grid;place-items:center;flex:0 0 18px;height:18px;border:1px solid var(--blue);border-radius:50%;color:var(--blue);font-size:12px;font-weight:700}.rule-info p{max-width:420px;margin:8px 0;color:var(--muted)}.baseline{white-space:nowrap;color:var(--muted)}summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:850px){.action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.action-grid{grid-template-columns:1fr}}
+.policy-review-message strong{display:block}.policy-review-message strong[hidden],#policy-reset[hidden],#policy-review-bar[hidden]{display:none!important}
+.floating-review{position:fixed;z-index:10;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);width:calc(100% - 32px);max-width:900px;margin:0;padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;box-shadow:0 8px 30px #0004;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.policy-review-buttons{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.policy-unsaved main{padding-bottom:160px}
+@media(max-width:540px){.floating-review{width:calc(100% - 24px);flex-direction:column;align-items:stretch;gap:8px;padding:12px}.policy-review-buttons{justify-content:flex-end}.policy-unsaved main{padding-bottom:200px}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.SettingsHeader(html, registrationPath, theme);
         html.Append("<main><h1>Detection policy</h1><p class=\"muted\">");
@@ -298,7 +338,7 @@ public static class PolicyPage
         var html = Start(current, detector, demo, registrationPath, theme);
         if (retentionPanel != null) html.Append(retentionPanel);
         if (notice != null) html.Append("<p role=\"status\" class=\"notice\">").Append(E(notice)).Append("</p>");
-        html.Append("<form method=\"post\">").Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)));
+        html.Append("<form id=\"policy-edit-form\" method=\"post\">").Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)));
         html.Append("<section class=\"panel\"><h2>Protection mode</h2>");
         if (detector.AllowsPolicyModeOverride)
         {
@@ -306,7 +346,7 @@ public static class PolicyPage
             ModeOption("Default", "Host default (" + detector.Mode + ")", "Use the app’s configured mode.");
             ModeOption("Monitor", "Monitor", "Log what SpamShield would recommend without blocking or holding registrations.");
             ModeOption("Enforce", "Enforce", "Apply SpamShield’s recommendations. Flagged registrations may need extra checks.");
-            html.Append("</fieldset><p class=\"muted\">Verification-code limits and other app security checks stay on in both modes.</p><p class=\"muted\">Changes take effect after you review and save them below.</p>");
+            html.Append("</fieldset><p class=\"muted\">Verification-code limits and other app security checks stay on in both modes.</p><p class=\"muted\">Changes take effect after you review and confirm them.</p>");
         }
         else html.Append("<p class=\"muted\">Your app manages this setting. It cannot be changed here.</p>");
         html.Append("</section><section class=\"panel\"><h2>Detection rules</h2>")
@@ -338,7 +378,7 @@ public static class PolicyPage
             void Option(string value, string label) => html.Append("<option value=\"").Append(E(value)).Append("\"")
                 .Append(selected == value ? " selected" : "").Append(">").Append(E(label)).Append("</option>");
         }
-        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Required fields, invalid formats, reserved phone numbers, system checks and verification-code limits cannot be changed here.</p><div class=\"actions\"><button class=\"primary\" type=\"submit\">Review changes</button><span class=\"muted\">Check your changes before saving.</span></div></section></form>");
+        html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Required fields, invalid formats, reserved phone numbers, system checks and verification-code limits cannot be changed here.</p><div class=\"actions\" id=\"policy-review-bar\"><div class=\"policy-review-message\"><strong id=\"policy-unsaved-label\" hidden role=\"status\">You have unsaved changes</strong><span class=\"muted\">Check your changes before saving.</span></div><div class=\"policy-review-buttons\"><button id=\"policy-reset\" type=\"button\" hidden>Reset</button><button class=\"primary\" type=\"submit\">Review changes</button></div></div></section></form>");
         html.Append("<section class=\"panel\"><h2>Settings history</h2><div class=\"scroll\"><table><thead><tr><th>Version</th><th>Changed by</th><th>Time (UTC)</th><th>Change</th><th>Protection mode</th><th></th></tr></thead><tbody>");
         foreach (var revision in history)
         {
@@ -357,7 +397,7 @@ public static class PolicyPage
             html.Append("<form method=\"post\" class=\"actions\">").Append(token).Append(Hidden("operation", "restore"))
                 .Append(Hidden("version", Number(current.Version))).Append("<label>Earlier revision <input type=\"number\" name=\"target\" min=\"0\" max=\"")
                 .Append(Number(current.Version - 1)).Append("\" required></label><button type=\"submit\">Preview restore</button></form>");
-        html.Append("</div><p class=\"muted\">Restore earlier settings to use them again. This creates a new version without deleting the history.</p></section></main></body></html>");
+        html.Append("</div><p class=\"muted\">Restore earlier settings to use them again. This creates a new version without deleting the history.</p></section></main><script>").Append(UnsavedChangesScript).Append("</script></body></html>");
         return html.ToString();
 
         void ModeOption(string value, string title, string description)
