@@ -37,7 +37,7 @@ public static class RetentionPage
         endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, "/spamshield", "/spamshield/policy", true)));
     }
 
-    private sealed record ShorteningTicket(string Actor, long Version, int Days);
+    private sealed record ShorteningTicket(string Actor, long Version, int Days, bool ReturnToSettings);
 
     private static async Task<IResult> Handle(HttpContext http, IReportingRetentionSettingsStore store,
         string path, string? registrationPath, string? policyPath, bool demo)
@@ -81,6 +81,7 @@ public static class RetentionPage
             var current = await ReadChecked();
             int days;
             bool confirmed = false;
+            bool returnToSettings = false;
             string operation = Value(form, "operation");
             if (operation == "confirm")
             {
@@ -92,6 +93,7 @@ public static class RetentionPage
                 days = ticket.Days;
                 if (days >= current.DetailDays) throw new ArgumentException("Invalid reduction.");
                 confirmed = true;
+                returnToSettings = ticket.ReturnToSettings;
             }
             else if (operation == "save")
             {
@@ -100,20 +102,22 @@ public static class RetentionPage
                 if (version != current.Version) return Conflict();
                 if (!int.TryParse(Value(form, "days"), NumberStyles.None, CultureInfo.InvariantCulture, out days))
                     throw new ArgumentException("Invalid retention.");
+                if (form.ContainsKey("returnToSettings"))
+                    returnToSettings = Value(form, "returnToSettings") == "yes";
             }
             else throw new ArgumentException("Unknown operation.");
             ReportingRetentionSettings.ValidateDetailDays(days);
             if (days < current.DetailDays && !confirmed)
             {
-                string preview = protector.Protect(JsonSerializer.Serialize(new ShorteningTicket(actor, current.Version, days)), TimeSpan.FromMinutes(10));
-                return Html(Render(current, Token(antiforgery, http), path, registrationPath, policyPath, theme, demo, days, preview));
+                string preview = protector.Protect(JsonSerializer.Serialize(new ShorteningTicket(actor, current.Version, days, returnToSettings)), TimeSpan.FromMinutes(10));
+                return Html(Render(current, Token(antiforgery, http), path, registrationPath, policyPath, theme, demo, days, preview, returnToSettings));
             }
 
             var saved = await store.TrySaveAsync(current.Version, days, confirmed, actor, ct);
             if (saved == null) return Conflict();
             if (saved.DeploymentId != store.DeploymentId || saved.DetailDays != days)
                 throw new InvalidOperationException("Retention settings mismatch.");
-            return Results.Redirect(DashboardChrome.WithTheme(path, theme));
+            return Results.Redirect(ReturnPath(path, policyPath, theme, returnToSettings));
 
             async Task<ReportingRetentionSettings> ReadChecked()
             {
@@ -130,6 +134,9 @@ public static class RetentionPage
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception) { return Results.Text("Retention settings unavailable or the save could not be confirmed. Reload before retrying.", statusCode: 503); }
     }
+
+    private static string ReturnPath(string path, string? policyPath, string theme, bool returnToSettings) =>
+        returnToSettings && policyPath != null ? DashboardChrome.WithTheme(policyPath, theme) + "#retention" : DashboardChrome.WithTheme(path, theme);
 
     private static IResult Conflict() => Results.Text("Settings changed. Reload the page and try again.", statusCode: 409);
     private static IResult Html(string value) => Results.Content(value, "text/html; charset=utf-8");
@@ -148,45 +155,51 @@ public static class RetentionPage
     }
 
     private static string Render(ReportingRetentionSettings active, string token, string path, string? registrationPath,
-        string? policyPath, string theme, bool demo, int? reduction = null, string? preview = null)
+        string? policyPath, string theme, bool demo, int? reduction = null, string? preview = null, bool returnToSettings = false)
     {
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Data retention</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#627189;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}
 html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}
 @media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:20px;max-width:680px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.setting{padding:16px 0;border-bottom:1px solid var(--line);display:grid;gap:6px}.setting label{font-weight:600}.setting select{width:min(220px,100%)}.setting strong{font-size:17px}.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:18px}.button,button,select{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 12px;min-height:36px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.warning{color:var(--alert);padding:12px;background:var(--soft);border-radius:6px}.notice{margin-top:12px;color:var(--muted);font-size:12px}a:focus-visible,button:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}.muted{color:var(--muted)}.panel{margin-top:16px;padding:20px;max-width:680px;background:var(--panel);border:1px solid var(--line);border-radius:9px}.retention-field{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.retention-field select{min-width:152px}.setting{padding:16px 0;border-bottom:1px solid var(--line);display:grid;gap:6px}.setting label{font-weight:600}.setting select{width:min(220px,100%)}.setting strong{font-size:17px}.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:18px}.button,button,select{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 12px;min-height:36px}button,.button{font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button.primary{color:#fff;background:var(--accent);border-color:var(--accent)}a{color:var(--blue)}.warning{color:var(--alert);padding:12px;background:var(--soft);border-radius:6px}.notice{margin-top:12px;color:var(--muted);font-size:12px}a:focus-visible,button:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.StartHeader(html);
         if (registrationPath != null) html.Append("<a class=\"nav-button\" href=\"").Append(E(DashboardChrome.WithTheme(registrationPath, theme))).Append("\">Registration activity</a>");
         if (policyPath != null) html.Append("<a class=\"nav-button\" href=\"").Append(E(DashboardChrome.WithTheme(policyPath, theme))).Append("\">Settings</a>");
         html.Append("<span class=\"nav-button\" aria-current=\"page\">Data retention</span></div></header><main><h1>Data retention</h1><p class=\"muted\">")
             .Append(demo ? "Test dashboard · changes reset on restart. No data is deleted." : "Applies to all schools in this reporting deployment. Changes take effect when scheduled cleanup runs.")
-            .Append("</p><section class=\"panel\">");
+            .Append("</p>");
         if (reduction.HasValue)
         {
-            html.Append("<h2>Shorten registration history?</h2><p>Keep registrations for <strong>").Append(N(reduction.Value))
+            html.Append("<section class=\"panel\"><h2>Shorten registration history?</h2><p>Keep registrations for <strong>").Append(N(reduction.Value))
                 .Append(" days</strong> instead of ").Append(N(active.DetailDays)).Append(" days.</p>")
                 .Append("<p class=\"warning\">Older registration records will be eligible for permanent deletion at the next cleanup. Export anything you need first. Changing this setting will not restore deleted records.</p>")
                 .Append("<form method=\"post\">").Append(token).Append(Hidden("operation", "confirm")).Append(Hidden("confirm", "yes"))
                 .Append(Hidden("preview", preview ?? throw new InvalidOperationException("Missing preview.")))
-                .Append("<div class=\"actions\"><a class=\"button\" href=\"").Append(E(DashboardChrome.WithTheme(path, theme)))
-                .Append("\">Cancel</a><button type=\"submit\" class=\"primary\">Confirm change</button></div></form>");
+                .Append("<div class=\"actions\"><a class=\"button\" href=\"").Append(E(ReturnPath(path, policyPath, theme, returnToSettings)))
+                .Append("\">Cancel</a><button type=\"submit\" class=\"primary\">Confirm change</button></div></form></section>");
         }
-        else
+        else html.Append(RenderSettingsPanel(active, token, path, theme, false, demo));
+        return html.Append("</main></body></html>").ToString();
+    }
+
+    // A separate, independently submitted form, reused inside the policy screen.
+    internal static string RenderSettingsPanel(ReportingRetentionSettings active, string token, string path,
+        string theme, bool returnToSettings, bool demo)
+    {
+        var html = new StringBuilder("<section class=\"panel\" id=\"retention\"><h2>Data retention</h2><form method=\"post\" action=\"")
+            .Append(E(DashboardChrome.WithTheme(path, theme))).Append("\">").Append(token).Append(Hidden("operation", "save"))
+            .Append(Hidden("version", N(active.Version))).Append(Hidden("returnToSettings", returnToSettings ? "yes" : "no"))
+            .Append("<div class=\"retention-field\"><label for=\"retention-days\">Keep registration history for</label><select id=\"retention-days\" name=\"days\">");
+        foreach (int days in new[] { 30, 60, 90, 180, 365, active.DetailDays }.Distinct().OrderBy(x => x))
         {
-            html.Append("<h2>History settings</h2><form method=\"post\">").Append(token).Append(Hidden("operation", "save"))
-                .Append(Hidden("version", N(active.Version))).Append("<div class=\"setting\"><label for=\"days\">Keep registration history for</label><select id=\"days\" name=\"days\">");
-            foreach (int days in new[] { 30, 60, 90, 180, 365, active.DetailDays }.Distinct().OrderBy(x => x))
-            {
-                html.Append("<option value=\"").Append(N(days)).Append("\"").Append(days == active.DetailDays ? " selected" : "")
-                    .Append(">").Append(N(days)).Append(days == 30 ? " days (default)" : " days").Append("</option>");
-            }
-            html.Append("</select><p class=\"muted\">Records older than the selected number of days are removed during scheduled cleanup.</p></div>")
-                .Append("<div class=\"setting\"><span>Chart history</span><strong>").Append(N(active.AnalyticsMonths))
-                .Append(" months</strong><p class=\"muted\">Chart totals stay longer and do not include contact details.</p></div>")
-                .Append("<div class=\"actions\"><button type=\"submit\" class=\"primary\">Save changes</button></div></form>")
-                .Append("<p class=\"notice\">Current setting: ").Append(N(active.DetailDays)).Append(" days. Saving does not delete records or start a cleanup job.</p>");
+            html.Append("<option value=\"").Append(N(days)).Append("\"").Append(days == active.DetailDays ? " selected" : "")
+                .Append(">").Append(N(days)).Append(days == 30 ? " days (default)" : " days").Append("</option>");
         }
-        return html.Append("</section></main></body></html>").ToString();
+        html.Append("</select><button type=\"submit\" class=\"primary\">Save retention</button></div>")
+            .Append("<p class=\"muted\">").Append(demo ? "Preview only. No data is deleted. " : "Older registrations are removed during scheduled cleanup. ")
+            .Append(active.AnalyticsMonths == 0 ? "Chart totals are kept indefinitely." : "Chart totals are kept for " + N(active.AnalyticsMonths) + " months (DBA setting).")
+            .Append("</p></form></section>");
+        return html.ToString();
     }
 }

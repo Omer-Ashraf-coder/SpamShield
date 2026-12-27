@@ -109,7 +109,7 @@ app.UseRateLimiter();
 if (dashboardDemo && !selfTest)
 {
     app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy", "/spamshield/operations"));
-    app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), retentionSettings);
     app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>());
     app.MapDemoRetentionDashboard("/spamshield/retention", retentionSettings);
 }
@@ -124,7 +124,8 @@ if (selfTest)
     app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
         ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting");
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
-        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting", retentionPath: "/staff-test/retention");
+        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting", retentionPath: "/staff-test/retention",
+        retentionStore: retentionSettings, retentionAuthorizationPolicy: "RetentionAdminTest");
     app.MapProtectedRetentionDashboard("/staff-test/retention", "RetentionAdminTest", retentionSettings,
         registrationPath: "/staff-test/reporting", policyPath: "/staff-test/policy");
 }
