@@ -34,6 +34,32 @@ public sealed class SqlServerRegistrationReportingTests
     }
 
     [Fact]
+    public async Task OperationsReportUnavailableSectionsAndRespectCancellation()
+    {
+        var provider = new UnavailableFactory();
+        await using var reporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
+        {
+            Enabled = true, DeploymentId = "test"
+        }, _ => "synthetic", provider);
+        var operations = new SqlServerRegistrationOperationsReader(reporting, provider.CreateConnection, "test", "tenant-a",
+            storageReader: provider.CreateConnection);
+        var snapshot = await operations.ReadAsync();
+        Assert.Equal(ReportingConnectionHealth.ConnectionUnavailable, snapshot.Connection);
+        Assert.Null(snapshot.Activity);
+        Assert.Null(snapshot.Retention);
+        Assert.Null(snapshot.Storage);
+        Assert.True(snapshot.StorageRequested);
+        Assert.True(snapshot.Delivery is { WrittenAttempts: 0, FailedAttempts: 0, DroppedAttempts: 0 });
+        Assert.Equal(4, provider.Calls); // writer probe, activity, retention, explicitly requested storage
+        Assert.Throws<ArgumentException>(() => new SqlServerRegistrationOperationsReader(reporting,
+            provider.CreateConnection, "other-deployment", "tenant-a"));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => operations.ReadAsync(cancelled.Token));
+        Assert.Equal(4, provider.Calls);
+    }
+
+    [Fact]
     public void EnabledConfigurationRequiresNamedSecretAndValidLimits()
     {
         var provider = new UnavailableFactory();
