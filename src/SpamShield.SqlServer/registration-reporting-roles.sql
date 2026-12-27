@@ -28,7 +28,7 @@ GRANT SELECT ON OBJECT::dbo.SpamShieldRegistrationFinding TO [SpamShieldReportin
 GRANT SELECT ON OBJECT::dbo.SpamShieldRegistrationHourly TO [SpamShieldReportingReader];
 GRANT SELECT ON OBJECT::dbo.SpamShieldRegistrationReasonHourly TO [SpamShieldReportingReader];
 IF OBJECT_ID(N'dbo.SpamShieldReportingRetentionSetting', N'U') IS NOT NULL
-    GRANT SELECT ON OBJECT::dbo.SpamShieldReportingRetentionSetting TO [SpamShieldReportingReader];
+    EXEC(N'GRANT SELECT ON OBJECT::dbo.SpamShieldReportingRetentionSetting TO [SpamShieldReportingReader];');
 COMMIT TRANSACTION;
 -- No access to guard, challenge or customer state; no membership, DELETE, ALTER or CREATE grants.
 -- Existing permissions are not revoked. Both roles are database-wide for these four tables.

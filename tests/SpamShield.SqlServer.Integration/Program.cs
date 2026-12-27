@@ -455,6 +455,38 @@ REVERT;");
     Require(managed is { DetailDays: 60, Version: 2, AnalyticsMonths: 13 }, "Managed settings were not persisted.");
     Require(await managedStore.TrySaveAsync(1, 30, true, "admin") == null, "Stale retention revision was accepted.");
     Require(await managedStore.TrySaveAsync(2, 30, false, "admin") == null, "Unconfirmed shortening was accepted.");
+    // A separate cleanup session holding the deployment lock must prevent a
+    // settings save until it finishes. This makes the ordering test deterministic.
+    using (var lockConnection = Connect())
+    {
+        await lockConnection.OpenAsync();
+        using var hold = lockConnection.CreateCommand();
+        hold.CommandText = @"DECLARE @r int;
+EXEC @r=sys.sp_getapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+    @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=2000, @DbPrincipal='public';
+IF @r<0 THROW 50035, 'Could not obtain test lock.', 1;";
+        await hold.ExecuteNonQueryAsync();
+        try
+        {
+            try
+            {
+                await managedStore.TrySaveAsync(2, 30, true, "admin");
+                throw new InvalidOperationException("Settings save bypassed active cleanup lock.");
+            }
+            catch (SqlException ex) when (ex.Number == 50027) { }
+        }
+        finally
+        {
+            hold.CommandText = @"EXEC sys.sp_releaseapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+    @LockOwner='Session', @DbPrincipal='public';";
+            await hold.ExecuteNonQueryAsync();
+        }
+    }
+    Require((await managedStore.ReadAsync()).DetailDays == 60, "Busy save changed settings.");
+    var missingManaged = await new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "retention-other", "tenant-a",
+        useSavedRetentionSettings: true).ReadAsync();
+    Require(missingManaged.Retention == null, "Missing managed settings were reported as a default.");
+
     var managedOperations = new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "managed-retention", "tenant-a",
         useSavedRetentionSettings: true);
     Require((await managedOperations.ReadAsync()).Retention is { DetailDays: 60, HasBacklog: false },
