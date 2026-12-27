@@ -9,8 +9,11 @@ internal enum PhoneStatus { Missing, Invalid, NonPersonalNanp, ValidFormat, Nanp
 
 internal static class PhoneRules
 {
-    // Input is already bounded to 40 characters. Remove only a trailing numeric extension.
-    private static readonly Regex Extension = new Regex(@"\s*(?:ext\.?|x|#)\s*[0-9]{1,8}$",
+    // Input is already bounded to 40 characters. Strip recognized presentation suffixes only.
+    private static readonly Regex Extension = new Regex(@"\s*,?\s*(?:extension|ext\.?|x|#)\s*[0-9]{1,8}$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex Annotation = new Regex(@"\s*\((?:mobile|cell(?: phone)?|home|work|office|landline|fax)\)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static PhoneStatus Check(string? raw, bool assumeNanpForNational = false)
@@ -27,7 +30,7 @@ internal static class PhoneRules
             formatted.Append(category == UnicodeCategory.SpaceSeparator ? ' ' :
                 category == UnicodeCategory.DashPunctuation || c == '\u2212' ? '-' : c);
         }
-        var input = Extension.Replace(formatted.ToString().Trim(), "");
+        var input = Extension.Replace(Annotation.Replace(formatted.ToString().Trim(), "").TrimEnd(), "").TrimEnd();
         // Common parenthesized international calling-code presentation: (+1), (+44).
         if (input.StartsWith("(+", StringComparison.Ordinal))
         {

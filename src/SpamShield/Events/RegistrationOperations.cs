@@ -84,9 +84,17 @@ public sealed class RegistrationOperationsActivity
     public int AlertThreshold { get; }
     public bool Alert => LatestHourBlockedOrLimited >= AlertThreshold;
     public long Total { get; }
+    /// <summary>Observed attempts with a velocity capacity finding across the last 24 completed hours plus the current hour; null if unavailable.</summary>
+    public long? VelocityCapacityAttempts { get; }
 
     public RegistrationOperationsActivity(DateTimeOffset until, IEnumerable<RegistrationReportHour> hours, int alertThreshold = 100)
+        : this(until, hours, alertThreshold, null) { }
+
+    public RegistrationOperationsActivity(DateTimeOffset until, IEnumerable<RegistrationReportHour> hours, int alertThreshold,
+        long? velocityCapacityAttempts)
     {
+        if (velocityCapacityAttempts < 0) throw new ArgumentOutOfRangeException(nameof(velocityCapacityAttempts));
+        VelocityCapacityAttempts = velocityCapacityAttempts;
         if (alertThreshold < 1 || alertThreshold > 1_000_000) throw new ArgumentOutOfRangeException(nameof(alertThreshold));
         Until = RegistrationReportQuery.Hour(until); From = Until.AddHours(-24);
         AlertThreshold = alertThreshold;

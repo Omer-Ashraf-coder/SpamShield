@@ -91,6 +91,9 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
                 .Append("</p><p>").Append(N(activity.LatestHourBlockedOrLimited))
                 .Append(" rejected or rate-limited attempts (alert at ").Append(N(activity.AlertThreshold))
                 .Append(" or more).</p></div>");
+            if (activity.VelocityCapacityAttempts is long pressure && pressure > 0)
+                html.Append("<div class=\"message warning\"><strong>Activity tracking is under pressure</strong><p>")
+                    .Append(N(pressure)).Append(" reported attempts reached the tracking limit in the last 24 completed hours and the current hour. Some activity may be missed.</p></div>");
             if (activity.AlertHours.Count > 0)
             {
                 html.Append("<details class=\"alert-hours\"><summary>Alerts in the last 24 hours (")

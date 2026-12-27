@@ -215,6 +215,12 @@ try
         // Synthetic traffic only: demonstrate a threshold alert with rate-limit totals and no email.
         previewClock = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(-1).AddMinutes(10);
         for (int i = 0; i < 120; i++) demoAudit.Record(AuditOutcome.RateLimited);
+        // Use a deliberately tiny detector for a synthetic capacity warning only.
+        var capacityDemo = new SpamDetector(new ShieldOptions { MaxTrackedIps = 1 });
+        capacityDemo.Analyze(new RegistrationContext("capacity@example.org", trustedClientIp: IPAddress.Parse("192.0.2.1"), scope: "example-staging"));
+        var capacitySample = new RegistrationContext("capacity@example.org", trustedClientIp: IPAddress.Parse("198.51.100.1"), scope: "example-staging");
+        demoAudit.Record(AuditOutcome.Admitted, capacitySample, capacityDemo.Analyze(capacitySample),
+            verificationAdmission: VerificationAdmissionOutcome.Admitted);
         previewClock = null;
     }
 
@@ -455,10 +461,12 @@ try
         {
             new RegistrationReportHour(sampleHour.AddHours(-2), RegistrationOutcome.Blocked, 100),
             new RegistrationReportHour(sampleHour.AddHours(-1), RegistrationOutcome.RateLimited, 120)
-        })), "/staff-test/operations", "/staff-test/reporting", "dark", false);
+        }, 100, 12)), "/staff-test/operations", "/staff-test/reporting", "dark", false);
     if (!alertPreview.Contains("Dec 27, 2026 02:00 to 03:00 UTC", StringComparison.Ordinal) ||
         !alertPreview.Contains("Dec 27, 2026 01:00 to 02:00 UTC", StringComparison.Ordinal) ||
         !alertPreview.Contains("Alerts in the last 24 hours (2)", StringComparison.Ordinal) ||
+        !alertPreview.Contains("Activity tracking is under pressure", StringComparison.Ordinal) ||
+        !alertPreview.Contains("12 reported attempts", StringComparison.Ordinal) ||
         !alertPreview.Contains("&#128295;", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations alert timestamps, history or icon are missing.");
     string oversizedExportPage = DashboardPage.Render(new RegistrationReportPage(

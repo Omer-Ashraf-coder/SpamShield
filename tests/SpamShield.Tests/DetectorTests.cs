@@ -136,6 +136,8 @@ public sealed class DetectorTests
     [InlineData("+12025550100")]
     [InlineData("+1 (202) 555-0123")]
     [InlineData("+12025550199")]
+    [InlineData("+1 202 555 0123 extension 5")]
+    [InlineData("+1 202 555 0123 (mobile)")]
     public void NonPersonalNanpNumbersAreRejected(string phone)
     {
         var result = Detector().Analyze(new RegistrationContext("u@example.org", phone));
@@ -158,6 +160,10 @@ public sealed class DetectorTests
     [Theory]
     [InlineData("123")]
     [InlineData("202-234-ABCD")]
+    [InlineData("202-234-ABCD (mobile)")]
+    [InlineData("123 extension 5")]
+    [InlineData("212-234-5678 extension 123456789")]
+    [InlineData("212-234-5678 (arbitrary text)")]
     [InlineData("+1 202 234 567")]
     [InlineData("+0000000000")]
     [InlineData("+1 2021234567")]
@@ -215,6 +221,10 @@ public sealed class DetectorTests
     [InlineData("202\u2013234\u20135678")]
     [InlineData("212-234-5678 x12")]
     [InlineData("212-234-5678 ext. 12")]
+    [InlineData("212-234-5678 extension 5")]
+    [InlineData("212-234-5678, ext. 5")]
+    [InlineData("(212) 234-5678 (mobile)")]
+    [InlineData("212-234-5678 extension 5 (work)")]
     [InlineData("212/234/5678")]
     [InlineData("00442079460958")]
     public void RecognizablePhonePresentationIsNotRejected(string phone)

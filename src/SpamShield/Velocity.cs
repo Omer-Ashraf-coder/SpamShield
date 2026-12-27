@@ -39,7 +39,9 @@ public sealed class InMemoryVelocityStore : IVelocityStore
     private readonly object _gate = new object();
     private readonly Dictionary<string, Entry> _entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
     // Separate bounded overflow history preserves the exact keys already tracked.
-    private readonly Dictionary<string, Entry> _overflow = new Dictionary<string, Entry>(StringComparer.Ordinal);
+    private readonly Dictionary<string, LinkedListNode<(string Key, Entry Entry)>> _overflow =
+        new Dictionary<string, LinkedListNode<(string Key, Entry Entry)>>(StringComparer.Ordinal);
+    private readonly LinkedList<(string Key, Entry Entry)> _overflowOrder = new LinkedList<(string Key, Entry Entry)>();
     private readonly byte[] _key = new byte[32];
     private readonly TimeSpan _window;
     private readonly int _capacity;
@@ -77,7 +79,7 @@ public sealed class InMemoryVelocityStore : IVelocityStore
             if (now >= _nextSweep)
             {
                 Sweep(_entries, now);
-                Sweep(_overflow, now);
+                SweepOverflow(now);
                 _nextSweep = now + (_window < TimeSpan.FromMinutes(1) ? _window : TimeSpan.FromMinutes(1));
             }
 
@@ -93,13 +95,22 @@ public sealed class InMemoryVelocityStore : IVelocityStore
                 var key = Digest(scope, network);
                 if (_overflow.TryGetValue(key, out var overflow))
                 {
-                    if (overflow.Expires <= now) _overflow[key] = overflow = new Entry(now + _window);
-                    else if (overflow.Count < int.MaxValue) overflow.Count++;
-                    return new VelocityObservation(VelocityStatus.CapacityReached, overflow.Count);
+                    var entry = overflow.Value.Entry;
+                    if (entry.Expires <= now) overflow.Value = (key, entry = new Entry(now + _window));
+                    else if (entry.Count < int.MaxValue) entry.Count++;
+                    _overflowOrder.Remove(overflow);
+                    _overflowOrder.AddLast(overflow);
+                    return new VelocityObservation(VelocityStatus.CapacityReached, entry.Count);
                 }
+                // Reuse the least recently observed coarse bucket. Preserve exact
+                // entries and never turn saturation alone into a rejection.
                 if (_overflow.Count >= _overflowCapacity)
-                    return new VelocityObservation(VelocityStatus.CapacityReached, 0);
-                _overflow.Add(key, new Entry(now + _window));
+                {
+                    var oldest = _overflowOrder.First!;
+                    _overflow.Remove(oldest.Value.Key);
+                    _overflowOrder.RemoveFirst();
+                }
+                _overflow.Add(key, _overflowOrder.AddLast((key, new Entry(now + _window))));
                 return new VelocityObservation(VelocityStatus.CapacityReached, 1);
             }
             _entries.Add(digest, new Entry(now + _window));
@@ -120,6 +131,21 @@ public sealed class InMemoryVelocityStore : IVelocityStore
         var bytes = ip.GetAddressBytes();
         bytes[3] = 0;
         return new IPAddress(bytes);
+    }
+
+    private void SweepOverflow(DateTimeOffset now)
+    {
+        var node = _overflowOrder.First;
+        while (node != null)
+        {
+            var next = node.Next;
+            if (node.Value.Entry.Expires <= now)
+            {
+                _overflow.Remove(node.Value.Key);
+                _overflowOrder.Remove(node);
+            }
+            node = next;
+        }
     }
 
     private static void Sweep(Dictionary<string, Entry> entries, DateTimeOffset now)

@@ -9,7 +9,7 @@ The first independent review preceded the Turnstile and subsequent hardening wor
 | SS-04, SS-05 | Guard/challenge SQL clock sampled under lock, stable process clock, policy fences and controlled migrations. Review Turnstile clock separately. |
 | SS-06 | Actual SQL CI and indexed storage added; serial header lock and challenge snapshots still constrain scale. Benchmark and recover on intended topology. |
 | SS-07 | Bounded delayed signed webhook handling and permit retention added. Confirm real retry behavior in isolated SendGrid staging. |
-| SS-08 | Project owner must choose distribution license before public/third-party distribution. |
+| SS-08 | The project now includes an MIT license. Third-party dataset notices and package metadata must be maintained. |
 | SS-09 | Initialization seal detects blanked live header after migration; authentic rollback and privileged writer tampering remain out of scope. |
 | SS-10 | Categorical diagnostic callbacks and known storage-exception handling added. Review coverage and returned-unavailable monitoring. |
 | SS-11, SS-12 | Guard remains independent of detector velocity limits; host rate limit must cover all routes, including aborted/malformed submissions. Detector capacity still a limitation. |
@@ -30,7 +30,7 @@ See [staging handoff](staging-handoff.md) for deployment gates. Keep raw inciden
 
 The second review found a shared-budget availability weakness and several integration gaps. Follow-up work adds sustained source and broader IPv6 quotas, preserves existing global circuit breakers, expands built-in counter/event capacity, normalizes common phone presentation, narrows hard 555 rejection, uses SQL UTC for replay claims, exercises the replay SQL schema in CI, accepts larger bounded signed event batches, and partitions the loopback demo limiter by trusted source. These are mitigations; distributed abuse and shared legitimate networks still need measured host-specific quotas, a validated upstream bot challenge, endpoint protection and load testing. The provider and actual host are not validated by the synthetic example.
 
-Remaining production gates include real provider/browser/load checks, durable host activation and recovery, asynchronous storage and contention testing, key rotation/recovery rehearsal, and complete operational monitoring. Before public distribution, choose and apply a license, scan the entire Git history and set up a private vulnerability-reporting contact. Review findings and any private operational details remain outside the public repository.
+Remaining production gates include real provider/browser/load checks, durable host activation and recovery, asynchronous storage and contention testing, key rotation/recovery rehearsal, and complete operational monitoring. Before public distribution, review license notices, scan the entire Git history and set up a private vulnerability-reporting contact. Review findings and any private operational details remain outside the public repository.
 
 ## 0.13 security follow-up (draft PR)
 
@@ -39,3 +39,12 @@ Remaining production gates include real provider/browser/load checks, durable ho
 - R-04/R-12: case-folded suppression and cancellation-safe RDAP bootstrap. Suppression identity changes fence earlier initialized SQL policies.
 - R-10: regression coverage for redirect/cookie settings, DNS client-subnet suppression, scoped session cooldown, persisted pressure and record-key binding (already covered on the base). Mutation and actual CI runs remain to be performed.
 - R-03 and other outstanding review items remain open; no production readiness claim. Tenant fairness and review handling must be agreed with the host operator.
+
+## Detection reliability follow-up
+
+- M-01: common numeric extensions and known parenthesized labels are supported without weakening hard rules for the underlying number.
+- M-02: overflow entries are reused on saturation and Operations shows observed capacity pressure; continual network churn can still reduce coverage. Guard and edge rate limits remain independent.
+- L-04: documented actual velocity capacity defaults and project license.
+- L-05: the bundled ICANN suffix rules select the registrable domain for RDAP, while DNS checks the original domain. Registration age remains advisory and does not establish subdomain/mailbox age.
+
+These are implementation changes pending build, CI and independent review, not proof of production readiness.

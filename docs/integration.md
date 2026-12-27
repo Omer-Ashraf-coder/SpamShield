@@ -33,7 +33,7 @@ builder.Services.AddSingleton(_ => new SpamDetector(new ShieldOptions
 
 Keep the instance alive for the process lifetime. Do not instantiate a new detector per registration, or in-memory history will reset.
 
-Configure WatchedIpAddresses for privately confirmed suspicious sources; these recommend review rather than permanent rejection. Remove stale entries regularly. Load deployment-specific settings from protected configuration rather than committing any incident details. For a multi-instance application, implement IVelocityStore using a shared store with atomic counters, an expiry policy, and scope isolation. CapacityReached means the optional check is unavailable; use separate host throttling.
+Configure WatchedIpAddresses for privately confirmed suspicious sources; these recommend review rather than permanent rejection. Remove stale entries regularly. Load deployment-specific settings from protected configuration rather than committing any incident details. For a multi-instance application, implement IVelocityStore using a shared store with atomic counters, an expiry policy, and scope isolation. CapacityReached means velocity tracking is under pressure; a positive count represents coarse scoped network activity and zero means no reliable count. Use separate host throttling.
 
 ## 3. Analyze before writing to the database
 

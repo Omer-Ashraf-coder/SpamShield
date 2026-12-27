@@ -65,7 +65,8 @@ public sealed class VelocityTests
         for (int n = 1; n <= 4; n++) store.Record("a", IPAddress.Parse($"192.0.2.{n}"), Now);
         Assert.Equal(1, store.Record("a", IPAddress.Parse("198.51.100.1"), Now).Count);
         Assert.Equal(2, store.Record("a", IPAddress.Parse("198.51.100.2"), Now).Count);
-        Assert.Equal(0, store.Record("b", IPAddress.Parse("198.51.100.2"), Now).Count);
+        Assert.Equal(1, store.Record("b", IPAddress.Parse("198.51.100.2"), Now).Count);
+        Assert.Equal(1, store.Record("a", IPAddress.Parse("198.51.100.2"), Now).Count);
         Assert.Equal(2, store.Record("a", IPAddress.Parse("192.0.2.1"), Now).Count);
         Assert.Equal(VelocityStatus.Available, store.Record("b", IPAddress.Parse("198.51.100.2"), Now.AddMinutes(1)).Status);
     }
@@ -86,5 +87,40 @@ public sealed class VelocityTests
         Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("198.51.100.1"))).Decision);
         Assert.Equal(SpamDecision.Review, detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("198.51.100.2"))).Decision);
         Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("invalid", trustedClientIp: IPAddress.Parse("203.0.113.1"))).Decision);
+    }
+
+    [Fact]
+    public void SaturatedOverflowStillCountsRepeatedNewSources()
+    {
+        var detector = new SpamDetector(new ShieldOptions
+        {
+            Mode = ShieldMode.Enforce, MaxTrackedIps = 1, OverflowRegistrationsPerWindow = 3
+        }, clock: () => Now);
+        detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: Ip));
+        detector.Analyze(new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("198.51.100.1")));
+        var lateSource = new RegistrationContext("u@example.org", trustedClientIp: IPAddress.Parse("203.0.113.1"));
+        var first = detector.Analyze(lateSource);
+        Assert.Equal(SpamDecision.Allow, first.Decision);
+        Assert.Contains(first.Findings, f => f.Code == ReasonCode.HistoryCapacityReached);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(lateSource).Decision);
+        Assert.Equal(SpamDecision.Review, detector.Analyze(lateSource).Decision);
+    }
+
+    [Fact]
+    public void OverflowRetainsRecentlyActiveNetworkAndResetsExpiredCounts()
+    {
+        var store = new InMemoryVelocityStore(TimeSpan.FromMinutes(1), 8);
+        for (int n = 1; n <= 8; n++) store.Record("a", IPAddress.Parse($"192.0.2.{n}"), Now);
+        var a = IPAddress.Parse("198.51.100.1");
+        var b = IPAddress.Parse("203.0.113.1");
+        var c = IPAddress.Parse("192.0.3.1");
+        Assert.Equal(1, store.Record("a", a, Now).Count);
+        Assert.Equal(1, store.Record("a", b, Now).Count);
+        Assert.Equal(2, store.Record("a", a, Now).Count);
+        Assert.Equal(1, store.Record("a", c, Now).Count);
+        Assert.Equal(3, store.Record("a", a, Now).Count);
+        Assert.Equal(1, store.Record("a", b, Now).Count);
+        Assert.Equal(2, store.Record("a", IPAddress.Parse("192.0.2.1"), Now).Count);
+        Assert.Equal(1, store.Record("a", a, Now.AddMinutes(1)).Count);
     }
 }

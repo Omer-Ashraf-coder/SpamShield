@@ -49,6 +49,7 @@ public sealed class RegistrationOperationsTests
     {
         var hour = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow);
         var empty = new RegistrationOperationsActivity(hour, Array.Empty<RegistrationReportHour>());
+        Assert.Null(empty.VelocityCapacityAttempts);
         Assert.False(empty.Alert);
         Assert.Empty(empty.AlertHours);
         Assert.Equal(0L, empty.Total);

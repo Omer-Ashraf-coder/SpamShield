@@ -57,7 +57,11 @@ public sealed class SqlServerRegistrationOperationsReader
 SELECT HourUtc, Outcome, SUM(AttemptCount)
 FROM dbo.SpamShieldRegistrationHourly
 WHERE DeploymentId=@deployment AND Scope=@scope AND HourUtc>=@from AND HourUtc<@until
-GROUP BY HourUtc, Outcome;");
+GROUP BY HourUtc, Outcome;
+SELECT COALESCE(SUM(AttemptCount), CONVERT(bigint, 0))
+FROM dbo.SpamShieldRegistrationReasonHourly
+WHERE DeploymentId=@deployment AND Scope=@scope AND HourUtc>=@from AND HourUtc<DATEADD(hour,1,@until)
+AND Reason='HistoryCapacityReached';");
             Add(command, "@deployment", DbType.AnsiString, _deployment, 64);
             Add(command, "@scope", DbType.String, _scope, 128);
             Add(command, "@from", DbType.DateTime2, until.AddHours(-24).UtcDateTime);
@@ -73,7 +77,9 @@ GROUP BY HourUtc, Outcome;");
                 hours.Add(new RegistrationReportHour(new DateTimeOffset(DateTime.SpecifyKind(rows.GetDateTime(0), DateTimeKind.Utc)),
                     outcome, rows.GetInt64(2)));
             }
-            return new RegistrationOperationsActivity(until, hours, _alertThreshold);
+            if (!await rows.NextResultAsync(ct).ConfigureAwait(false) || !await rows.ReadAsync(ct).ConfigureAwait(false))
+                throw new InvalidOperationException("Missing velocity capacity count.");
+            return new RegistrationOperationsActivity(until, hours, _alertThreshold, rows.GetInt64(0));
         }, cancellationToken).ConfigureAwait(false);
 
         var retention = await ReadSection(_reader, async (connection, ct) =>

@@ -65,17 +65,21 @@ internal static class RdapProtocol
         uri.HostNameType == UriHostNameType.Dns && DomainNames.Normalize(uri.IdnHost) != null &&
         uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
 
-    public static Uri? LookupUri(IReadOnlyDictionary<string, Uri> map, string domain)
+    public static (Uri Uri, string RegisteredDomain)? LookupUri(IReadOnlyDictionary<string, Uri> map, string domain)
     {
         // RFC 9224 longest label-wise suffix match; never use user input as a host or base URI.
         for (int i = 0; i < domain.Length; i++)
         {
             if (i > 0 && domain[i - 1] != '.') continue;
-            if (!map.TryGetValue(domain.Substring(i), out var endpoint)) continue;
-            return new UriBuilder(endpoint)
+            string suffix = domain.Substring(i);
+            if (!map.TryGetValue(suffix, out var endpoint)) continue;
+            var registeredDomain = PublicSuffixRules.RegisteredDomain(domain, suffix.Count(c => c == '.') + 1);
+            if (registeredDomain == null) return null;
+            var uri = new UriBuilder(endpoint)
             {
-                Path = endpoint.AbsolutePath.TrimEnd('/') + "/domain/" + Uri.EscapeDataString(domain)
+                Path = endpoint.AbsolutePath.TrimEnd('/') + "/domain/" + Uri.EscapeDataString(registeredDomain)
             }.Uri;
+            return (uri, registeredDomain);
         }
         return null;
     }
