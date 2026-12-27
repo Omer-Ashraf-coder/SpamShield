@@ -11,12 +11,12 @@ public sealed class ReportingRetentionSettingsTests
         var store = new InMemoryReportingRetentionSettingsStore("deployment-a");
         var initial = await store.ReadAsync();
         Assert.Equal(30, initial.DetailDays);
-        Assert.Equal(13, initial.AnalyticsMonths);
+        Assert.Equal(0, initial.AnalyticsMonths);
         Assert.Equal(1L, initial.Version);
         var updated = Assert.IsType<ReportingRetentionSettings>(
             await store.TrySaveAsync(initial.Version, 90, false, "admin"));
         Assert.Equal(90, updated.DetailDays);
-        Assert.Equal(13, updated.AnalyticsMonths);
+        Assert.Equal(0, updated.AnalyticsMonths);
         Assert.Equal(2L, updated.Version);
         Assert.Equal("admin", updated.SavedBy);
         Assert.Equal(updated.Version, (await store.TrySaveAsync(updated.Version, 90, false, "admin"))!.Version);

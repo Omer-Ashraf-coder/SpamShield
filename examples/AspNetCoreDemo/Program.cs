@@ -264,8 +264,8 @@ try
         if (!yearly.IsSuccessStatusCode || !(await yearly.Content.ReadAsStringAsync()).Contains("Monthly activity", StringComparison.Ordinal))
             throw new InvalidOperationException("Yearly range failed.");
     using (var max = await client.GetAsync("/spamshield?range=max"))
-        if (!max.IsSuccessStatusCode || !(await max.Content.ReadAsStringAsync()).Contains("Max retained", StringComparison.Ordinal))
-            throw new InvalidOperationException("Max retained range failed.");
+        if (!max.IsSuccessStatusCode || !(await max.Content.ReadAsStringAsync()).Contains("All time (available history)", StringComparison.Ordinal))
+            throw new InvalidOperationException("All-time range failed.");
     using (var oversized = await client.GetAsync("/spamshield?range=30d&interval=Hourly"))
         if (oversized.StatusCode != HttpStatusCode.BadRequest)
             throw new InvalidOperationException("Oversized chart was not rejected.");
@@ -390,8 +390,8 @@ try
     string AdminCookie(string role)
     {
         var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get("DashboardTest");
-        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, "synthetic-" + role),
-            new Claim(ClaimTypes.Role, role) }, "DashboardTest");
+        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, "synthetic-" + role) }
+            .Concat(role.Split(',').Select(r => new Claim(ClaimTypes.Role, r))), "DashboardTest");
         string value = options.TicketDataFormat.Protect(new AuthenticationTicket(new ClaimsPrincipal(identity),
             new AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(2) }, "DashboardTest"));
         return options.Cookie.Name + "=" + value;
@@ -579,9 +579,15 @@ try
     string retentionBody = await retentionEditor.Content.ReadAsStringAsync();
     if (!retentionEditor.IsSuccessStatusCode || retentionEditor.Headers.CacheControl?.NoStore != true ||
         !retentionBody.Contains("value=\"30\" selected", StringComparison.Ordinal) ||
-        !retentionBody.Contains("13 months", StringComparison.Ordinal) ||
-        !editorBody.Contains("/staff-test/retention?theme=dark", StringComparison.Ordinal))
+        !retentionBody.Contains("Chart totals are kept indefinitely", StringComparison.Ordinal) ||
+        editorBody.Contains("id=\"retention\"", StringComparison.Ordinal))
         throw new InvalidOperationException("Retention defaults or navigation missing.");
+    using var combinedSettings = await PolicyRequest(HttpMethod.Get, policyRole + "," + retentionRole, theme: "dark");
+    string combinedBody = await combinedSettings.Content.ReadAsStringAsync();
+    if (!combinedSettings.IsSuccessStatusCode || !combinedBody.Contains("id=\"retention\"", StringComparison.Ordinal) ||
+        !combinedBody.Contains("action=\"/staff-test/retention?theme=dark\"", StringComparison.Ordinal) ||
+        !combinedBody.Contains("Save retention", StringComparison.Ordinal))
+        throw new InvalidOperationException("Authorized inline retention panel missing.");
     string retentionCookie = retentionEditor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
     string retentionToken = Field(retentionBody, "__RequestVerificationToken");
     var retentionFields = new Dictionary<string, string>
@@ -621,6 +627,17 @@ try
     using var replayedRetention = await RetentionRequest(HttpMethod.Post, retentionRole, retentionCookie, retentionConfirm);
     if (replayedRetention.StatusCode != HttpStatusCode.Conflict)
         throw new InvalidOperationException("Replayed retention confirmation accepted.");
+    string combinedCookie = combinedSettings.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+    using var inlineSave = await RetentionRequest(HttpMethod.Post, policyRole + "," + retentionRole, combinedCookie,
+        new Dictionary<string, string>
+        {
+            ["operation"] = "save", ["version"] = "3", ["days"] = "60", ["returnToSettings"] = "yes",
+            ["__RequestVerificationToken"] = Field(combinedBody, "__RequestVerificationToken")
+        });
+    if (inlineSave.StatusCode != HttpStatusCode.Redirect ||
+        inlineSave.Headers.Location?.OriginalString != "/staff-test/policy?theme=dark#retention" ||
+        (await retentionSettings.ReadAsync()).DetailDays != 60)
+        throw new InvalidOperationException("Inline retention save did not return to settings.");
     Console.WriteLine("Retention settings: defaults, separate authorization, CSRF, safe bounds, confirmation and revision conflicts passed.");
 
     Console.WriteLine("HTTP integration self-test passed: 2 synthetic dispatches, 6 withheld before endpoint-budget test, identical public responses.");

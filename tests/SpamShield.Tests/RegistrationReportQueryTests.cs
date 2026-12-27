@@ -13,7 +13,7 @@ public sealed class RegistrationReportQueryTests
     public void QueryBoundsAndContactPrivacyAreValidated()
     {
         Assert.Throws<ArgumentException>(() => new RegistrationReportQuery(Start, Start));
-        Assert.Throws<ArgumentException>(() => new RegistrationReportQuery(Start, Start.AddDays(1831)));
+        Assert.Throws<ArgumentException>(() => new RegistrationReportQuery(Start, Start.AddYears(401)));
         Assert.Throws<ArgumentException>(() => new RegistrationReportQuery(Start, Start.AddDays(18), interval: RegistrationReportInterval.Hourly));
         Assert.Throws<ArgumentException>(() => new RegistrationReportQuery(Start.AddMinutes(1), Start.AddHours(1)));
         Assert.Throws<ArgumentException>(() => new RegistrationReportQuery(Start, Start.AddHours(1), minimumRisk: 70, maximumRisk: 20));
@@ -25,6 +25,23 @@ public sealed class RegistrationReportQueryTests
         var query = new RegistrationReportQuery(Start, Start.AddHours(1), reasons: new[] { "ReasonA", "ReasonA" }, emailDomain: "EXAMPLE.ORG");
         Assert.Single(query.Reasons);
         Assert.Equal("example.org", query.EmailDomain);
+    }
+
+    [Fact]
+    public void AllTimeResolvesBeyondFiveYearsAndKeepsBucketsBounded()
+    {
+        var old = Start.AddYears(-9);
+        var all = new RegistrationReportQuery(RegistrationReportQuery.EarliestReportingHour, Start.AddHours(1), allRetained: true);
+        var resolved = all.ResolveRetainedRange(old);
+        Assert.Equal(old, resolved.From);
+        Assert.Equal(RegistrationReportInterval.Yearly, resolved.EffectiveInterval);
+        Assert.Equal(10, resolved.Buckets().Count);
+        var report = new RegistrationReportPage(Array.Empty<RegistrationReportRow>(),
+            new[] { new RegistrationReportHour(RegistrationReportQuery.BucketStart(old, RegistrationReportInterval.Yearly), RegistrationOutcome.Blocked, 4) },
+            Array.Empty<string>(), false, "Test", effectiveFrom: old);
+        string csv = RegistrationReportCsv.Analytics(report, all);
+        Assert.Contains(old.ToString("yyyy-MM-dd"), csv);
+        Assert.Contains(",4,", csv);
     }
 
     [Fact]
