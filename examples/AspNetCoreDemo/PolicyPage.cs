@@ -18,32 +18,33 @@ public static class PolicyPage
 {
     public static void MapProtectedPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         string authorizationPolicy, DetectorPolicyManager manager, SpamDetector detector,
-        IRegistrationReportReader? scopedReporting = null, string? registrationPath = null)
+        IRegistrationReportReader? scopedReporting = null, string? registrationPath = null, string? retentionPath = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("A dedicated policy-management authorization policy is required.", nameof(authorizationPolicy));
         ArgumentNullException.ThrowIfNull(manager);
         ArgumentNullException.ThrowIfNull(detector);
-        if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)))
+        if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)) ||
+            (retentionPath != null && !DashboardChrome.IsLocalPath(retentionPath)))
             throw new ArgumentException("Expected fixed local dashboard paths.");
         endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false, registrationPath))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath))).RequireAuthorization(authorizationPolicy);
         endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false, registrationPath))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath))).RequireAuthorization(authorizationPolicy);
     }
 
     // Synthetic loopback demo only. Never map this route in a real application.
     internal static void MapDemoPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         DetectorPolicyManager manager, SpamDetector detector, IRegistrationReportReader reporting)
     {
-        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield")));
-        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield")));
+        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention")));
+        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention")));
     }
 
     private sealed record Ticket(string Actor, long ExpectedVersion, string Payload, long? RestoreVersion);
 
     private static async Task<IResult> Handle(HttpContext http, DetectorPolicyManager manager, SpamDetector detector,
-        IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath)
+        IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath, string? retentionPath)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -70,7 +71,7 @@ public static class PolicyPage
             {
                 var current = await manager.RefreshAsync(ct);
                 var history = await manager.ReadHistoryAsync(ct);
-                return Html(Render(current, history, Token(antiforgery, http), detector, demo, registrationPath, theme));
+                return Html(Render(current, history, Token(antiforgery, http), detector, demo, registrationPath, theme, retentionPath: retentionPath));
             }
 
             // Bound form parsing and accept only standard same-origin HTML forms.
@@ -113,7 +114,7 @@ public static class PolicyPage
             {
                 var history = await manager.ReadHistoryAsync(ct);
                 return Html(Render(active, history, Token(antiforgery, http), detector, demo, registrationPath, theme,
-                    "No changes to review. Choose a different setting first. Your current settings are still active."));
+                    "No changes to review. Choose a different setting first. Your current settings are still active.", retentionPath));
             }
             string impact = await PreviewImpact(reporting, active.Policy, draft, ct);
             string preview = protector.Protect(JsonSerializer.Serialize(new Ticket(actor, active.Version, draft.Encode(), restore)),
@@ -231,9 +232,12 @@ public static class PolicyPage
     }
 
     private static string Render(DetectorPolicyRevision current, IReadOnlyList<DetectorPolicyRevision> history,
-        string token, SpamDetector detector, bool demo, string? registrationPath, string theme, string? notice = null)
+        string token, SpamDetector detector, bool demo, string? registrationPath, string theme, string? notice = null, string? retentionPath = null)
     {
         var html = Start(current, detector, demo, registrationPath, theme);
+        if (retentionPath != null)
+            html.Append("<div class=\"actions\"><a class=\"button\" href=\"").Append(E(DashboardChrome.WithTheme(retentionPath, theme)))
+                .Append("\">Data retention</a></div>");
         if (notice != null) html.Append("<p role=\"status\" class=\"notice\">").Append(E(notice)).Append("</p>");
         html.Append("<section class=\"panel\"><h2>Detection rules</h2><form method=\"post\">")
             .Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)))

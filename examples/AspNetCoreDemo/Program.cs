@@ -66,6 +66,7 @@ builder.Services.AddSingleton<FakeMailSender>();
 builder.Services.AddAntiforgery(options => options.Cookie.SameSite = SameSiteMode.Strict);
 var policies = await DetectorPolicyManager.LoadAsync(new InMemoryDetectorPolicyStore("example-staging"));
 builder.Services.AddSingleton(policies);
+var retentionSettings = new InMemoryReportingRetentionSettingsStore("example-staging");
 if (selfTest)
 {
     // Exercise the protected mapping with real cookie authentication on the ephemeral test
@@ -88,6 +89,7 @@ if (selfTest)
         options.AddPolicy("DashboardStaffTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationSecurityAdmin"));
         options.AddPolicy("PolicyAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationPolicyAdmin"));
         options.AddPolicy("OperationsAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationOperationsAdmin"));
+        options.AddPolicy("RetentionAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationRetentionAdmin"));
     });
 }
 var app = builder.Build();
@@ -109,6 +111,7 @@ if (dashboardDemo && !selfTest)
     app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy", "/spamshield/operations"));
     app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
     app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapDemoRetentionDashboard("/spamshield/retention", retentionSettings);
 }
 else app.MapGet("/spamshield", DashboardPage.RenderResponse);
 if (selfTest)
@@ -121,7 +124,9 @@ if (selfTest)
     app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
         ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting");
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
-        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting");
+        app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting", retentionPath: "/staff-test/retention");
+    app.MapProtectedRetentionDashboard("/staff-test/retention", "RetentionAdminTest", retentionSettings,
+        registrationPath: "/staff-test/reporting", policyPath: "/staff-test/policy");
 }
 app.MapPost("/registration/verification", (RegistrationInput input, HttpContext context,
     SpamDetector detector, VerificationGuard guard, FakeMailSender sender, RegistrationAudit audit, DetectorPolicyManager policyManager) =>
