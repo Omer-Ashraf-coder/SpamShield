@@ -74,14 +74,14 @@ Before adoption, verify fresh receipts survive, expired receipts/findings disapp
 The protected **Settings → Data retention** page changes the lifetime of registration
 receipts and findings for one trusted deployment (all schools/scopes within it).
 The defaults are 30 days for registration details and no automatic expiry for chart totals.
-Staff can choose 30, 60, 90, 180 or 365 days; a previously approved custom value
-between 30 and 365 remains selectable. Chart totals are kept indefinitely unless the DBA explicitly sets a finite window. The web form only changes registration detail retention. The page asks for confirmation before shortening retention and
+Staff can enter any whole number from 30 to 365 days (for example, 45 days).
+The minimum of 30 days prevents delayed retries from being counted twice. Chart totals are kept indefinitely unless the DBA explicitly sets a finite window. The web form only changes registration detail retention. The page asks for confirmation before shortening retention and
 never deletes anything itself. It does not change accounts, policies, guard
 state or backup retention. The single settings row stores only the current
 revision, retention windows, last-change time and administrator ID.
 
 To try the UI with synthetic data, run the local dashboard and open
-[Data retention](http://localhost:5080/spamshield/retention) from Settings.
+[Settings](http://localhost:5080/spamshield/policy) and find the Data retention box.
 Preview settings reset on restart and do not prune even the synthetic history.
 
 ### Enable managed retention in an approved SQL staging deployment
