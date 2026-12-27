@@ -60,22 +60,30 @@ public sealed class VerificationChallengeService
         if (email == null || !ValidId(pendingRegistrationId) || !ValidId(request.Scope))
             return new ChallengeIssueResult(ChallengeIssueStatus.InvalidRequest);
 
-        var permit = _guard.TryAcquire(request);
-        if (!permit.CanSend || permit.PermitId is not Guid permitId || permitId == Guid.Empty)
-            return new ChallengeIssueResult(permit.Decision == VerificationDecision.StoreUnavailable
-                ? ChallengeIssueStatus.StoreUnavailable : ChallengeIssueStatus.AdmissionDenied);
-
         var flow = Fingerprint("registration-flow", request.Scope, pendingRegistrationId);
         var binding = Fingerprint("registration-email", flow, email);
         var id = Guid.NewGuid();
         // RandomNumberGenerator.GetInt32 samples without modulo bias. Preserve leading zeros.
         string code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
         var digest = Digest("registration-code", binding, id.ToString("D"), code);
-        var now = _clock();
+        ChallengeReservation Reservation(DateTimeOffset now) => new ChallengeReservation(id, flow, binding, digest, now,
+            _codeLifetime, _flowLifetime, _maxFailures, _maxIssues);
         try
         {
-            var issued = _store.TryIssue(new ChallengeReservation(id, flow, binding, digest, now,
-                _codeLifetime, _flowLifetime, _maxFailures, _maxIssues));
+            // A preflight avoids spending shared send capacity on known ineligible flows.
+            // It grants no permission: the guarded atomic issue still has the final say.
+            if (_store is IVerificationChallengeIssuePreflight preflight &&
+                preflight.CheckIssue(Reservation(_clock())) is ChallengeIssueStatus denied)
+                return new ChallengeIssueResult(denied == ChallengeIssueStatus.Issued
+                    ? ChallengeIssueStatus.StoreUnavailable : denied);
+
+            var permit = _guard.TryAcquire(request);
+            if (!permit.CanSend || permit.PermitId is not Guid permitId || permitId == Guid.Empty)
+                return new ChallengeIssueResult(permit.Decision == VerificationDecision.StoreUnavailable
+                    ? ChallengeIssueStatus.StoreUnavailable : ChallengeIssueStatus.AdmissionDenied);
+
+            var now = _clock();
+            var issued = _store.TryIssue(Reservation(now));
             if (issued == null)
                 return new ChallengeIssueResult(ChallengeIssueStatus.StoreUnavailable);
             if (issued.Status != ChallengeIssueStatus.Issued)

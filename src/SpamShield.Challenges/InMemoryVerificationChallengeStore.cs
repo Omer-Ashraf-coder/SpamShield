@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace SpamShield.Challenges;
 
 /// <summary>Bounded, atomic process-local store. Production replicas need shared durable state.</summary>
-public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeStore
+public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeIssuePreflight
 {
     private sealed class Flow
     {
@@ -58,35 +58,13 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
         lock (_gate)
         {
             var now = NormalizeTime(reservation.Now);
-            Sweep(now);
-            if (!_flows.TryGetValue(reservation.FlowFingerprint, out var flow))
+            var denied = CheckIssueCore(reservation, now, out var flow);
+            if (denied.HasValue) return new ChallengeStoreIssueResult(denied.Value);
+            if (flow == null)
             {
-                if (_flows.Count >= _maxFlows)
-                {
-                    Sweep(now, true);
-                    if (_flows.Count >= _maxFlows)
-                        return new ChallengeStoreIssueResult(ChallengeIssueStatus.StoreUnavailable);
-                }
                 flow = new Flow(reservation, now);
                 _flows.Add(reservation.FlowFingerprint, flow);
             }
-            else if (flow.Expiry <= now)
-            {
-                // Expired server-side pending registrations must not be reused by the host.
-                Remove(reservation.FlowFingerprint, flow);
-                flow = new Flow(reservation, now);
-                _flows.Add(reservation.FlowFingerprint, flow);
-            }
-
-            if (flow.Verified) return new ChallengeStoreIssueResult(ChallengeIssueStatus.AlreadyVerified);
-            if (!_keepExistingFlowPolicy && (flow.MaximumFailures != reservation.MaximumFailedAttempts ||
-                flow.MaximumIssues != reservation.MaximumIssues || flow.Lifetime != reservation.FlowLifetime ||
-                flow.CodeLifetime != reservation.CodeLifetime))
-                return new ChallengeStoreIssueResult(ChallengeIssueStatus.StoreUnavailable);
-            if (flow.FailedAttempts >= flow.MaximumFailures)
-                return new ChallengeStoreIssueResult(ChallengeIssueStatus.AttemptsExhausted);
-            if (flow.Issues >= flow.MaximumIssues)
-                return new ChallengeStoreIssueResult(ChallengeIssueStatus.IssueLimit);
 
             // Replacement invalidates the previous challenge but preserves the absolute flow deadline
             // and cumulative guessing budget, including if the proposed recipient changes.
@@ -99,6 +77,40 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeS
             flow.Issues++;
             return new ChallengeStoreIssueResult(ChallengeIssueStatus.Issued, flow.ChallengeId, flow.CodeExpiry, now);
         }
+    }
+
+    public ChallengeIssueStatus? CheckIssue(ChallengeReservation reservation)
+    {
+        if (reservation == null) throw new ArgumentNullException(nameof(reservation));
+        lock (_gate)
+        {
+            var now = NormalizeTime(reservation.Now);
+            return CheckIssueCore(reservation, now, out _);
+        }
+    }
+
+    private ChallengeIssueStatus? CheckIssueCore(ChallengeReservation reservation, DateTimeOffset now, out Flow? flow)
+    {
+        Sweep(now);
+        if (_flows.TryGetValue(reservation.FlowFingerprint, out flow) && flow.Expiry <= now)
+        {
+            // Expired pending IDs must not be reused by the host.
+            Remove(reservation.FlowFingerprint, flow);
+            flow = null;
+        }
+        if (flow == null)
+        {
+            if (_flows.Count >= _maxFlows) Sweep(now, true);
+            return _flows.Count >= _maxFlows ? ChallengeIssueStatus.StoreUnavailable : null;
+        }
+        if (flow.Verified) return ChallengeIssueStatus.AlreadyVerified;
+        if (!_keepExistingFlowPolicy && (flow.MaximumFailures != reservation.MaximumFailedAttempts ||
+            flow.MaximumIssues != reservation.MaximumIssues || flow.Lifetime != reservation.FlowLifetime ||
+            flow.CodeLifetime != reservation.CodeLifetime))
+            return ChallengeIssueStatus.StoreUnavailable;
+        if (flow.FailedAttempts >= flow.MaximumFailures) return ChallengeIssueStatus.AttemptsExhausted;
+        if (flow.Issues >= flow.MaximumIssues) return ChallengeIssueStatus.IssueLimit;
+        return null;
     }
 
     public ChallengeVerificationStatus TryVerify(ChallengeAttempt attempt)
