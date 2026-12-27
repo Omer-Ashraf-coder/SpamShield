@@ -12,6 +12,7 @@ namespace SpamShield;
 public sealed class SpamDetector
 {
     private readonly ShieldMode _mode;
+    private readonly bool _allowPolicyModeOverride;
     private readonly bool _requireEmail;
     private readonly bool _requirePhone;
     private readonly bool _assumeNanp;
@@ -43,6 +44,7 @@ public sealed class SpamDetector
             throw new ArgumentOutOfRangeException(nameof(options.RecentDomainAge));
 
         _mode = options.Mode;
+        _allowPolicyModeOverride = options.AllowPolicyModeOverride;
         _requireEmail = options.RequireEmail;
         _requirePhone = options.RequirePhone;
         _assumeNanp = options.AssumeNanpForNationalPhone;
@@ -66,6 +68,9 @@ public sealed class SpamDetector
 
     /// <summary>The immutable host settings used when no scoped override is present.</summary>
     public ShieldMode Mode => _mode;
+    public bool AllowsPolicyModeOverride => _allowPolicyModeOverride;
+    public ShieldMode GetEffectiveMode(DetectorPolicy? policy = null) =>
+        _allowPolicyModeOverride ? policy?.ModeOverride ?? _mode : _mode;
     public int DefaultReviewThreshold => _reviewThreshold;
 
     /// <summary>Describe an editable rule's host baseline without evaluating a registration.
@@ -316,6 +321,6 @@ public sealed class SpamDetector
         var recommendation = findings.Any(f => f.HardReject) ? SpamDecision.Reject
             : forcedReview || score >= threshold || (_reviewOnCapacity && findings.Any(f => f.Code == ReasonCode.HistoryCapacityReached))
                 ? SpamDecision.Review : SpamDecision.Allow;
-        return new DetectionResult(recommendation, _mode, score, findings.AsReadOnly(), revision?.Version ?? 0);
+        return new DetectionResult(recommendation, GetEffectiveMode(revision?.Policy), score, findings.AsReadOnly(), revision?.Version ?? 0);
     }
 }

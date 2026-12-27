@@ -94,6 +94,9 @@ public sealed class DetectionResult
 public sealed class ShieldOptions
 {
     public ShieldMode Mode { get; set; } = ShieldMode.Monitor;
+    /// <summary>Allow trusted, scoped policy revisions to change detector mode. Off by default.
+    /// Enable only after all application instances understand mode overrides.</summary>
+    public bool AllowPolicyModeOverride { get; set; }
     public bool RequireEmail { get; set; } = true;
     public bool RequirePhone { get; set; }
     /// <summary>Opt in only if the host knows national numbers are North American.</summary>
