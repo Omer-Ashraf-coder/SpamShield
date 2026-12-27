@@ -53,6 +53,7 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
     private SqlServerRegistrationReporting(Func<DbConnection> connections, RegistrationReportingOptions options)
     {
         _connections = connections;
+        DeploymentId = options.DeploymentId;
         _includeMaskedContacts = options.IncludeMaskedContacts;
         _commandTimeout = options.CommandTimeoutSeconds;
         _probeTimeout = options.WriteTimeoutSeconds;
@@ -114,6 +115,7 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
     }
 
     public bool Enabled => _buffer != null;
+    public string? DeploymentId { get; }
 
     /// <summary>One stable ID per attempt (or rate-limit batch). The return value concerns reporting only.</summary>
     public ReportingCaptureStatus Capture(Guid attemptId, string trustedScope, DateTimeOffset occurredAt,

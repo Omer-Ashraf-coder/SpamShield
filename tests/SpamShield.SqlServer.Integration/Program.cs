@@ -292,6 +292,25 @@ VALUES ('retention-test','tenant-a',DATEADD(month,-14,@hour),'Blocked','Reject',
 INSERT INTO dbo.SpamShieldRegistrationReasonHourly (DeploymentId,Scope,HourUtc,Outcome,Reason,AttemptCount)
 SELECT DeploymentId,Scope,HourUtc,Outcome,'DisposableEmailDomain',AttemptCount FROM dbo.SpamShieldRegistrationHourly
 WHERE DeploymentId IN ('retention-test','retention-other');");
+    await using var disabledReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions(),
+        _ => null, SqlClientFactory.Instance);
+    var retentionOps = new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "retention-test", "tenant-a",
+        storageReader: Connect);
+    var beforeCleanup = await retentionOps.ReadAsync();
+    Require(beforeCleanup.Connection == ReportingConnectionHealth.Disabled && beforeCleanup.Delivery == null &&
+        beforeCleanup.Retention is { ExpiredEvents: true, ExpiredHours: true, ExpiredReasons: true } &&
+        beforeCleanup.Storage?.Count == 4 && beforeCleanup.Activity?.Total == 0,
+        "Registration operations did not distinguish disabled delivery, retention backlog and empty activity.");
+    await Execute(@"DECLARE @base datetime2(7)='2000-01-01T00:00:00';
+DECLARE @hour datetime2(7)=DATEADD(hour,DATEDIFF(hour,@base,SYSUTCDATETIME())-2,@base);
+INSERT INTO dbo.SpamShieldRegistrationHourly (DeploymentId,Scope,HourUtc,Outcome,Recommendation,AttemptCount)
+VALUES ('operations-test','tenant-a',@hour,'RateLimited','Reject',7),
+       ('operations-test','tenant-b',@hour,'RateLimited','Reject',999),
+       ('operations-other','tenant-a',@hour,'RateLimited','Reject',999);");
+    var activeOps = await new SqlServerRegistrationOperationsReader(disabledReporting, Connect, "operations-test", "tenant-a")
+        .ReadAsync();
+    Require(activeOps.Activity?.Total == 7 && activeOps.Storage == null && !activeOps.StorageRequested,
+        "Registration operations reported activity outside its trusted scope or invented storage data.");
     // The application writer cannot run or impersonate maintenance. The dedicated
     // role can execute only the procedure, not issue arbitrary deletes or read state.
     await Execute(@"EXECUTE AS USER = 'SpamShieldWriterProbe';
@@ -349,6 +368,9 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='ret
         throw new InvalidOperationException("Expired replay recreated a deleted receipt.");
     }
     catch (SqlException ex) when (ex.Number == 50011) { }
+    var afterCleanup = await retentionOps.ReadAsync();
+    Require(afterCleanup.Retention is { HasBacklog: false },
+        "Registration operations showed an expired backlog after cleanup or included another deployment.");
     var historicalHour = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow.AddDays(-31));
     var historical = await new SqlServerRegistrationReportReader(Connect, "retention-test", "tenant-a")
         .ReadAsync(new RegistrationReportQuery(historicalHour.AddHours(-1), historicalHour.AddHours(2)));
