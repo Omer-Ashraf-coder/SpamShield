@@ -85,6 +85,7 @@ if (selfTest)
     {
         options.AddPolicy("DashboardStaffTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationSecurityAdmin"));
         options.AddPolicy("PolicyAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationPolicyAdmin"));
+        options.AddPolicy("OperationsAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationOperationsAdmin"));
     });
 }
 var app = builder.Build();
@@ -103,8 +104,9 @@ app.UseRateLimiter();
 // the host's authenticated, authorized staff policy. Do not expose this demo externally.
 if (dashboardDemo && !selfTest)
 {
-    app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy"));
+    app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy", "/spamshield/operations"));
     app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>());
 }
 else app.MapGet("/spamshield", DashboardPage.RenderResponse);
 if (selfTest)
@@ -113,7 +115,9 @@ if (selfTest)
     app.UseAuthorization();
     app.MapProtectedDashboard("/staff-test/spamshield", "DashboardStaffTest");
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
-        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy");
+        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy", operationsPath: "/staff-test/operations");
+    app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
+        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting");
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
         app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting");
 }
@@ -200,6 +204,9 @@ try
             if (hour % 4 == 0)
                 for (int i = 0; i < 10; i++) demoAudit.Record(AuditOutcome.RateLimited);
         }
+        // Synthetic traffic only: demonstrate a threshold alert without adding detailed rows or sending email.
+        previewClock = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(-1).AddMinutes(10);
+        for (int i = 0; i < 120; i++) demoAudit.Record(AuditOutcome.RateLimited);
         previewClock = null;
     }
 
@@ -375,6 +382,35 @@ try
     if (!themedReporting.IsSuccessStatusCode || !reportingBody.Contains("href=\"/staff-test/policy?theme=dark\"", StringComparison.Ordinal) ||
         !reportingBody.Contains(">Settings</a>", StringComparison.Ordinal))
         throw new InvalidOperationException("Settings navigation is missing.");
+    if (!reportingBody.Contains("href=\"/staff-test/operations?theme=dark\"", StringComparison.Ordinal) ||
+        !reportingBody.Contains("How the risk score was calculated", StringComparison.Ordinal) ||
+        !reportingBody.Contains("Points are not a probability of spam", StringComparison.Ordinal))
+        throw new InvalidOperationException("Operations navigation or recorded risk explanations are missing.");
+    async Task<HttpResponseMessage> OperationsRequest(HttpMethod method, string? role = null)
+    {
+        using var request = new HttpRequestMessage(method, "/staff-test/operations?theme=dark&scope=other");
+        if (role != null) request.Headers.Add("Cookie", AdminCookie(role));
+        return await policyClient.SendAsync(request);
+    }
+    using var anonymousOps = await OperationsRequest(HttpMethod.Get);
+    using var customerOps = await OperationsRequest(HttpMethod.Get, "Customer");
+    using var reportingOps = await OperationsRequest(HttpMethod.Get, "RegistrationSecurityAdmin");
+    using var policyOps = await OperationsRequest(HttpMethod.Get, "RegistrationPolicyAdmin");
+    using var authorizedOps = await OperationsRequest(HttpMethod.Get, "RegistrationOperationsAdmin");
+    using var writeOps = await OperationsRequest(HttpMethod.Post, "RegistrationOperationsAdmin");
+    string operationsBody = await authorizedOps.Content.ReadAsStringAsync();
+    if (anonymousOps.StatusCode != HttpStatusCode.Unauthorized || customerOps.StatusCode != HttpStatusCode.Forbidden ||
+        reportingOps.StatusCode != HttpStatusCode.Forbidden || policyOps.StatusCode != HttpStatusCode.Forbidden ||
+        authorizedOps.StatusCode != HttpStatusCode.OK || writeOps.StatusCode != HttpStatusCode.MethodNotAllowed ||
+        authorizedOps.Headers.CacheControl?.NoStore != true ||
+        !operationsBody.Contains("Local memory", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Activity and alerts", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Optional storage statistics are not configured", StringComparison.Ordinal) ||
+        !operationsBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
+        operationsBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
+        operationsBody.Contains("tenant-b", StringComparison.Ordinal))
+        throw new InvalidOperationException("Operations authorization, privacy, navigation or read-only behavior failed.");
+    Console.WriteLine("Operations dashboard: dedicated staff role, no contact data, read-only route and no-store passed.");
     using var noPolicyAuth = await PolicyRequest(HttpMethod.Get);
     using var readOnlyPolicyAuth = await PolicyRequest(HttpMethod.Get, "RegistrationSecurityAdmin");
     using var noPolicyPost = await PolicyRequest(HttpMethod.Post, "Customer");

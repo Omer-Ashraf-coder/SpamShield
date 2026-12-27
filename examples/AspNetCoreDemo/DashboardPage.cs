@@ -19,11 +19,11 @@ public static class DashboardPage
     // The host constructs this reader with server-owned scope and deployment and
     // separate read-only credentials. The caller cannot choose a different scope.
     public static RouteHandlerBuilder MapProtectedReportingDashboard(this IEndpointRouteBuilder endpoints,
-        string path, string authorizationPolicy, IRegistrationReportReader reader, string? policyPath = null)
+        string path, string authorizationPolicy, IRegistrationReportReader reader, string? policyPath = null, string? operationsPath = null)
     {
         RequirePolicy(authorizationPolicy);
         ArgumentNullException.ThrowIfNull(reader);
-        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => RenderReportResponse(http, reader, policyPath)))
+        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => RenderReportResponse(http, reader, policyPath, operationsPath)))
             .RequireAuthorization(authorizationPolicy);
     }
 
@@ -35,10 +35,10 @@ public static class DashboardPage
 
     public static Task<IResult> RenderResponse(HttpContext http, RegistrationAudit audit) => RenderReportResponse(http, audit);
 
-    internal static Task<IResult> RenderWithPolicyLink(HttpContext http, RegistrationAudit audit, string policyPath) =>
-        RenderReportResponse(http, audit, policyPath);
+    internal static Task<IResult> RenderWithPolicyLink(HttpContext http, RegistrationAudit audit, string policyPath, string? operationsPath = null) =>
+        RenderReportResponse(http, audit, policyPath, operationsPath);
 
-    private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader, string? policyPath = null)
+    private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader, string? policyPath = null, string? operationsPath = null)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] =
@@ -69,7 +69,7 @@ public static class DashboardPage
             if (export == "analytics")
                 return Results.File(Encoding.UTF8.GetBytes(RegistrationReportCsv.Analytics(result, query)), "text/csv; charset=utf-8", "spamshield-analytics.csv");
             return Results.Content(Render(result, query, Theme(http.Request.Query["theme"].ToString()),
-                http.Request.Query["zone"].ToString(), policyPath), "text/html; charset=utf-8");
+                http.Request.Query["zone"].ToString(), policyPath, operationsPath), "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
         catch (ArgumentException)
@@ -222,7 +222,7 @@ public static class DashboardPage
         return Render(RegistrationAudit.QuerySnapshot(snapshot, query), query);
     }
 
-    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null)
+    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null, string? operationsPath = null)
     {
         theme = Theme(theme);
         var tz = DisplayZone(zone);
@@ -277,6 +277,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
                 .Append(mode == theme ? " class=\"active\" aria-current=\"true\"" : "")
                 .Append(">").Append(char.ToUpperInvariant(mode[0])).Append(mode.Substring(1)).Append("</a>");
         html.Append("</nav>");
+        DashboardChrome.OperationsLink(html, operationsPath, theme);
         DashboardChrome.SettingsLink(html, policyPath, theme);
         html.Append("</div></header><main><div class=\"heading\"><div><h1>Registration activity</h1><p class=\"period\">")
             .Append(E(report.Source)).Append(" · ").Append(E(tz.Label)).Append(" · ").Append(E(TimeText(query.From)))

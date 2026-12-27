@@ -140,6 +140,20 @@ public sealed class RegistrationAudit : IRegistrationReportReader
         }
     }
 
+    // Operational counts only: no copy of retained contacts or individual registration records.
+    internal RegistrationOperationsSnapshot ReadOperations()
+    {
+        lock (_gate)
+        {
+            var now = Now();
+            Prune(now);
+            return new RegistrationOperationsSnapshot(now, ReportingConnectionHealth.LocalMemory,
+                activity: new RegistrationOperationsActivity(now,
+                    _hours.Select(kv => new RegistrationReportHour(kv.Key.Hour, kv.Key.Outcome, kv.Value))),
+                localEvictedDetails: _evicted, localCaptureFailures: CaptureFailures);
+        }
+    }
+
     public Task<RegistrationReportPage> ReadAsync(RegistrationReportQuery query, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
