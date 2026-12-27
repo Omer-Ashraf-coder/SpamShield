@@ -4,7 +4,7 @@ namespace SpamShield.Verification;
 /// Thread-safe process-local reference store. Rolling windows are exact, admissions are atomic,
 /// and state is bounded. Use an atomic shared implementation for a multi-instance deployment.
 /// </summary>
-public sealed partial class InMemoryVerificationGuardStore : IVerificationGuardStore
+public sealed partial class InMemoryVerificationGuardStore : IReservedCapacityVerificationGuardStore
 {
     private sealed class Counter
     {
@@ -198,15 +198,15 @@ public sealed partial class InMemoryVerificationGuardStore : IVerificationGuardS
         {
             if (!TryGetActive(bucket, now, out var counter))
                 return new VerificationAdmission(VerificationDecision.StoreUnavailable);
-            if (counter != null && counter.Events.Count >= bucket.Quota.Limit)
+            if (counter != null && counter.Events.Count >= bucket.AdmissionLimit)
             {
                 // A reduced limit or a burst of bounces may leave more live events than the limit.
                 // Wait until enough events expire, not merely the first one.
                 var boundary = counter.Events.First!;
-                for (int i = 0; i < counter.Events.Count - bucket.Quota.Limit; i++)
+                for (int i = 0; i < counter.Events.Count - bucket.AdmissionLimit; i++)
                     boundary = boundary.Next!;
-                return new VerificationAdmission(blocked, dimension: bucket.Dimension,
-                    retryAfter: boundary.Value + bucket.Quota.Window - now);
+                return new VerificationAdmission(blocked, null, bucket.Dimension, boundary.Value + bucket.Quota.Window - now,
+                    bucket.AdmissionLimit < bucket.Quota.Limit && counter.Events.Count < bucket.Quota.Limit);
             }
         }
         return null;

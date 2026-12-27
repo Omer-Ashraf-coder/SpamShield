@@ -114,6 +114,32 @@ public sealed class IndexedGuardStorageTests
         Assert.Equal(VerificationDecision.RecipientSuppressed, f.Worker().Guard.TryAcquire(request).Decision);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReservedCapacityMigrationFencesOldWorkersAndPreservesSharedHistory(bool indexed)
+    {
+        var f = new Fixture();
+        var old = new VerificationGuardOptions { ScopeQuota = new(5, TimeSpan.FromMinutes(1)) };
+        var next = new VerificationGuardOptions { ScopeQuota = new(5, TimeSpan.FromMinutes(1)), ReservedCapacityPercent = 20 };
+        for (int i = 0; i < 4; i++)
+            Assert.True(f.Worker(old, indexed).Guard.TryAcquire(Request(i)).CanSend);
+        var updated = f.Worker(next, indexed);
+        Assert.Equal(VerificationDecision.StoreUnavailable, updated.Guard.TryAcquire(Request(4)).Decision);
+        Assert.True(updated.TryUpdateGuardLimits(old));
+        Assert.Equal(VerificationDecision.StoreUnavailable, f.Worker(old, indexed).Guard.TryAcquire(Request(4)).Decision);
+        var blocked = f.Worker(next, indexed).Guard.TryAcquire(Request(4));
+        Assert.Equal(VerificationDimension.Scope, blocked.Dimension);
+        Assert.True(blocked.ReservedCapacityReached);
+        var trusted = VerificationRequest.ForTrustedContinuation("approved@example.org", IPAddress.Parse("192.0.2.2"));
+        Assert.True(f.Worker(next, indexed).Guard.TryAcquire(trusted).CanSend);
+        var full = updated.Guard.TryAcquire(trusted);
+        Assert.Equal(VerificationDimension.Scope, full.Dimension);
+        Assert.False(full.ReservedCapacityReached);
+        Assert.True(f.Worker(old, indexed).TryUpdateGuardLimits(next));
+        Assert.False(f.Worker(old, indexed).Guard.TryAcquire(Request(5)).CanSend);
+    }
+
     [Fact]
     public void PolicyMigrationRetainsHistoryAndFencesOldWorkers()
     {
