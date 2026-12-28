@@ -65,7 +65,9 @@ var replayStore = new InMemoryTurnstileReplayStore();
 var verifier = new TurnstileVerifier(protectedWidgetSecret, new TurnstileOptions
 {
     AllowedHostnames = new[] { "register.example.org" },
-    ExpectedAction = "register"
+    ExpectedAction = "register",
+    // Recommended starting point, not a universal limit. Tune for shared school networks.
+    MaximumAttemptsPerSourcePerMinute = 12
 }, replayStore);
 ```
 
@@ -73,12 +75,13 @@ At the registration endpoint:
 
 1. Independently enforce server-side request limits, body size, session authorization and CSRF protection. Cheap local contact screening can reject clear failures before making any external request.
 2. Resolve the expected context from the trusted pending form session, not from a client field. Reject missing, expired, already consumed or unauthorized context.
-3. Call the verifier using the submitted token and **server-resolved** context.
+3. Call the verifier using the submitted token, **server-resolved** context and trusted client IP. Configure proxy trust first; never use an arbitrary forwarded header.
 
 ```csharp
 var result = await verifier.VerifyAsync(
     submittedTurnstileToken,
     expectedContextFromTrustedSession,
+    trustedClientIp: serverResolvedClientIp,
     cancellationToken: HttpContext.RequestAborted);
 
 if (!result.IsVerified)
@@ -105,7 +108,7 @@ Only a fresh successful response with matching hostname, action, cdata and times
 
 The defaults limit each verifier to eight concurrent validations (no waiting queue), 120 allowed attempts in a rolling minute, a five-second provider deadline and a 16 KiB response limit. An attempt consumes the local budget before touching replay state. The ten-minute replay retention exceeds the documented five-minute token lifespan. Digest claims are retained even when the provider rejects the token, a timeout occurs, or the caller disconnects. A fresh widget token is required to try again.
 
-Optional: set `MaximumAttemptsPerSourcePerMinute = 12` to allow at most 12 attempts in a rolling minute per trusted IPv4 address or IPv6 /64. The default is 0 (off). Pass the host-resolved client IP for every call when enabled; missing or unspecified addresses are denied. IPv4-mapped IPv6 addresses share the IPv4 budget. The limit must be no greater than MaximumAttemptsPerMinute. For example, one source that makes 100 invalid attempts can use only 12 of the default 120 attempt slots. Denials at the per-source limit do not spend global slots or claim tokens. The global and source checks are atomic and expire using the same nondecreasing clock; source state is bounded by the global attempt limit. Enabling this does not send IPs to the provider unless IncludeRemoteIp is also enabled.
+Recommended starting point: set `MaximumAttemptsPerSourcePerMinute = 12` to allow at most 12 attempts in a rolling minute per trusted IPv4 address or IPv6 /64. The default is 0 (off). Pass the host-resolved client IP for every call when enabled; missing or unspecified addresses are denied. IPv4-mapped IPv6 addresses share the IPv4 budget. The limit must be no greater than MaximumAttemptsPerMinute. For example, one source that makes 100 invalid attempts can use only 12 of the default 120 attempt slots. Denials at the per-source limit do not spend global slots or claim tokens. The global and source checks are atomic and expire using the same nondecreasing clock; source state is bounded by the global attempt limit. Enabling this does not send IPs to the provider unless IncludeRemoteIp is also enabled.
 
 These local controls are not global endpoint rate limits. Many sources can still consume the shared local budget by submitting fabricated tokens. Each singleton has its own attempt budget; shared replay storage does not share attempt limits. A school or office may share one IP, so tune the source limit against real traffic. Apply independent application-wide and source/session throttling before calling the verifier. Tune budgets with legitimate peak traffic. A provider or store outage is a temporary denial, not permission to proceed, and no fallback to unverified registration is automatic. Do not retry automatically on unknown commit/transport outcomes.
 

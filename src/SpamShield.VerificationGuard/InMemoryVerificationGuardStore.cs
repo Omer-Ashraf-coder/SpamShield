@@ -89,7 +89,7 @@ public sealed partial class InMemoryVerificationGuardStore : IReservedCapacityVe
 
             var feedbackCheck = CheckBuckets(reservation.BounceBuckets, now, VerificationDecision.SourceCoolingDown);
             if (feedbackCheck != null) return feedbackCheck;
-            var sendCheck = CheckBuckets(reservation.SendBuckets, now, VerificationDecision.RateLimited);
+            var sendCheck = CheckBuckets(reservation.SendBuckets, now, VerificationDecision.RateLimited, reservation.ObserveBudgets);
             if (sendCheck != null) return sendCheck;
 
             // Check every bound before consuming any quota. Refuse to send rather than silently evict live state.
@@ -105,13 +105,16 @@ public sealed partial class InMemoryVerificationGuardStore : IReservedCapacityVe
                 return new VerificationAdmission(VerificationDecision.StoreUnavailable);
 
             _permits.Add(reservation.PermitId, new Permit(reservation, now + reservation.FeedbackLifetime));
+            var samples = reservation.ObserveBudgets ? new List<VerificationBudgetSample>(4) : null;
             foreach (var bucket in reservation.SendBuckets)
             {
                 var counter = GetOrCreate(bucket);
                 counter.Events.AddLast(now);
                 _events++;
+                if (samples != null && VerificationBudgetSample.IsShared(bucket.Dimension))
+                    samples.Add(new VerificationBudgetSample(bucket, counter.Events.Count, now));
             }
-            return new VerificationAdmission(VerificationDecision.Allowed, reservation.PermitId);
+            return new VerificationAdmission(VerificationDecision.Allowed, reservation.PermitId) { BudgetSamples = samples };
         }
     }
 
@@ -193,7 +196,7 @@ public sealed partial class InMemoryVerificationGuardStore : IReservedCapacityVe
             new VerificationBucket(b.Fingerprint, b.Dimension, _currentBounceQuota));
 
     private VerificationAdmission? CheckBuckets(IReadOnlyList<VerificationBucket> buckets, DateTimeOffset now,
-        VerificationDecision blocked)
+        VerificationDecision blocked, bool observeBudgets = false)
     {
         foreach (var bucket in buckets)
         {
@@ -207,7 +210,11 @@ public sealed partial class InMemoryVerificationGuardStore : IReservedCapacityVe
                 for (int i = 0; i < counter.Events.Count - bucket.AdmissionLimit; i++)
                     boundary = boundary.Next!;
                 return new VerificationAdmission(blocked, null, bucket.Dimension, boundary.Value + bucket.Quota.Window - now,
-                    bucket.AdmissionLimit < bucket.Quota.Limit && counter.Events.Count < bucket.Quota.Limit);
+                    bucket.AdmissionLimit < bucket.Quota.Limit && counter.Events.Count < bucket.Quota.Limit)
+                {
+                    BudgetSamples = observeBudgets && VerificationBudgetSample.IsShared(bucket.Dimension)
+                        ? new[] { new VerificationBudgetSample(bucket, counter.Events.Count, now) } : null
+                };
             }
         }
         return null;

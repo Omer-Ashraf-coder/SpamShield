@@ -34,12 +34,14 @@ public sealed class VerificationGuard
     private readonly IVerificationGuardStore _store;
     private readonly Func<DateTimeOffset> _clock;
     private readonly Action<StorageDiagnostic>? _diagnostics;
+    private readonly Action<VerificationBudgetObservation>? _budgetObserver;
 
     public VerificationGuard(VerificationGuardOptions? options = null, IVerificationGuardStore? store = null,
         byte[]? fingerprintKey = null, Func<DateTimeOffset>? clock = null)
     {
         options ??= new VerificationGuardOptions();
         _diagnostics = options.OnStorageFailure;
+        _budgetObserver = options.OnBudgetObserved;
         if (options.ReservedCapacityPercent < 0 || options.ReservedCapacityPercent > 90)
             throw new ArgumentOutOfRangeException(nameof(options.ReservedCapacityPercent));
         if (options.ReservedCapacityPercent > 0 && store != null && store is not IReservedCapacityVerificationGuardStore)
@@ -156,13 +158,22 @@ public sealed class VerificationGuard
 
         var id = Guid.NewGuid();
         var reservation = new VerificationReservation(id, recipientFingerprint, send.AsReadOnly(), bounce.AsReadOnly(),
-            _clock(), _feedbackLifetime, _suppressionLifetime);
+            _clock(), _feedbackLifetime, _suppressionLifetime, _budgetObserver != null);
         try
         {
             var admission = _store.TryReserve(reservation);
             // Never allow an inconsistent adapter response to authorize a send.
             if (admission == null || (admission.Decision == VerificationDecision.Allowed && admission.PermitId != id))
                 return new VerificationAdmission(VerificationDecision.StoreUnavailable);
+            // Observe only completed storage operations, outside its lock/transaction.
+            // Callback failures must not turn a committed permit into a failed admission.
+            if (_budgetObserver != null && admission.BudgetSamples != null &&
+                (admission.Decision == VerificationDecision.Allowed || admission.Decision == VerificationDecision.RateLimited))
+                foreach (var sample in admission.BudgetSamples)
+                {
+                    try { _budgetObserver(new VerificationBudgetObservation(sample, scope, OrdinaryLimit(sample.Quota))); }
+                    catch (Exception) { /* Host telemetry is best effort. */ }
+                }
             return admission;
         }
         catch (Exception ex) when (StorageFailures.IsKnown(ex))
@@ -291,10 +302,12 @@ public sealed class VerificationGuard
     private VerificationBucket SharedBucket(VerificationDimension dimension, VerificationQuota quota,
         string key, VerificationRequest request)
     {
-        var reserved = request.IsTrustedContinuation ? 0 : (int)((long)quota.Limit * _reservedCapacityPercent / 100);
         return new VerificationBucket(Fingerprint("bucket", dimension.ToString(), key), dimension, quota,
-            quota.Limit - reserved);
+            request.IsTrustedContinuation ? quota.Limit : OrdinaryLimit(quota));
     }
+
+    private int OrdinaryLimit(VerificationQuota quota) =>
+        quota.Limit - (int)((long)quota.Limit * _reservedCapacityPercent / 100);
 
     private VerificationBucket Bucket(VerificationDimension dimension, VerificationQuota quota, params string[] parts)
     {

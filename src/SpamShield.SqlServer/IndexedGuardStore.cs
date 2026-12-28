@@ -140,7 +140,7 @@ internal sealed class IndexedGuardStore : ISqlGuardStore
             .Append((GuardRecordKind.Permit, reservation.PermitId.ToString("D")))
             .Append((GuardRecordKind.Suppression, reservation.RecipientFingerprint))),
             (state, now) => state.TryReserve(new VerificationReservation(reservation.PermitId, reservation.RecipientFingerprint,
-                reservation.SendBuckets, reservation.BounceBuckets, now, reservation.FeedbackLifetime, reservation.SuppressionLifetime)),
+                reservation.SendBuckets, reservation.BounceBuckets, now, reservation.FeedbackLifetime, reservation.SuppressionLifetime, reservation.ObserveBudgets)),
             new VerificationAdmission(VerificationDecision.StoreUnavailable));
 
     public VerificationFeedbackStatus RecordInvalidRecipient(Guid permitId, string recipientFingerprint, DateTimeOffset now) =>

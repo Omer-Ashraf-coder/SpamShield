@@ -140,6 +140,41 @@ public sealed class IndexedGuardStorageTests
         Assert.False(f.Worker(old, indexed).Guard.TryAcquire(Request(5)).CanSend);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BudgetObservationsAreSharedAndOnlyPublishedAfterCommit(bool indexed)
+    {
+        var f = new Fixture();
+        var observed = new List<VerificationBudgetObservation>();
+        var options = new VerificationGuardOptions { ScopeQuota = new(5, TimeSpan.FromMinutes(1)), ReservedCapacityPercent = 20 };
+        var silent = f.Worker(options, indexed);
+        Assert.True(silent.Guard.TryAcquire(Request(1)).CanSend);
+        // Installing telemetry must not change the shared policy stamp.
+        options.OnBudgetObserved = observed.Add;
+        var worker = f.Worker(options, indexed);
+        Assert.True(worker.Guard.TryAcquire(Request(2)).CanSend);
+        Assert.Equal(4, observed.Count);
+        var scope = observed.Single(o => o.Dimension == VerificationDimension.Scope);
+        Assert.Equal(2, scope.UsedPermits);
+        Assert.Equal(f.Db.Now, scope.ObservedAtUtc);
+        f.Db.FailCommit = true;
+        Assert.Equal(VerificationDecision.StoreUnavailable, worker.Guard.TryAcquire(Request(3)).Decision);
+        Assert.Equal(4, observed.Count);
+        f.Db.FailCommit = false;
+        Assert.True(worker.Guard.TryAcquire(Request(3)).CanSend);
+        Assert.Equal(3, observed.Last(o => o.Dimension == VerificationDimension.Scope).UsedPermits);
+        Assert.True(silent.Guard.TryAcquire(Request(4)).CanSend);
+        Assert.True(worker.Guard.TryAcquire(Request(5)).ReservedCapacityReached);
+        Assert.Equal(4, observed.Last().UsedPermits);
+        Assert.Equal(0, observed.Last().OrdinaryRemaining);
+        Assert.Equal(1, observed.Last().HardRemaining);
+        f.Db.FailCommit = true;
+        int before = observed.Count;
+        Assert.Equal(VerificationDecision.StoreUnavailable, worker.Guard.TryAcquire(Request(5)).Decision);
+        Assert.Equal(before, observed.Count);
+    }
+
     [Fact]
     public void PolicyMigrationRetainsHistoryAndFencesOldWorkers()
     {

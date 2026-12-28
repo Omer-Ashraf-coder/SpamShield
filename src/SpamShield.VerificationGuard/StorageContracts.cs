@@ -26,7 +26,7 @@ public sealed class VerificationReservation
 {
     internal VerificationReservation(Guid permitId, string recipientFingerprint,
         IReadOnlyList<VerificationBucket> sendBuckets, IReadOnlyList<VerificationBucket> bounceBuckets,
-        DateTimeOffset now, TimeSpan feedbackLifetime, TimeSpan suppressionLifetime)
+        DateTimeOffset now, TimeSpan feedbackLifetime, TimeSpan suppressionLifetime, bool observeBudgets = false)
     {
         PermitId = permitId;
         RecipientFingerprint = recipientFingerprint;
@@ -35,8 +35,10 @@ public sealed class VerificationReservation
         Now = now;
         FeedbackLifetime = feedbackLifetime;
         SuppressionLifetime = suppressionLifetime;
+        ObserveBudgets = observeBudgets;
     }
 
+    internal bool ObserveBudgets { get; }
     public Guid PermitId { get; }
     public string RecipientFingerprint { get; }
     public IReadOnlyList<VerificationBucket> SendBuckets { get; }
