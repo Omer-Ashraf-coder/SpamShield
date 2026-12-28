@@ -210,3 +210,8 @@ contain older records, and must follow the organization's own retention and
 access policy; do not automatically archive expired details. Do not restore
 historical reporting settings on a live deployment without rechecking and
 pausing its cleanup schedule.
+
+
+### Verify cleanup ran
+
+Reapply the optional `registration-reporting-maintenance.sql` and `registration-reporting-roles.sql` scripts in staging as the migration administrator. The maintenance procedure now writes a single success marker per deployment only after the bounded deletion attempts and backlog checks complete. Dry runs, rejected calls and saving settings do not update this marker. The reporting reader can read it, but no new direct update grants are given to the writer, reader, retention admin or maintenance user. The marker uses database UTC and the exact retention values and revision applied. No job is created by the migration. Schedule the existing procedure daily and inspect Operations for its last successful run, settings mismatch, outdated marker or remaining backlog. A marker is not proof that a job is scheduled or that all expired data is gone; the scheduler's failure alerts remain necessary.

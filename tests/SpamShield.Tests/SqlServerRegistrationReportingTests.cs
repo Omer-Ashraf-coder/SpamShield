@@ -47,16 +47,17 @@ public sealed class SqlServerRegistrationReportingTests
         Assert.Equal(ReportingConnectionHealth.ConnectionUnavailable, snapshot.Connection);
         Assert.Null(snapshot.Activity);
         Assert.Null(snapshot.Retention);
+        Assert.Null(snapshot.Cleanup);
         Assert.Null(snapshot.Storage);
         Assert.True(snapshot.StorageRequested);
         Assert.True(snapshot.Delivery is { WrittenAttempts: 0, FailedAttempts: 0, DroppedAttempts: 0 });
-        Assert.Equal(4, provider.Calls); // writer probe, activity, retention, explicitly requested storage
+        Assert.Equal(5, provider.Calls); // writer probe, activity, retention, cleanup status, explicitly requested storage
         Assert.Throws<ArgumentException>(() => new SqlServerRegistrationOperationsReader(reporting,
             provider.CreateConnection, "other-deployment", "tenant-a"));
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => operations.ReadAsync(cancelled.Token));
-        Assert.Equal(4, provider.Calls);
+        Assert.Equal(5, provider.Calls);
     }
 
     [Fact]

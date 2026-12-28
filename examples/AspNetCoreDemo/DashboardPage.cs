@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Http.Features;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -47,12 +49,12 @@ public static class DashboardPage
         Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(ChartScript)));
 
     public static RouteHandlerBuilder MapProtectedDashboard(this IEndpointRouteBuilder endpoints,
-        string path, string authorizationPolicy, DashboardExportOptions? exports = null)
+        string path, string authorizationPolicy, DashboardExportOptions? exports = null, DashboardProtectionStatus? protection = null)
     {
         RequirePolicy(authorizationPolicy);
         RequireSeparateExportPolicy(authorizationPolicy, exports);
-        return endpoints.MapGet(path, (HttpContext http, RegistrationAudit audit) =>
-            RenderReportResponse(http, audit, exports: exports)).RequireAuthorization(authorizationPolicy);
+        return endpoints.MapMethods(path, new[] { "GET", "POST" }, (HttpContext http, RegistrationAudit audit) =>
+            RenderReportResponse(http, audit, exports: exports, protection: protection)).RequireAuthorization(authorizationPolicy);
     }
 
     // The host constructs this reader with server-owned scope and deployment and
@@ -60,13 +62,13 @@ public static class DashboardPage
     public static RouteHandlerBuilder MapProtectedReportingDashboard(this IEndpointRouteBuilder endpoints,
         string path, string authorizationPolicy, IRegistrationReportReader reader, string? policyPath = null,
         string? operationsPath = null, DashboardExportOptions? exports = null,
-        Func<ReportingDeliveryStatus?>? deliveryStatus = null)
+        Func<ReportingDeliveryStatus?>? deliveryStatus = null, DashboardProtectionStatus? protection = null)
     {
         RequirePolicy(authorizationPolicy);
         RequireSeparateExportPolicy(authorizationPolicy, exports);
         ArgumentNullException.ThrowIfNull(reader);
-        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            RenderReportResponse(http, reader, policyPath, operationsPath, exports, deliveryStatus)))
+        return endpoints.MapMethods(path, new[] { "GET", "POST" }, (Func<HttpContext, Task<IResult>>)(http =>
+            RenderReportResponse(http, reader, policyPath, operationsPath, exports, deliveryStatus, protection: protection)))
             .RequireAuthorization(authorizationPolicy);
     }
 
@@ -82,16 +84,13 @@ public static class DashboardPage
             throw new ArgumentException("Export requires a separate authorization policy.", nameof(exports));
     }
 
-    // Rendering helper only; hosts must map the authenticated staff route above.
-    public static Task<IResult> RenderResponse(HttpContext http, RegistrationAudit audit) => RenderReportResponse(http, audit);
-
     internal static Task<IResult> RenderPreview(HttpContext http, RegistrationAudit audit, DashboardExportOptions exports,
-        string? policyPath = null, string? operationsPath = null) =>
-        RenderReportResponse(http, audit, policyPath, operationsPath, exports, synthetic: true);
+        string? policyPath = null, string? operationsPath = null, DashboardProtectionStatus? protection = null) =>
+        RenderReportResponse(http, audit, policyPath, operationsPath, exports, synthetic: true, protection: protection);
 
     private static async Task<IResult> RenderReportResponse(HttpContext http, IRegistrationReportReader reader,
         string? policyPath = null, string? operationsPath = null, DashboardExportOptions? exports = null,
-        Func<ReportingDeliveryStatus?>? deliveryStatus = null, bool synthetic = false)
+        Func<ReportingDeliveryStatus?>? deliveryStatus = null, bool synthetic = false, DashboardProtectionStatus? protection = null)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] =
@@ -100,12 +99,14 @@ public static class DashboardPage
         http.Response.Headers["X-Frame-Options"] = "DENY";
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
         RegistrationReportQuery query;
-        string export = http.Request.Query["export"].ToString();
-        string exportMode = http.Request.Query["exportMode"].ToString();
+        bool post = HttpMethods.IsPost(http.Request.Method);
+        IQueryCollection values = http.Request.Query;
+        if (!post && values.ContainsKey("export")) return Results.StatusCode(405);
         long? exportCount = null;
         bool streaming = reader is IRegistrationReportExportReader;
         string? actor = null;
-        if (synthetic && (http.Connection.RemoteIpAddress == null || !System.Net.IPAddress.IsLoopback(http.Connection.RemoteIpAddress)))
+        if (synthetic ? http.Connection.RemoteIpAddress == null || !System.Net.IPAddress.IsLoopback(http.Connection.RemoteIpAddress)
+            : http.User.Identity?.IsAuthenticated != true)
             return Results.StatusCode(403);
         try
         {
@@ -116,7 +117,32 @@ public static class DashboardPage
             // A missing/misconfigured authorization policy must not authorize a download.
             actor = null;
         }
-        if (export != "" && actor == null) return Results.StatusCode(403);
+        var antiforgery = http.RequestServices.GetService<IAntiforgery>();
+        if (post)
+        {
+            if (actor == null || antiforgery == null) return Results.StatusCode(403);
+            const int maxBody = 16 * 1024;
+            if (http.Request.ContentLength > maxBody ||
+                !string.Equals(http.Request.ContentType?.Split(';')[0].Trim(), "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(http.Request.Headers["Sec-Fetch-Site"].ToString(), "cross-site", StringComparison.OrdinalIgnoreCase))
+                return Results.StatusCode(400);
+            var limit = http.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (limit != null && !limit.IsReadOnly && (limit.MaxRequestBodySize == null || limit.MaxRequestBodySize > maxBody))
+                limit.MaxRequestBodySize = maxBody;
+            try
+            {
+                await antiforgery.ValidateRequestAsync(http);
+                var form = await http.Request.ReadFormAsync(http.RequestAborted);
+                values = new QueryCollection(form.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase));
+            }
+            catch (AntiforgeryValidationException) { return Results.StatusCode(400); }
+            catch (InvalidDataException) { return Results.StatusCode(400); }
+            catch (BadHttpRequestException) { return Results.StatusCode(400); }
+            if (values["export"].Count != 1 || values["exportMode"].Count > 1 || values["exportCount"].Count > 1 ||
+                string.IsNullOrEmpty(values["export"].ToString())) return Results.StatusCode(400);
+        }
+        string export = post ? values["export"].ToString() : "";
+        string exportMode = values["exportMode"].ToString();
         try
         {
             if (export != "" && export != "analytics" && export != "registrations") throw new ArgumentException("Invalid export.");
@@ -126,7 +152,7 @@ public static class DashboardPage
                 if (exportMode is not ("all" or "page" or "count")) throw new ArgumentException("Invalid export mode.");
                 if (exportMode == "count")
                 {
-                    if (!long.TryParse(http.Request.Query["exportCount"].ToString(), NumberStyles.None,
+                    if (!long.TryParse(values["exportCount"].ToString(), NumberStyles.None,
                         CultureInfo.InvariantCulture, out long count) || count < 1)
                         throw new ArgumentException("Invalid export count.");
                     exportCount = count;
@@ -134,7 +160,7 @@ public static class DashboardPage
                 if (!streaming && exportMode == "count") throw new ArgumentException("Custom export size is unavailable.");
             }
             bool legacyExport = export == "registrations" && !streaming && exportMode == "all";
-            query = ParseQuery(http.Request.Query, DateTimeOffset.UtcNow, legacyExport);
+            query = ParseQuery(values, DateTimeOffset.UtcNow, legacyExport);
         }
         catch (ArgumentException)
         { return Results.Text("These filters are not valid. Check the dates, chart grouping and search fields.", statusCode: 400); }
@@ -155,8 +181,9 @@ public static class DashboardPage
                 }
                 catch (Exception) { incomplete = true; }
             }
+            var tokens = actor != null ? antiforgery?.GetAndStoreTokens(http) : null;
             return Results.Content(Render(result, query, Theme(http.Request.Query["theme"].ToString()),
-                http.Request.Query["zone"].ToString(), policyPath, operationsPath, streaming, actor != null, incomplete), "text/html; charset=utf-8");
+                http.Request.Query["zone"].ToString(), policyPath, operationsPath, streaming, tokens?.RequestToken != null, incomplete, protection, tokens), "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
         catch (ArgumentException)
@@ -307,7 +334,7 @@ public static class DashboardPage
         return Render(RegistrationAudit.QuerySnapshot(snapshot, query), query);
     }
 
-    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null, string? operationsPath = null, bool streamingExports = false, bool canExport = true, bool incompleteReporting = false)
+    public static string Render(RegistrationReportPage report, RegistrationReportQuery query, string theme = "auto", string zone = "utc", string? policyPath = null, string? operationsPath = null, bool streamingExports = false, bool canExport = true, bool incompleteReporting = false, DashboardProtectionStatus? protection = null, AntiforgeryTokenSet? exportTokens = null)
     {
         theme = Theme(theme);
         var tz = DisplayZone(zone);
@@ -365,7 +392,9 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
         html.Append("</nav>");
         DashboardChrome.OperationsLink(html, operationsPath, theme);
         DashboardChrome.SettingsLink(html, policyPath, theme);
-        html.Append("</div></header><main><div class=\"heading\"><div><h1>Registration activity</h1><p class=\"period\">")
+        html.Append("</div></header><main>");
+        DashboardChrome.ProtectionBanner(html, protection);
+        html.Append("<div class=\"heading\"><div><h1>Registration activity</h1><p class=\"period\">")
             .Append(E(report.Source)).Append(" · ").Append(E(tz.Label)).Append(" · ").Append(E(TimeText(query.From)))
             .Append(" to ").Append(E(TimeText(query.Until)));
         if (maxRequested) html.Append(" · All time (available history)");
@@ -423,8 +452,11 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
         }
         html.Append("</div></div></div>");
         if (canExport)
-            html.Append("<div class=\"chart-actions\"><a class=\"button\" href=\"")
-                .Append(Link(query.Outcome, 0, theme, export: "analytics")).Append("\">Export chart CSV</a><span class=\"muted\">All outcomes for the displayed chart. Times in UTC.</span></div>");
+        {
+            html.Append("<div class=\"chart-actions\">");
+            ExportForm("analytics", "Export chart CSV");
+            html.Append("<span class=\"muted\">All outcomes for the displayed chart. Times in UTC.</span></div>");
+        }
         html.Append("<details class=\"chart-data\"><summary>View chart data (").Append(Number(buckets.Length))
             .Append(" intervals)</summary><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Chart data table\"><table><thead><tr><th>Interval</th><th>Total</th>");
         foreach (var o in Enum.GetValues<RegistrationOutcome>()) html.Append("<th>").Append(Label(o)).Append("</th>");
@@ -477,8 +509,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             if (totals[RegistrationOutcome.RateLimited] == 0) html.Append("<tr><td colspan=\"2\" class=\"empty\">No recorded rate limits in this range.</td></tr>");
             html.Append("</tbody></table></div><div class=\"foot\"><span>").Append(Number(totals[RegistrationOutcome.RateLimited]))
                 .Append(" rate-limited attempts</span>");
-            if (canExport) html.Append("<a class=\"button\" href=\"").Append(Link(query.Outcome, 0, theme, export: "analytics"))
-                .Append("\">Export chart CSV</a>");
+            if (canExport) ExportForm("analytics", "Export chart CSV");
             html.Append("</div></div>");
         }
         else
@@ -563,10 +594,11 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
                 if (streamingExports)
                 {
                     html.Append("<button type=\"button\" id=\"registration-export-open\" class=\"export-filtered export-trigger\" aria-haspopup=\"dialog\" hidden>Export CSV</button>")
-                        .Append("<details class=\"export-menu\" id=\"registration-export-fallback\"><summary class=\"button export-filtered\">Export CSV</summary><form class=\"export-options\" method=\"get\">")
+                        .Append("<details class=\"export-menu\" id=\"registration-export-fallback\"><summary class=\"button export-filtered\">Export CSV</summary><form class=\"export-options\" method=\"post\">")
                         .Append("<h3 id=\"registration-export-title\">Export registrations</h3><p class=\"muted\">Uses your current dates and filters. Downloads are recorded.</p>");
                     WriteHiddenFilters(query.Outcome, query.Offset);
                     Hidden("export", "registrations");
+                    ExportToken();
                     html.Append("<fieldset class=\"export-choices\" aria-label=\"Records to export\"><label><input type=\"radio\" name=\"exportMode\" value=\"all\" checked autofocus> All matching records</label>")
                         .Append("<label><input type=\"radio\" name=\"exportMode\" value=\"page\"> Current page (")
                         .Append(Number(report.Rows.Count)).Append(" records)</label>")
@@ -578,8 +610,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
                 else if (report.MatchingDetails > RegistrationReportQuery.MaxExportSize)
                     html.Append("<button type=\"button\" class=\"export-filtered\" disabled title=\"Narrow your filters before exporting\">Export CSV</button>");
                 else
-                    html.Append("<a class=\"button export-filtered\" aria-label=\"Export filtered registrations CSV\" href=\"")
-                        .Append(Link(query.Outcome, 0, theme, export: "registrations")).Append("\">Export CSV</a>");
+                    ExportForm("registrations", "Export CSV", "export-filtered");
             }
             html.Append("</div>");
             if (report.MatchingDetails >= RegistrationReportQuery.MaxCount) html.Append("<p class=\"context-note\">More than 10,000 matches. Narrow your filters to see older records.</p>");
@@ -660,7 +691,7 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             .Append("#history\"").Append(value == query.Outcome ? " class=\"active\" aria-current=\"page\"" : "").Append(">").Append(label).Append("</a>");
 
         IEnumerable<KeyValuePair<string, string>> Filters(RegistrationOutcome? outcome, int offset, string selectedTheme,
-            bool clearDetailFilters = false, string? preset = null, string? export = null)
+            bool clearDetailFilters = false, string? preset = null)
         {
             yield return new("theme", selectedTheme); yield return new("zone", zone);
             if (outcome.HasValue) yield return new("outcome", outcome.Value.ToString());
@@ -677,7 +708,20 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
                 if (query.PhoneLastFour != null) yield return new("phoneLastFour", query.PhoneLastFour);
             }
             if (offset > 0) yield return new("offset", offset.ToString(CultureInfo.InvariantCulture));
-            if (export != null) yield return new("export", export);
+        }
+        void ExportToken()
+        {
+            if (exportTokens?.RequestToken != null)
+                Hidden(exportTokens.FormFieldName, exportTokens.RequestToken);
+        }
+        void ExportForm(string kind, string label, string css = "button")
+        {
+            html.Append("<form method=\"post\">");
+            WriteHiddenFilters(query.Outcome, 0);
+            Hidden("export", kind);
+            ExportToken();
+            html.Append("<button type=\"submit\" class=\"").Append(E(css)).Append("\">")
+                .Append(E(label)).Append("</button></form>");
         }
         void WriteHiddenFilters(RegistrationOutcome? outcome, int offset, bool includeInterval = true, bool includeZone = true,
             bool includeOffset = true, bool includePageSize = true)
@@ -690,8 +734,8 @@ input,select,button,.button,.reason-menu summary{font:inherit;color:var(--text);
             }
         }
         string Link(RegistrationOutcome? outcome, int offset, string selectedTheme, bool clearDetailFilters = false,
-            string? preset = null, string? export = null) =>
-            E("?" + string.Join("&", Filters(outcome, offset, selectedTheme, clearDetailFilters, preset, export)
+            string? preset = null) =>
+            E("?" + string.Join("&", Filters(outcome, offset, selectedTheme, clearDetailFilters, preset)
                 .Select(pair => Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value))));
     }
 

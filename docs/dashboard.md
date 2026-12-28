@@ -108,17 +108,20 @@ The All tab includes both admitted and withheld attempts. Accepted means the hos
 - SQL exports use bounded batches with a stable time/attempt-ID cursor and close each connection before sending rows to the client. The reference UI allows two downloads per app process and one per authenticated actor at a time, with a ten-minute request deadline and per-batch SQL timeouts. Interruptions after starting a download abort the response instead of silently returning a successful partial file. Large exports may need a shorter date range if the server or client times out. New events and retention can change records during a live export; it is not a frozen database snapshot.
 - Readers implementing only the older `IRegistrationReportReader` contract retain the legacy 1,000-record complete-export safeguard. Implement the optional `IRegistrationReportExportReader` contract to enable streaming exports, preserving the same trusted scope and contact policy. The older buffered CSV helper still rejects oversized results.
 - Exports require a separate permission and a durable audit writer, in addition to dashboard access. The same scope, masking and no-store headers apply. CSV fields are quoted and formula-like text is prefixed with an apostrophe; treat exported files as sensitive and do not share them publicly. View chart data in the collapsed table if you do not use a chart or spreadsheet.
-- This UI uses server-rendered HTML with encoded values and GET forms restricted to the same origin. The export dialog and newest-bucket chart scrolling use two fixed scripts permitted by their exact CSP hashes; no external assets or dynamic scripts are loaded. Without script or native dialog support, the export choices remain available as an inline form. The registration dashboard remains read-only. An optional separate, explicitly authorized [policy administration page](detector-policy.md) manages scoped detector overrides; it can change scoped protection mode only with explicit host opt-in and never changes guard enforcement.
+- This UI uses server-rendered HTML with encoded values and GET filter forms and antiforgery-protected POST exports restricted to the same origin. The export dialog and newest-bucket chart scrolling use two fixed scripts permitted by their exact CSP hashes; no external assets or dynamic scripts are loaded. Without script or native dialog support, the export choices remain available as an inline form. The registration dashboard remains read-only. An optional separate, explicitly authorized [policy administration page](detector-policy.md) manages scoped detector overrides; it can change scoped protection mode only with explicit host opt-in and never changes guard enforcement.
 
 ## Allow staff to download CSV files
 
-Downloads are disabled by default, including chart CSV. The dashboard hides export controls and refuses direct download URLs unless the host explicitly configures export access. Keep the export role separate from the staff read role, and give it only to staff who need downloads. Both permissions and a stable authenticated subject ID (`NameIdentifier` or `sub`) are required.
+Downloads are disabled by default, including chart CSV. The dashboard hides export controls and refuses direct GET download URLs and unauthorized POSTs unless the host explicitly configures export access. Keep the export role separate from the staff read role, and give it only to staff who need downloads. Both permissions and a stable authenticated subject ID (`NameIdentifier` or `sub`) are required.
 
 ```csharp
 // Add this policy alongside the existing SpamShieldStaff policy.
 builder.Services.AddAuthorization(options =>
     options.AddPolicy("SpamShieldExport", p => p.RequireAuthenticatedUser()
         .RequireRole("RegistrationExportAdmin")));
+
+// Register antiforgery before building the app.
+builder.Services.AddAntiforgery(options => options.Cookie.SameSite = SameSiteMode.Strict);
 
 // Map the dashboard with export access only after implementing this audit writer.
 var exportOptions = new DashboardExportOptions("SpamShieldExport", SaveExportAuditAsync);
@@ -127,7 +130,7 @@ app.MapProtectedDashboard("/admin/spamshield", "SpamShieldStaff", exports: expor
 
 For the SQL route, pass `exports: exportOptions` to `MapProtectedReportingDashboard` instead. The audit writer is **host-owned**; the reference UI does not provision an audit database. Implement `SaveExportAuditAsync(DashboardExportAudit entry, CancellationToken ct)` to durably upsert by `ExportId`, respecting cancellation. Return only after committing. Protect and retain this audit store separately from registration history, and use stable, unambiguous staff IDs across authentication issuers.
 
-Every valid, authorized download first records its unique ID, actor, date range, export type, bounded filter metadata and start time. The terminal update records the result (including busy, refused, interrupted or failed), end time, whether contact columns are included, and the number of rows written to the response (not proof of client receipt). Chart rows are time buckets. Audit records contain no raw contact values, contact search strings, tokens, or CSV content. Invalid or unauthorized requests are rejected before the audit lifecycle; use host security logging for denied access without recording sensitive query strings.
+Every valid, authorized download first records its unique ID, actor, date range, export type, bounded filter metadata and start time. The terminal update records the result (including busy, refused, interrupted or failed), end time, whether contact values may be included, contact disclosure (None, Masked, Full, or Unknown for a custom reader without disclosure metadata), and the number of rows written to the response (not proof of client receipt). Chart rows are time buckets. Audit records contain no raw contact values, contact search strings, tokens, or CSV content. Invalid or unauthorized requests are rejected before the audit lifecycle; use host security logging for denied access without recording sensitive query strings.
 
 If the initial audit write fails or times out, no data is read or sent. Terminal updates have a separate five-second attempt even after a disconnect; if the update fails, a warning with the export ID is logged and the durable Started entry remains. Monitor and investigate those unfinished entries. The host must enforce write deadlines, rate-limit staff requests, secure the audit store and define retention. The synthetic preview uses a test-only audit writer, not durable production storage.
 
@@ -177,3 +180,10 @@ Test the actual reader identity on synthetic data in staging, including differen
 ## Operations and historical risk breakdown
 
 The optional [data retention settings page](reporting-retention.md#optional-staff-managed-retention-settings) changes a deployment-wide managed cutoff after explicit DBA setup. It has separate authorization and never deletes records itself. The optional [operations page](operations.md) displays read-only reporting health, delivery observations, activity alerts, retention backlog and approved database storage statistics. It requires a separate authorized operations role. Registration details explain recorded point contributions and hard findings without replaying current policies on historical events.
+
+
+### Protection status
+
+Construct a single `DashboardProtectionStatus(detector, policyManager)` from the actual detector and its optional trusted policy manager. Pass `protection: protection` to the activity, Operations and retention mappings. The Settings page reads the same detector and its refreshed policy directly. Monitor mode shows a persistent warning on those pages; an unhealthy or stale local snapshot is marked separately. The warning reports local settings, not the mode of historical events or all other workers. Use the same freshness bound as the admission gate; the reference host uses one minute. A host without this optional status binding must provide equivalent status before relying on the dashboard for mode awareness.
+
+All CSV downloads now use antiforgery-protected POST forms. Old bookmarked GET export URLs return 405; use the export controls instead. Configure shared Data Protection keys and existing authenticated HTTPS staff routes. Custom reporting readers can implement `IRegistrationReportContactDisclosure` to distinguish masked and full contact data in audit metadata. No contact values are written to the audit.

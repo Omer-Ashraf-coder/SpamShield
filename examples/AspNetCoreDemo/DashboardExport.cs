@@ -13,7 +13,10 @@ public sealed record DashboardExportAudit(Guid ExportId, string Actor, DateTimeO
     DateTimeOffset? FinishedUtc, string Kind, string Mode, DateTimeOffset FromUtc, DateTimeOffset UntilUtc,
     bool AllRetained, RegistrationOutcome? OutcomeFilter, int? MinimumRisk, int? MaximumRisk,
     int ReasonFilterCount, bool EmailDomainFilter, bool PhoneSuffixFilter, int Offset, int PageSize,
-    long? RequestedRows, bool? IncludesContacts, long RowsWritten, DashboardExportStatus Status);
+    long? RequestedRows, bool? IncludesContacts, long RowsWritten, DashboardExportStatus Status)
+{
+    public RegistrationContactDisclosure ContactDisclosure { get; init; } = RegistrationContactDisclosure.Unknown;
+}
 
 /// <summary>Explicit export authorization AND an audit writer. The writer must durably upsert by ExportId,
 /// respect cancellation, and return only after committing. Use a private, access-controlled audit store.</summary>
@@ -40,8 +43,11 @@ public sealed class DashboardExportOptions
         if (ids.Length == 0) ids = http.User.FindAll("sub").Select(c => c.Value).Distinct(StringComparer.Ordinal).ToArray();
         if (ids.Length != 1 || string.IsNullOrWhiteSpace(ids[0]) || ids[0].Length > 256 || ids[0].Any(char.IsControl))
             return null;
+        var policy = await http.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>()
+            .GetPolicyAsync(AuthorizationPolicy);
+        if (policy == null || policy.AuthenticationSchemes.Count != 0) return null;
         var allowed = await http.RequestServices.GetRequiredService<IAuthorizationService>()
-            .AuthorizeAsync(http.User, http, AuthorizationPolicy);
+            .AuthorizeAsync(http.User, http, policy.Requirements);
         return allowed.Succeeded ? ids[0] : null;
     }
 }
@@ -78,7 +84,8 @@ internal sealed class DashboardExportResult : IResult
         var audit = new DashboardExportAudit(Guid.NewGuid(), actor, DateTimeOffset.UtcNow, null, kind, mode,
             query.From, query.Until, query.AllRetained, query.Outcome, query.MinimumRisk, query.MaximumRisk,
             query.Reasons.Count, query.EmailDomain != null, query.PhoneLastFour != null,
-            query.Offset, query.PageSize, maximum, kind == "analytics" ? false : null, 0, DashboardExportStatus.Started);
+            query.Offset, query.PageSize, maximum, kind == "analytics" ? false : null, 0, DashboardExportStatus.Started)
+        { ContactDisclosure = kind == "analytics" ? RegistrationContactDisclosure.None : RegistrationContactDisclosure.Unknown };
         var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("SpamShield.DashboardExport");
         async Task<bool> RecordAsync(DashboardExportAudit entry)
         {
@@ -106,6 +113,7 @@ internal sealed class DashboardExportResult : IResult
         var status = DashboardExportStatus.Failed;
         long rows = 0;
         bool? includesContacts = audit.IncludesContacts;
+        var disclosure = audit.ContactDisclosure;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
         deadline.CancelAfter(TimeSpan.FromMinutes(10));
         var ct = deadline.Token;
@@ -133,6 +141,7 @@ internal sealed class DashboardExportResult : IResult
             if (kind == "registrations" && mode != "page" && reader is IRegistrationReportExportReader exporter)
             {
                 includesContacts = exporter.CanExportContacts;
+                disclosure = DetermineDisclosure(includesContacts.Value);
                 await using var source = exporter.ExportAsync(query, maximum, ct).GetAsyncEnumerator(ct);
                 bool hasRow = await source.MoveNextAsync();
                 SetHeaders("registrations");
@@ -141,7 +150,7 @@ internal sealed class DashboardExportResult : IResult
                 while (hasRow)
                 {
                     ct.ThrowIfCancellationRequested();
-                    buffer.Append(RegistrationReportCsv.DetailLine(source.Current, exporter.CanExportContacts));
+                    buffer.Append(RegistrationReportCsv.DetailLine(source.Current, includesContacts.Value));
                     if (++bufferedRows >= 64 || buffer.Length >= 65536)
                     {
                         await http.Response.WriteAsync(buffer.ToString(), ct);
@@ -175,6 +184,7 @@ internal sealed class DashboardExportResult : IResult
                 else
                 {
                     includesContacts = report.CanSearchContacts;
+                    disclosure = DetermineDisclosure(includesContacts.Value);
                     if (mode != "page" && (report.HasMore || report.MatchingDetails.GetValueOrDefault() > report.Rows.Count))
                     {
                         await Refuse("Too many records. Narrow your filters to 1,000 records or fewer.");
@@ -212,8 +222,18 @@ internal sealed class DashboardExportResult : IResult
             await RecordAsync(audit with
             {
                 FinishedUtc = DateTimeOffset.UtcNow, Status = status,
-                RowsWritten = rows, IncludesContacts = includesContacts
+                RowsWritten = rows, IncludesContacts = includesContacts,
+                ContactDisclosure = disclosure
             });
+        }
+
+        RegistrationContactDisclosure DetermineDisclosure(bool included)
+        {
+            if (!included) return RegistrationContactDisclosure.None;
+            if (reader is not IRegistrationReportContactDisclosure declared) return RegistrationContactDisclosure.Unknown;
+            var classification = declared.ContactDisclosure;
+            return classification is RegistrationContactDisclosure.Masked or RegistrationContactDisclosure.Full
+                ? classification : RegistrationContactDisclosure.Unknown;
         }
 
         async Task Refuse(string message)

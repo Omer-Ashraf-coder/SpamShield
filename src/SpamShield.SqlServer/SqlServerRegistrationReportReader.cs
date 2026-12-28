@@ -7,7 +7,7 @@ namespace SpamShield.SqlServer;
 
 /// <summary>Read-only reporting. Supply a separate authorized reader connection and a server-owned deployment and scope.
 /// Never construct these values from URL parameters or expose this interface to anonymous callers.</summary>
-public sealed class SqlServerRegistrationReportReader : IRegistrationReportExportReader
+public sealed class SqlServerRegistrationReportReader : IRegistrationReportExportReader, IRegistrationReportContactDisclosure
 {
     private readonly Func<DbConnection> _connections;
     private readonly string _deployment;
@@ -100,6 +100,7 @@ AND (@outcome IS NULL OR Outcome=@outcome) ORDER BY Reason;"))
             "SQL reporting", canSearchContacts: _includeMaskedContacts, matchingDetails: matching, effectiveFrom: query.From);
     }
 
+    public RegistrationContactDisclosure ContactDisclosure => _includeMaskedContacts ? RegistrationContactDisclosure.Masked : RegistrationContactDisclosure.None;
     public bool CanExportContacts => _includeMaskedContacts;
     private const int ExportBatchSize = 256;
 

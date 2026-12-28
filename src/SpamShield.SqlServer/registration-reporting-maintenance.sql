@@ -134,6 +134,28 @@ GRANT EXECUTE ON OBJECT::dbo.SpamShieldSaveReportingRetention TO [SpamShieldRepo
 IF DATABASE_PRINCIPAL_ID(N'SpamShieldReportingReader') IS NOT NULL
     GRANT SELECT ON OBJECT::dbo.SpamShieldReportingRetentionSetting TO [SpamShieldReportingReader];
 
+-- A single completion marker per deployment. No raw registration data and no
+-- direct write grants: only the maintenance procedure updates this table.
+IF OBJECT_ID(N'dbo.SpamShieldReportingCleanupStatus') IS NOT NULL
+    AND OBJECT_ID(N'dbo.SpamShieldReportingCleanupStatus', N'U') IS NULL
+    THROW 50022, 'Cleanup status object name is already in use.', 1;
+IF OBJECT_ID(N'dbo.SpamShieldReportingCleanupStatus', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SpamShieldReportingCleanupStatus (
+        DeploymentId varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL
+            CONSTRAINT PK_SpamShieldReportingCleanupStatus PRIMARY KEY,
+        LastSuccessfulUtc datetime2(7) NOT NULL,
+        DetailRetentionDays int NOT NULL,
+        AnalyticsRetentionMonths int NOT NULL,
+        SettingsRevision bigint NULL,
+        CONSTRAINT CK_SpamShieldCleanupDays CHECK (DetailRetentionDays BETWEEN 30 AND 365),
+        CONSTRAINT CK_SpamShieldCleanupMonths CHECK (AnalyticsRetentionMonths = 0 OR AnalyticsRetentionMonths BETWEEN 2 AND 60),
+        CONSTRAINT CK_SpamShieldCleanupRevision CHECK (SettingsRevision >= 1)
+    );
+END;
+IF DATABASE_PRINCIPAL_ID(N'SpamShieldReportingReader') IS NOT NULL
+    GRANT SELECT ON OBJECT::dbo.SpamShieldReportingCleanupStatus TO [SpamShieldReportingReader];
+
 -- Deployment + time access paths keep scoped expiry checks and ordered deletes bounded.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.SpamShieldRegistrationEvent') AND name = N'IX_SpamShieldRegistrationEvent_DeploymentExpiry')
     CREATE INDEX IX_SpamShieldRegistrationEvent_DeploymentExpiry ON dbo.SpamShieldRegistrationEvent (DeploymentId, EventUtc);
@@ -179,8 +201,8 @@ BEGIN
     IF @lockResult < 0 THROW 50027, ''Retention maintenance or settings update busy.'', 1;
 
     BEGIN TRY
-    DECLARE @SavedDays int, @SavedMonths int;
-    SELECT @SavedDays=DetailRetentionDays, @SavedMonths=AnalyticsRetentionMonths
+    DECLARE @SavedDays int, @SavedMonths int, @SavedRevision bigint;
+    SELECT @SavedDays=DetailRetentionDays, @SavedMonths=AnalyticsRetentionMonths, @SavedRevision=Revision
         FROM dbo.SpamShieldReportingRetentionSetting WHERE DeploymentId=@DeploymentId;
     IF @UseSavedSettings = 1
     BEGIN
@@ -265,14 +287,33 @@ BEGIN
     -- The finding foreign key cascades when an event is deleted. Rollups are
     -- independent and are NOT decremented when individual receipts expire.
     -- A dry run returns cutoffs and existence flags only (no customer data or DML).
+    DECLARE @MoreEvents bit=0, @MoreHourly bit=0, @MoreReasons bit=0;
+    IF EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent
+        WHERE DeploymentId=@Deployment AND EventUtc < @DetailCutoff) SET @MoreEvents=1;
+    IF EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationHourly
+        WHERE DeploymentId=@Deployment AND HourUtc < @AnalyticsCutoff) SET @MoreHourly=1;
+    IF EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationReasonHourly
+        WHERE DeploymentId=@Deployment AND HourUtc < @AnalyticsCutoff) SET @MoreReasons=1;
+
+    -- Record a successful bounded invocation only once the deletes and backlog
+    -- checks finish. Prior committed batches on a failure do not count as success.
+    -- The session lock still serializes this marker with cleanup and settings saves.
+    IF @DryRun=0
+    BEGIN
+        DECLARE @Completed datetime2(7)=SYSUTCDATETIME();
+        UPDATE dbo.SpamShieldReportingCleanupStatus
+        SET LastSuccessfulUtc=@Completed, DetailRetentionDays=@DetailRetentionDays,
+            AnalyticsRetentionMonths=@AnalyticsRetentionMonths, SettingsRevision=@SavedRevision
+        WHERE DeploymentId=@Deployment;
+        IF @@ROWCOUNT=0
+            INSERT dbo.SpamShieldReportingCleanupStatus
+                (DeploymentId, LastSuccessfulUtc, DetailRetentionDays, AnalyticsRetentionMonths, SettingsRevision)
+            VALUES (@Deployment, @Completed, @DetailRetentionDays, @AnalyticsRetentionMonths, @SavedRevision);
+    END;
+
     SELECT @DryRun AS DryRun, @DetailCutoff AS DetailCutoffUtc, @AnalyticsCutoff AS AnalyticsCutoffUtc,
         @EventsDeleted AS EventsDeleted, @HourlyDeleted AS HourlyRowsDeleted, @ReasonsDeleted AS ReasonHourlyRowsDeleted,
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent
-            WHERE DeploymentId = @Deployment AND EventUtc < @DetailCutoff) THEN 1 ELSE 0 END AS bit) AS MoreExpiredEvents,
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationHourly
-            WHERE DeploymentId = @Deployment AND HourUtc < @AnalyticsCutoff) THEN 1 ELSE 0 END AS bit) AS MoreExpiredHourly,
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationReasonHourly
-            WHERE DeploymentId = @Deployment AND HourUtc < @AnalyticsCutoff) THEN 1 ELSE 0 END AS bit) AS MoreExpiredReasons;
+        @MoreEvents AS MoreExpiredEvents, @MoreHourly AS MoreExpiredHourly, @MoreReasons AS MoreExpiredReasons;
     END TRY
     BEGIN CATCH
         EXEC @releaseResult = sys.sp_releaseapplock @Resource=@resource, @LockOwner=''Session'', @DbPrincipal=''SpamShieldReportingRetentionLock'';

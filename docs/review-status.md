@@ -110,3 +110,12 @@ See [release checklist](release-checklist.md). Previous local test results apply
 - Operators can opt in to private observations of the permit counters from successful reservations and shared-limit denials, after a completed in-memory/SQL storage operation. Added simulated SQL commit failure and real SQL shared-counter checks. No additional query or policy/schema change. Reference Operations shows a bounded scoped summary, warning at 80% of ordinary allowance, and missing/stale states. No notifications or cross-worker observation aggregation. Public responses stay generic.
 - M-09: documented a recommended per-source Turnstile starting limit of 12 with the existing global 120/minute (defaults unchanged), trusted client-IP handling and shared-network tuning; added a synthetic rejected-token flood mixed with successful verification.
 - Remaining: real host edge limits, continuation authorization, durable dispatch/activation, live provider readiness, deployment telemetry and alerts. No production rollout or live capacity guarantee.
+
+
+## Dashboard policy safety follow-up
+
+- R2-2: the reference activity, Operations, Settings and retention pages show a persistent Monitor warning using the effective local detector mode. Stale policy health is handled explicitly; hosts must bind the actual manager.
+- Mode changes (including restore and final confirmation) require a separate permission. The append-only revision history records actor and saved mode. Existing mode-free readers cannot safely read all mode-aware history; no silent downgrade fallback is introduced.
+- Policy refresh rejects an immutable revision mutation or regression. Failed or uncertain storage operations retain the last known revision for diagnostics; `TryGetCurrent` allows the host to pause verification/activation until the authoritative state is confirmed.
+- R3 export and audit: POST plus antiforgery; accurate masked/full/none/unknown disclosure metadata. No cross-site GET downloads.
+- R3 cleanup: optional per-deployment successful-run marker, settings match and live backlog. Scheduling and external alerting are host responsibilities.
