@@ -88,4 +88,60 @@ public sealed class RegistrationEventTests
         Assert.Equal(1, buffer.Failed);
         Assert.Equal(2, buffer.Dropped);
     }
+    private sealed class ControlledBatchSink : IRegistrationEventBatchSink
+    {
+        internal readonly TaskCompletionSource<bool> Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<bool> Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly List<RegistrationEvent[]> Batches = new();
+        public async Task RecordAsync(RegistrationEvent entry, CancellationToken cancellationToken = default)
+        {
+            if (Started.TrySetResult(true)) await Release.Task.WaitAsync(cancellationToken);
+        }
+
+        public Task RecordBatchAsync(IReadOnlyList<RegistrationEvent> entries, CancellationToken cancellationToken = default)
+        {
+            Batches.Add(entries.ToArray());
+            if (Batches.Count == 1) throw new IOException("Synthetic batch failure.");
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task BatchesAreBoundedFairAndFailedWeightsAreCounted()
+    {
+        var sink = new ControlledBatchSink();
+        var buffer = new BufferedRegistrationEventSink(sink, 8, TimeSpan.FromSeconds(30), null, 2);
+        RegistrationEvent Detail() => new(Guid.NewGuid(), "studio-a", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed);
+        RegistrationEvent Limited(int count) => new(Guid.NewGuid(), "studio-a", DateTimeOffset.UtcNow,
+            RegistrationOutcome.RateLimited, representedAttempts: count);
+        try
+        {
+            Assert.True(buffer.TryEnqueue(Detail()));
+            await sink.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(buffer.TryEnqueue(Detail()));
+            Assert.True(buffer.TryEnqueue(Detail()));
+            Assert.True(buffer.TryEnqueue(Detail()));
+            Assert.True(buffer.TryEnqueue(Limited(10)));
+            Assert.True(buffer.TryEnqueue(Limited(20)));
+            Assert.False(buffer.TryEnqueue(Limited(30)));
+        }
+        finally
+        {
+            sink.Release.TrySetResult(true);
+            await buffer.DisposeAsync();
+        }
+        Assert.Equal(2, sink.Batches.Count);
+        Assert.All(sink.Batches, batch =>
+        {
+            Assert.Equal(2, batch.Length);
+            Assert.Equal(RegistrationOutcome.RateLimited, batch[0].Outcome);
+            Assert.Equal(RegistrationOutcome.Allowed, batch[1].Outcome);
+        });
+        Assert.Equal(3, buffer.Written);
+        Assert.Equal(2, buffer.Failed);
+        Assert.Equal(1, buffer.Dropped);
+        Assert.Equal(23, buffer.WrittenAttempts);
+        Assert.Equal(11, buffer.FailedAttempts);
+        Assert.Equal(30, buffer.DroppedAttempts);
+    }
 }
