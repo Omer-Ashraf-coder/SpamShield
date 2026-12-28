@@ -13,6 +13,7 @@ using SpamShield.Turnstile;
 
 // Deliberately refuse any non-local endpoint. The CI job starts an ephemeral,
 // synthetic SQL Server. Never point this harness at a company database.
+var capacityProbe = CapacityLoadProbe.Parse(args);
 string password = Environment.GetEnvironmentVariable("SPAMSHIELD_SQL_TEST_PASSWORD")
     ?? throw new InvalidOperationException("Missing disposable SQL password.");
 string connectionString = new SqlConnectionStringBuilder
@@ -820,6 +821,7 @@ END;");
             outcomes.Count(x => x == ChallengeVerificationStatus.AlreadyVerified) == 15,
             "Concurrent SQL challenge redemption regression.");
     }
+    await CapacityLoadProbe.RunAsync(Connect, guardKey, challengeKey, capacityProbe.Capacity, capacityProbe.Operations, capacityProbe.Workers);
     Console.WriteLine("Real SQL Server integration checks passed.");
 }
 finally
