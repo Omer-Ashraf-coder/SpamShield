@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using SpamShield.Events;
 using SpamShield.Policies;
+using SpamShield.Verification;
 
 namespace SpamShield.Dashboard;
 
@@ -12,7 +13,7 @@ public static class OperationsPage
 {
     public static RouteHandlerBuilder MapProtectedOperationsDashboard(this IEndpointRouteBuilder endpoints,
         string path, string authorizationPolicy, Func<CancellationToken, Task<RegistrationOperationsSnapshot>> read,
-        string? registrationPath = null, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null)
+        string? registrationPath = null, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null, VerificationBudgetMonitor? verificationBudgets = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("An explicit operations authorization policy is required.", nameof(authorizationPolicy));
@@ -21,14 +22,14 @@ public static class OperationsPage
         ArgumentNullException.ThrowIfNull(read);
         if (policyStaleAfter.HasValue && (policyManager == null || policyStaleAfter.Value <= TimeSpan.Zero))
             throw new ArgumentException("A positive policy sync age requires a policy manager.");
-        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, read, path, registrationPath, false, policyManager, policyStaleAfter)))
+        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, read, path, registrationPath, false, policyManager, policyStaleAfter, verificationBudgets)))
             .RequireAuthorization(authorizationPolicy);
     }
 
-    internal static void MapDemoOperationsDashboard(this IEndpointRouteBuilder endpoints, string path, RegistrationAudit audit, DetectorPolicyManager? policyManager = null)
+    internal static void MapDemoOperationsDashboard(this IEndpointRouteBuilder endpoints, string path, RegistrationAudit audit, DetectorPolicyManager? policyManager = null, VerificationBudgetMonitor? verificationBudgets = null)
     {
         endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, ct => ReadLocal(audit, ct), path, "/spamshield", true, policyManager, null)));
+            Handle(http, ct => ReadLocal(audit, ct), path, "/spamshield", true, policyManager, null, verificationBudgets)));
     }
 
     internal static Task<RegistrationOperationsSnapshot> ReadLocal(RegistrationAudit audit, CancellationToken ct)
@@ -38,7 +39,7 @@ public static class OperationsPage
     }
 
     private static async Task<IResult> Handle(HttpContext http, Func<CancellationToken, Task<RegistrationOperationsSnapshot>> read,
-        string path, string? registrationPath, bool demo, DetectorPolicyManager? policyManager, TimeSpan? policyStaleAfter)
+        string path, string? registrationPath, bool demo, DetectorPolicyManager? policyManager, TimeSpan? policyStaleAfter, VerificationBudgetMonitor? verificationBudgets)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -51,7 +52,7 @@ public static class OperationsPage
         try
         {
             var snapshot = await read(http.RequestAborted);
-            return Results.Content(Render(snapshot, path, registrationPath, DashboardChrome.Theme(http.Request.Query["theme"].ToString()), demo, policyManager, policyStaleAfter),
+            return Results.Content(Render(snapshot, path, registrationPath, DashboardChrome.Theme(http.Request.Query["theme"].ToString()), demo, policyManager, policyStaleAfter, verificationBudgets),
                 "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
@@ -61,13 +62,13 @@ public static class OperationsPage
         }
     }
 
-    internal static string Render(RegistrationOperationsSnapshot snapshot, string path, string? registrationPath, string theme, bool demo, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null)
+    internal static string Render(RegistrationOperationsSnapshot snapshot, string path, string? registrationPath, string theme, bool demo, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null, VerificationBudgetMonitor? verificationBudgets = null)
     {
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(DashboardChrome.Theme(theme)).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Operations</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#4e5d72;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510;--good:#176443}
 html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777;--good:#8bd9b0}
 @media(prefers-color-scheme:dark){html[data-theme=auto]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7eef9;--muted:#a4b4ca;--line:#37465c;--soft:#263344;--accent:#1b3a5c;--blue:#90bbef;--alert:#f3c777;--good:#8bd9b0}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}p{margin:5px 0}.muted,small{color:var(--muted)}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.button{display:inline-block;padding:8px 12px;color:var(--text);border:1px solid var(--line);border-radius:6px;background:var(--panel);text-decoration:none;font-weight:600}.panel{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:18px;margin-top:16px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.grid>.panel{margin-top:0}.grid{margin-top:16px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}.metric{border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--soft)}.metric span{display:block;font-size:12px;color:var(--muted)}.metric strong{display:block;font-size:22px;overflow-wrap:anywhere}.state{font-weight:700}.good{color:var(--good)}.warning{color:var(--alert)}.message{border-left:3px solid var(--line);background:var(--soft);padding:10px 12px;border-radius:4px;margin-top:12px}.message.warning{border-left-color:var(--alert)}.scroll:focus-visible{outline:3px solid var(--blue);outline-offset:-3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;min-width:480px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--muted);font-size:12px}td:not(:first-child),th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}.scope{font-size:12px;color:var(--muted)}.alert-hours{margin-top:12px}.alert-hours summary{cursor:pointer;font-weight:600;color:var(--blue)}.alert-hours ul{margin:8px 0 0;padding-left:20px}.alert-hours li{margin:5px 0}.alert-hours summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}@media(max-width:800px){.grid{grid-template-columns:1fr}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}p{margin:5px 0}.muted,small{color:var(--muted)}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.button{display:inline-block;padding:8px 12px;color:var(--text);border:1px solid var(--line);border-radius:6px;background:var(--panel);text-decoration:none;font-weight:600}.panel{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:18px;margin-top:16px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.grid>.panel{margin-top:0}.grid{margin-top:16px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}.metric{border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--soft)}.metric span{display:block;font-size:12px;color:var(--muted)}.metric strong{display:block;font-size:22px;overflow-wrap:anywhere}.state{font-weight:700}.good{color:var(--good)}.warning{color:var(--alert)}.message{border-left:3px solid var(--line);background:var(--soft);padding:10px 12px;border-radius:4px;margin-top:12px}.message.warning{border-left-color:var(--alert)}.scroll:focus-visible{outline:3px solid var(--blue);outline-offset:-3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;min-width:480px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--muted);font-size:12px}td:not(:first-child),th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}.scope{font-size:12px;color:var(--muted)}.alert-hours{margin-top:12px}.alert-hours summary{cursor:pointer;font-weight:600;color:var(--blue)}.alert-hours ul{margin:8px 0 0;padding-left:20px}.alert-hours li{margin:5px 0}.alert-hours summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}.budget-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-top:12px}.budget{border:1px solid var(--line);border-radius:6px;padding:12px;background:var(--soft)}.budget h3{font-size:14px;margin:0 0 8px}.budget progress{width:100%;height:12px;accent-color:var(--blue)}.budget progress.pressure{accent-color:var(--alert)}@media(max-width:800px){.grid{grid-template-columns:1fr}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.OperationsHeader(html, registrationPath, theme);
         html.Append("<main><div class=\"heading\"><div><h1>Operations</h1><p class=\"muted\">");
@@ -93,6 +94,9 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
             if (stale) html.Append("<p class=\"message warning\">This app is using its last known settings. Check the policy store before changing protection.</p>");
             html.Append("</section>");
         }
+
+        if (verificationBudgets != null)
+            RenderVerificationBudgets(html, verificationBudgets, snapshot.CheckedAt);
 
         html.Append("<div class=\"grid\"><section class=\"panel\"><h2>Activity and alerts</h2><p class=\"scope\">Last 24 full hours (UTC) · reported attempts only</p>");
         if (snapshot.Activity is { } activity)
@@ -189,6 +193,53 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
         void MetricText(string label, string value) =>
             html.Append("<div class=\"metric\"><span>").Append(E(label)).Append("</span><strong>").Append(E(value)).Append("</strong></div>");
     }
+
+    private static void RenderVerificationBudgets(StringBuilder html, VerificationBudgetMonitor monitor, DateTimeOffset now)
+    {
+        var observations = monitor.Read();
+        html.Append("<section class=\"panel\"><h2>Verification email limits</h2><p class=\"muted\">Last observed permits used, not emails delivered. Limits roll over as older permits expire.</p><div class=\"budget-list\">");
+        foreach (var dimension in monitor.Dimensions)
+        {
+            var label = dimension switch
+            {
+                VerificationDimension.SustainedScope => "This school/site · long window",
+                VerificationDimension.Scope => "This school/site · short window",
+                VerificationDimension.SustainedApplication => "All schools/sites · long window",
+                _ => "All schools/sites · short window"
+            };
+            html.Append("<div class=\"budget\"><h3>").Append(E(label)).Append("</h3>");
+            if (!observations.TryGetValue(dimension, out var observation))
+            {
+                html.Append("<p class=\"muted\">No observations yet.</p></div>");
+                continue;
+            }
+
+            var age = now - observation.ObservedAtUtc;
+            bool stale = age < TimeSpan.FromSeconds(-1) || age >= observation.Window || age > TimeSpan.FromMinutes(5);
+            string status = stale ? "Last count may be out of date" :
+                observation.HardRemaining == 0 ? "Total limit reached" :
+                observation.OrdinaryRemaining == 0 ? "Ordinary limit reached" :
+                observation.IsApproachingLimit ? "Approaching ordinary limit" : "Below warning level";
+            html.Append("<p class=\"state ").Append(stale || observation.IsApproachingLimit ? "warning" : "muted")
+                .Append("\">").Append(status).Append("</p><p><strong>")
+                .Append(N(observation.UsedPermits)).Append(" / ").Append(N(observation.OrdinaryLimit))
+                .Append("</strong> ordinary limit</p><progress aria-label=\"").Append(E(label + " ordinary permit usage"))
+                .Append("\" max=\"").Append(observation.OrdinaryLimit.ToString(CultureInfo.InvariantCulture))
+                .Append("\" value=\"").Append(Math.Min(observation.UsedPermits, observation.OrdinaryLimit).ToString(CultureInfo.InvariantCulture))
+                .Append("\"").Append(observation.IsApproachingLimit ? " class=\"pressure\"" : "").Append("></progress><p>")
+                .Append(N(observation.OrdinaryRemaining)).Append(" ordinary permits left at last check</p><p>")
+                .Append(N(observation.HardRemaining)).Append(" of ").Append(N(observation.HardLimit))
+                .Append(" total permits left at last check</p><p class=\"muted\">Window: ").Append(E(BudgetWindow(observation.Window)))
+                .Append("<br>Observed: ").Append(E(Time(observation.ObservedAtUtc))).Append("</p></div>");
+        }
+        html.Append("</div><p class=\"muted\">Warnings start at 80% of the ordinary limit. Any reserved permits are only for host-approved continuations. Other limits still apply. Counts can change between checks, including on another app instance.</p></section>");
+    }
+
+    private static string BudgetWindow(TimeSpan window) =>
+        window.TotalDays >= 1 ? window.TotalDays.ToString("0.##", CultureInfo.InvariantCulture) + (window.TotalDays == 1 ? " day" : " days") :
+        window.TotalHours >= 1 ? window.TotalHours.ToString("0.##", CultureInfo.InvariantCulture) + (window.TotalHours == 1 ? " hour" : " hours") :
+        window.TotalMinutes >= 1 ? window.TotalMinutes.ToString("0.##", CultureInfo.InvariantCulture) + (window.TotalMinutes == 1 ? " minute" : " minutes") :
+        window.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture) + " seconds";
 
     private static string E(string value) => HtmlEncoder.Default.Encode(value);
     private static string N(long value) => value.ToString("N0", CultureInfo.InvariantCulture);

@@ -59,9 +59,14 @@ builder.Services.AddSingleton(new SpamDetector(new ShieldOptions
     AllowPolicyModeOverride = true, // Synthetic demo only; real hosts must explicitly opt in.
     AdditionalDisposableDomains = new[] { "disposable.example.org" }
 }));
+var verificationBudgets = new VerificationBudgetMonitor("example-staging", includeApplicationBudgets: true);
 builder.Services.AddSingleton(new VerificationGuard(new VerificationGuardOptions
 {
     RecipientQuota = new VerificationQuota(2, TimeSpan.FromMinutes(15)),
+    // Synthetic dashboard uses a small real budget to demonstrate warnings, not production settings.
+    ReservedCapacityPercent = 20,
+    SustainedScopeQuota = new VerificationQuota(dashboardDemo && !selfTest ? 5 : 4_000, TimeSpan.FromDays(1)),
+    OnBudgetObserved = verificationBudgets.Record,
     OnStorageFailure = d => Console.Error.WriteLine($"Storage unavailable: {d.Operation}/{d.Kind}")
 }));
 builder.Services.AddSingleton<FakeMailSender>();
@@ -125,7 +130,7 @@ if (dashboardDemo && !selfTest)
 {
     app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderPreview(http, audit, exportOptions, "/spamshield/policy", "/spamshield/operations"));
     app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), retentionSettings);
-    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>(), policies);
+    app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>(), policies, verificationBudgets);
     app.MapDemoRetentionDashboard("/spamshield/retention", retentionSettings);
 }
 else if (selfTest)
@@ -147,7 +152,7 @@ if (selfTest)
         app.Services.GetRequiredService<RegistrationAudit>(), exports: exportOptions,
         deliveryStatus: () => new ReportingDeliveryStatus(50, 0, 5, 0, 0));
     app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
-        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting", policyManager: policies);
+        ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting", policyManager: policies, verificationBudgets: verificationBudgets);
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
         app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), registrationPath: "/staff-test/reporting", retentionPath: "/staff-test/retention",
         retentionStore: retentionSettings, retentionAuthorizationPolicy: "RetentionAdminTest");
@@ -263,6 +268,10 @@ try
     if (dashboardDemo && !selfTest)
     {
         await Submit("review-approved@example.org", "+12025552345", 3);
+        // One more synthetic permit (no dispatch) reaches the ordinary cutoff of 4/5.
+        var previewPermit = app.Services.GetRequiredService<VerificationGuard>().TryAcquire(
+            new VerificationRequest("budget-preview@example.org", IPAddress.Parse("192.0.2.1"), scope: "example-staging"));
+        if (!previewPermit.CanSend) throw new InvalidOperationException("Synthetic budget preview failed.");
         Console.WriteLine($"Dashboard (synthetic data): {address}/spamshield");
         await app.WaitForShutdownAsync();
         return;
@@ -551,6 +560,9 @@ try
         !operationsBody.Contains("Local memory", StringComparison.Ordinal) ||
         !operationsBody.Contains("Activity and alerts", StringComparison.Ordinal) ||
         !operationsBody.Contains("Settings sync", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Verification email limits", StringComparison.Ordinal) ||
+        !operationsBody.Contains("Last observed permits used", StringComparison.Ordinal) ||
+        !operationsBody.Contains("3,200", StringComparison.Ordinal) ||
         !operationsBody.Contains("Storage information is not set up", StringComparison.Ordinal) ||
         !operationsBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
         operationsBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
@@ -586,6 +598,45 @@ try
         !alertPreview.Contains("12 reported attempts", StringComparison.Ordinal) ||
         !alertPreview.Contains("&#128295;", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations alert timestamps, history or icon are missing.");
+    // Exercise the real guard, not fabricated registration report totals.
+    var scopedBudgets = new VerificationBudgetMonitor("budget-test");
+    var observedBudgets = new List<VerificationBudgetObservation>();
+    var budgetGuard = new VerificationGuard(new VerificationGuardOptions
+    {
+        SustainedScopeQuota = new VerificationQuota(10, TimeSpan.FromDays(1)),
+        ReservedCapacityPercent = 20,
+        OnBudgetObserved = observation =>
+        {
+            observedBudgets.Add(observation);
+            scopedBudgets.Record(observation);
+        }
+    }, clock: () => sampleHour);
+    string BudgetPage(DateTimeOffset checkedAt) => OperationsPage.Render(
+        new RegistrationOperationsSnapshot(checkedAt, ReportingConnectionHealth.LocalMemory),
+        "/staff-test/operations", "/staff-test/reporting", "dark", false, verificationBudgets: scopedBudgets);
+    if (!BudgetPage(sampleHour).Contains("No observations yet.", StringComparison.Ordinal))
+        throw new InvalidOperationException("Missing budget counts looked like zero.");
+    for (int i = 0; i < 7; i++)
+        if (!budgetGuard.TryAcquire(new VerificationRequest($"budget{i}@example.org", IPAddress.Parse("192.0.2.50"), scope: "budget-test")).CanSend)
+            throw new InvalidOperationException("Synthetic budget fixture failed.");
+    // A late callback from the same storage timestamp must not lower the observed count.
+    scopedBudgets.Record(observedBudgets.First(o => o.Dimension == VerificationDimension.SustainedScope));
+    if (!budgetGuard.TryAcquire(new VerificationRequest("other@example.org", IPAddress.Parse("192.0.2.51"), scope: "other-scope")).CanSend)
+        throw new InvalidOperationException("Synthetic out-of-scope fixture failed.");
+    string budgetWarning = BudgetPage(sampleHour);
+    if (!budgetWarning.Contains("Approaching ordinary limit", StringComparison.Ordinal) ||
+        !budgetWarning.Contains("7 / 8", StringComparison.Ordinal) ||
+        !budgetWarning.Contains("1 ordinary permits left at last check", StringComparison.Ordinal) ||
+        budgetWarning.Contains("All schools/sites", StringComparison.Ordinal) ||
+        budgetWarning.Contains("other-scope", StringComparison.Ordinal) ||
+        budgetWarning.Contains("budget0@example.org", StringComparison.Ordinal))
+        throw new InvalidOperationException("Budget warning or scope isolation failed.");
+    if (!budgetGuard.TryAcquire(new VerificationRequest("last@example.org", IPAddress.Parse("192.0.2.52"), scope: "budget-test")).CanSend ||
+        !BudgetPage(sampleHour).Contains("Ordinary limit reached", StringComparison.Ordinal) ||
+        !BudgetPage(sampleHour.AddMinutes(6)).Contains("Last count may be out of date", StringComparison.Ordinal) ||
+        BudgetPage(sampleHour.AddMinutes(6)).Contains("Ordinary limit reached", StringComparison.Ordinal))
+        throw new InvalidOperationException("Budget exhaustion or stale status failed.");
+    Console.WriteLine("Verification budget observations: early warning, scope isolation, exhaustion and stale counts passed.");
     string oversizedExportPage = DashboardPage.Render(new RegistrationReportPage(
         new[] { new RegistrationReportRow(Guid.NewGuid(), sampleHour.AddMinutes(-10), RegistrationOutcome.Allowed,
             null, null, null, 0, "Allow", "Allow", "Enforce", "NotAttempted", "Unknown", null, 0, Array.Empty<RegistrationReportFinding>()) },
