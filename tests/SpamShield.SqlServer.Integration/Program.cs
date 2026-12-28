@@ -269,8 +269,8 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
     catch (SqlException ex) when (ex.Number == 50011) { rolledBack = true; }
     Require(rolledBack, "Expired batch did not fail.");
     await Execute(@"IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='batch-test') <> 3
- OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-test') <> 27
- OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='batch-test' AND Reason='DisposableEmailDomain') <> 1
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-test'), 0) <> 27
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='batch-test' AND Reason='DisposableEmailDomain'), 0) <> 1
  OR EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='batch-test' AND Scope='rollback-probe')
  OR EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-test' AND Scope='rollback-probe')
     THROW 50023, 'Atomic batch rollback, idempotency or weighted totals failed', 1;");
@@ -298,8 +298,8 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
         $"SQL report capture + drain: {reportElapsed.Elapsed.TotalSeconds:F3} s; written attempts={reportCounts.Written}, failed={reportCounts.Failed}, dropped={reportCounts.Dropped}"));
     Require(reportCounts == new ReportingAttemptCounters(1064, 0, 0, 0), "SQL report burst accounting failed.");
     await Execute(@"IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='batch-load' AND HasDetail=1) <> 64
- OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-load' AND Outcome='RateLimited') <> 1000
- OR (SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-load' AND Outcome='Allowed') <> 64
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-load' AND Outcome='RateLimited'), 0) <> 1000
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-load' AND Outcome='Allowed'), 0) <> 64
     THROW 50024, 'SQL report burst totals failed', 1;");
 
 

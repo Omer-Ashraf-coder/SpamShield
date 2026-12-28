@@ -59,6 +59,15 @@ public static class LoadProbe
             "Detector returned unexpected decisions.");
 
         var now = DateTimeOffset.UtcNow;
+        var velocity = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, RegistrationsPerWindow = 10 },
+            clock: () => now);
+        var sourceForVelocity = IPAddress.Parse("192.0.2.12");
+        var velocityResults = await MeasureAsync("Detector (shared source velocity)", count, workers, _ =>
+            velocity.Analyze(new RegistrationContext("member@example.org", "2022345678", trustedClientIp: sourceForVelocity)).Decision);
+        Console.WriteLine($"  Allowed={velocityResults.Count(x => x == SpamDecision.Allow)}, review={velocityResults.Count(x => x == SpamDecision.Review)}");
+        Require(velocityResults.Count(x => x == SpamDecision.Allow) == 9 &&
+            velocityResults.Count(x => x == SpamDecision.Review) == count - 9, "Concurrent velocity counting failed.");
+
         var guard = new VerificationGuard(new VerificationGuardOptions { IpQuota = new(10, TimeSpan.FromMinutes(5)) }, clock: () => now);
         var source = IPAddress.Parse("192.0.2.10");
         var other = IPAddress.Parse("192.0.2.11");

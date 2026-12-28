@@ -22,8 +22,11 @@ public sealed class SqlServerRegistrationEventSink : IRegistrationEventBatchSink
         _timeout = commandTimeoutSeconds;
     }
 
-    public Task RecordAsync(RegistrationEvent entry, CancellationToken cancellationToken = default) =>
-        RecordBatchAsync(new[] { entry }, cancellationToken);
+    public async Task RecordAsync(RegistrationEvent entry, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        await RecordBatchAsync(new[] { entry }, cancellationToken).ConfigureAwait(false);
+    }
 
     public async Task RecordBatchAsync(IReadOnlyList<RegistrationEvent> entries, CancellationToken cancellationToken = default)
     {
