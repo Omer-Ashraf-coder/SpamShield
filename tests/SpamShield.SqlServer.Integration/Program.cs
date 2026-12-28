@@ -13,6 +13,7 @@ using SpamShield.Turnstile;
 
 // Deliberately refuse any non-local endpoint. The CI job starts an ephemeral,
 // synthetic SQL Server. Never point this harness at a company database.
+var capacityProbe = CapacityLoadProbe.Parse(args);
 string password = Environment.GetEnvironmentVariable("SPAMSHIELD_SQL_TEST_PASSWORD")
     ?? throw new InvalidOperationException("Missing disposable SQL password.");
 string connectionString = new SqlConnectionStringBuilder
@@ -275,6 +276,8 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
  OR EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-test' AND Scope='rollback-probe')
     THROW 50023, 'Atomic batch rollback, idempotency or weighted totals failed', 1;");
     Console.WriteLine("SQL report batches preserve receipts, reasons and weighted totals; invalid batches roll back.");
+    await ReportingConcurrencyProbe.RunAsync(Connect);
+    await ReportingConcurrencyProbe.RetryVictimAsync(Connect, Execute);
 
     var burstReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
     {
@@ -818,6 +821,7 @@ END;");
             outcomes.Count(x => x == ChallengeVerificationStatus.AlreadyVerified) == 15,
             "Concurrent SQL challenge redemption regression.");
     }
+    await CapacityLoadProbe.RunAsync(Connect, guardKey, challengeKey, capacityProbe.Capacity, capacityProbe.Operations, capacityProbe.Workers);
     Console.WriteLine("Real SQL Server integration checks passed.");
 }
 finally

@@ -142,6 +142,39 @@ public sealed class SqlServerRegistrationReportingTests
         Assert.Equal(1, provider.Calls);
     }
 
+    private sealed class OtherProviderError : DbException
+    {
+        // A SQL-looking number / message from an unrelated provider is not
+        // evidence of a SQL Server transaction rollback.
+        public OtherProviderError() : base("1205 synthetic deadlock") { }
+        public int Number => 1205;
+    }
+
+    [Fact]
+    public void ReportingRetryOnlyRecognizesSqlServerProviderErrors()
+    {
+        Assert.False(SqlServerRegistrationEventSink.IsSqlServerDeadlock(new OtherProviderError()));
+    }
+
+    [Fact]
+    public async Task InvalidOrCancelledReportingBatchNeverOpensConnection()
+    {
+        int calls = 0;
+        var writer = new SqlServerRegistrationEventSink(() =>
+        {
+            calls++;
+            throw new InvalidOperationException("Unexpected connection");
+        }, "test");
+        var entry = new RegistrationEvent(Guid.NewGuid(), "test", DateTimeOffset.UtcNow, RegistrationOutcome.Allowed);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => writer.RecordBatchAsync(Array.Empty<RegistrationEvent>()));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => writer.RecordBatchAsync(Enumerable.Repeat(entry, 65).ToArray()));
+        await Assert.ThrowsAsync<ArgumentException>(() => writer.RecordBatchAsync(new[] { entry, null! }));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => writer.RecordBatchAsync(new[] { entry }, cancelled.Token));
+        Assert.Equal(0, calls);
+    }
+
     private sealed class WaitingSink : IRegistrationEventSink
     {
         internal readonly TaskCompletionSource<bool> Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
