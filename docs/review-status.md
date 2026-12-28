@@ -56,3 +56,13 @@ These are implementation changes pending build, CI and independent review, not p
 - Resend admission: built-in challenge stores perform a non-authorizing eligibility check before consuming a permit, then recheck eligibility upon issuance. Concurrent races and uncertain outcomes may still consume permits without sending. SQL preflight adds storage work; load testing remains open.
 
 These are developer mitigations, not independent finding closures or approval for production enforcement.
+
+
+## Dashboard security follow-up
+
+- Export access requires a separate authorization policy, stable staff ID and an explicit audit writer. Missing audit storage fails closed before download. All supported download modes share bounded concurrency and record start/terminal metadata without contact search values. Durable audit persistence is the host's responsibility; the demo does not supply it.
+- HTTP regressions exercise direct download authorization, contact-hidden filters, audit outages and interrupted downloads, plus valid-token policy publishing and cross-actor preview rejection. The plain demo no longer exposes an anonymous contact dashboard.
+- Mobile chart scrolling, keyboard focus, light-theme text contrast, recommendation-based risk colors, and weaker-policy warnings address usability findings. These changes still need browser and accessibility checks.
+- The reporting-loss banner reflects local capture errors or optional process delivery counters. Durable cross-worker and historical completeness reporting, SQL contention checks, and independent review remain open.
+
+These changes are not a production-readiness approval.

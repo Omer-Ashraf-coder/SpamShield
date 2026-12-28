@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Authentication;
@@ -49,7 +50,7 @@ builder.Services.AddRateLimiter(options =>
 // Explicit full-contact display for synthetic local preview data only.
 // Preview-only synthetic history fills earlier hours without changing the HTTP self-test.
 DateTimeOffset? previewClock = dashboardDemo && !selfTest ? DateTimeOffset.UtcNow.AddHours(-20) : null;
-builder.Services.AddSingleton(new RegistrationAudit(includeContactDetails: true, scope: "example-staging",
+builder.Services.AddSingleton(new RegistrationAudit(includeContactDetails: dashboardDemo || selfTest, scope: "example-staging",
     clock: () => previewClock ?? DateTimeOffset.UtcNow));
 builder.Services.AddSingleton(new SpamDetector(new ShieldOptions
 {
@@ -69,6 +70,17 @@ var policies = await DetectorPolicyManager.LoadAsync(new InMemoryDetectorPolicyS
 builder.Services.AddSingleton(policies);
 builder.Services.AddHostedService<PolicyRefreshWorker>();
 var retentionSettings = new InMemoryReportingRetentionSettingsStore("example-staging");
+// Synthetic-only audit writer. Real hosts must provide durable private storage.
+var exportEvents = new ConcurrentQueue<DashboardExportAudit>();
+bool failExportAudit = false;
+var exportOptions = new DashboardExportOptions("DashboardExportTest", (entry, ct) =>
+{
+    ct.ThrowIfCancellationRequested();
+    if (failExportAudit && entry.Status == DashboardExportStatus.Started) throw new IOException("Synthetic audit outage.");
+    if (selfTest) exportEvents.Enqueue(entry);
+    else Console.WriteLine($"Synthetic export: {entry.ExportId} {entry.Status} {entry.RowsWritten} rows");
+    return Task.CompletedTask;
+});
 if (selfTest)
 {
     // Exercise the protected mapping with real cookie authentication on the ephemeral test
@@ -89,6 +101,7 @@ if (selfTest)
     builder.Services.AddAuthorization(options =>
     {
         options.AddPolicy("DashboardStaffTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationSecurityAdmin"));
+        options.AddPolicy("DashboardExportTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationExportAdmin"));
         options.AddPolicy("PolicyAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationPolicyAdmin"));
         options.AddPolicy("OperationsAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationOperationsAdmin"));
         options.AddPolicy("RetentionAdminTest", policy => policy.RequireAuthenticatedUser().RequireRole("RegistrationRetentionAdmin"));
@@ -110,19 +123,29 @@ app.UseRateLimiter();
 // the host's authenticated, authorized staff policy. Do not expose this demo externally.
 if (dashboardDemo && !selfTest)
 {
-    app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderWithPolicyLink(http, audit, "/spamshield/policy", "/spamshield/operations"));
+    app.MapGet("/spamshield", (HttpContext http, RegistrationAudit audit) => DashboardPage.RenderPreview(http, audit, exportOptions, "/spamshield/policy", "/spamshield/operations"));
     app.MapDemoPolicyDashboard("/spamshield/policy", policies, app.Services.GetRequiredService<SpamDetector>(), app.Services.GetRequiredService<RegistrationAudit>(), retentionSettings);
     app.MapDemoOperationsDashboard("/spamshield/operations", app.Services.GetRequiredService<RegistrationAudit>(), policies);
     app.MapDemoRetentionDashboard("/spamshield/retention", retentionSettings);
 }
-else app.MapGet("/spamshield", DashboardPage.RenderResponse);
+else if (selfTest)
+    app.MapGet("/synthetic-test/spamshield", (HttpContext http, RegistrationAudit audit) =>
+        DashboardPage.RenderPreview(http, audit, exportOptions));
+// Plain runs expose no dashboard route or full-contact history.
 if (selfTest)
 {
     app.UseAuthentication();
     app.UseAuthorization();
-    app.MapProtectedDashboard("/staff-test/spamshield", "DashboardStaffTest");
+    app.MapProtectedDashboard("/staff-test/spamshield", "DashboardStaffTest", exportOptions);
     app.MapProtectedReportingDashboard("/staff-test/reporting", "DashboardStaffTest",
-        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy", operationsPath: "/staff-test/operations");
+        app.Services.GetRequiredService<RegistrationAudit>(), policyPath: "/staff-test/policy", operationsPath: "/staff-test/operations", exports: exportOptions);
+    app.MapProtectedReportingDashboard("/staff-test/no-export", "DashboardStaffTest",
+        app.Services.GetRequiredService<RegistrationAudit>());
+    app.MapProtectedReportingDashboard("/staff-test/masked", "DashboardStaffTest",
+        new HiddenContactExportReader(), exports: exportOptions);
+    app.MapProtectedReportingDashboard("/staff-test/reporting-loss", "DashboardStaffTest",
+        app.Services.GetRequiredService<RegistrationAudit>(), exports: exportOptions,
+        deliveryStatus: () => new ReportingDeliveryStatus(50, 0, 5, 0, 0));
     app.MapProtectedOperationsDashboard("/staff-test/operations", "OperationsAdminTest",
         ct => OperationsPage.ReadLocal(app.Services.GetRequiredService<RegistrationAudit>(), ct), registrationPath: "/staff-test/reporting", policyManager: policies);
     app.MapProtectedPolicyDashboard("/staff-test/policy", "PolicyAdminTest", policies,
@@ -244,7 +267,7 @@ try
         await app.WaitForShutdownAsync();
         return;
     }
-    using (var all = await client.GetAsync("/spamshield"))
+    using (var all = await client.GetAsync("/synthetic-test/spamshield"))
     {
         string body = await all.Content.ReadAsStringAsync();
         if (!all.IsSuccessStatusCode || !body.Contains("member@example.org", StringComparison.Ordinal) ||
@@ -253,7 +276,7 @@ try
             !body.Contains("Hourly activity", StringComparison.Ordinal))
             throw new InvalidOperationException("All history, reason dropdown or hourly analytics failed.");
     }
-    using (var accepted = await client.GetAsync("/spamshield?outcome=Allowed&emailDomain=example.org&theme=dark"))
+    using (var accepted = await client.GetAsync("/synthetic-test/spamshield?outcome=Allowed&emailDomain=example.org&theme=dark"))
     {
         string body = await accepted.Content.ReadAsStringAsync();
         if (!accepted.IsSuccessStatusCode || !body.Contains("member@example.org", StringComparison.Ordinal) ||
@@ -261,7 +284,7 @@ try
             !body.Contains("data-theme=\"dark\"", StringComparison.Ordinal))
             throw new InvalidOperationException("Accepted history or theme failed.");
     }
-    using (var reasons = await client.GetAsync("/spamshield?outcome=Rejected&reason=DisposableEmailDomain&reason=InvalidPhoneFormat"))
+    using (var reasons = await client.GetAsync("/synthetic-test/spamshield?outcome=Rejected&reason=DisposableEmailDomain&reason=InvalidPhoneFormat"))
     {
         string body = await reasons.Content.ReadAsStringAsync();
         if (!reasons.IsSuccessStatusCode || !body.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
@@ -269,22 +292,22 @@ try
             body.Contains("member@example.org", StringComparison.Ordinal))
             throw new InvalidOperationException("Multiple reason filtering failed.");
     }
-    using (var invalid = await client.GetAsync("/spamshield?minRisk=101"))
+    using (var invalid = await client.GetAsync("/synthetic-test/spamshield?minRisk=101"))
         if (invalid.StatusCode != HttpStatusCode.BadRequest)
             throw new InvalidOperationException("Invalid reporting filter was not rejected.");
-    using (var yearly = await client.GetAsync("/spamshield?range=1y"))
+    using (var yearly = await client.GetAsync("/synthetic-test/spamshield?range=1y"))
         if (!yearly.IsSuccessStatusCode || !(await yearly.Content.ReadAsStringAsync()).Contains("Monthly activity", StringComparison.Ordinal))
             throw new InvalidOperationException("Yearly range failed.");
-    using (var max = await client.GetAsync("/spamshield?range=max"))
+    using (var max = await client.GetAsync("/synthetic-test/spamshield?range=max"))
         if (!max.IsSuccessStatusCode || !(await max.Content.ReadAsStringAsync()).Contains("All time (available history)", StringComparison.Ordinal))
             throw new InvalidOperationException("All-time range failed.");
-    using (var oversized = await client.GetAsync("/spamshield?range=30d&interval=Hourly"))
+    using (var oversized = await client.GetAsync("/synthetic-test/spamshield?range=30d&interval=Hourly"))
         if (oversized.StatusCode != HttpStatusCode.BadRequest)
             throw new InvalidOperationException("Oversized chart was not rejected.");
-    using (var zoned = await client.GetAsync("/spamshield?zone=eastern&outcome=Allowed&pageSize=50&page=1"))
+    using (var zoned = await client.GetAsync("/synthetic-test/spamshield?zone=eastern&outcome=Allowed&pageSize=50&page=1"))
         if (!zoned.IsSuccessStatusCode || !(await zoned.Content.ReadAsStringAsync()).Contains("Eastern", StringComparison.Ordinal))
             throw new InvalidOperationException("Time zone or page controls failed.");
-    using (var csv = await client.GetAsync("/spamshield?export=registrations&outcome=Rejected"))
+    using (var csv = await client.GetAsync("/synthetic-test/spamshield?export=registrations&outcome=Rejected"))
     {
         string body = await csv.Content.ReadAsStringAsync();
         if (!csv.IsSuccessStatusCode || csv.Content.Headers.ContentType?.MediaType != "text/csv" ||
@@ -293,26 +316,26 @@ try
             body.Contains("member@example.org", StringComparison.Ordinal))
             throw new InvalidOperationException("Filtered CSV download failed.");
     }
-    using (var csv = await client.GetAsync("/spamshield?export=analytics&range=7d"))
+    using (var csv = await client.GetAsync("/synthetic-test/spamshield?export=analytics&range=7d"))
     {
         string body = await csv.Content.ReadAsStringAsync();
         if (!csv.IsSuccessStatusCode || !body.StartsWith("BucketStartUtc,BucketEndUtc,Total,", StringComparison.Ordinal) ||
             body.Contains("@example.org", StringComparison.Ordinal))
             throw new InvalidOperationException("Analytics CSV download failed.");
     }
-    using (var csv = await client.GetAsync("/spamshield?export=registrations&exportMode=count&exportCount=1"))
+    using (var csv = await client.GetAsync("/synthetic-test/spamshield?export=registrations&exportMode=count&exportCount=1"))
     {
         string body = await csv.Content.ReadAsStringAsync();
         if (!csv.IsSuccessStatusCode || body.TrimEnd('\r', '\n').Split('\n').Length != 2)
             throw new InvalidOperationException("Custom-size CSV download failed.");
     }
-    using (var csv = await client.GetAsync("/spamshield?export=registrations&exportMode=page&outcome=Allowed&offset=1"))
+    using (var csv = await client.GetAsync("/synthetic-test/spamshield?export=registrations&exportMode=page&outcome=Allowed&offset=1"))
     {
         string body = await csv.Content.ReadAsStringAsync();
         if (!csv.IsSuccessStatusCode || body.TrimEnd('\r', '\n').Split('\n').Length != 2)
             throw new InvalidOperationException("Current-page CSV download failed.");
     }
-    using (var invalidExport = await client.GetAsync("/spamshield?export=registrations&exportMode=count&exportCount=0"))
+    using (var invalidExport = await client.GetAsync("/synthetic-test/spamshield?export=registrations&exportMode=count&exportCount=0"))
         if (invalidExport.StatusCode != HttpStatusCode.BadRequest) throw new InvalidOperationException("Invalid export count was accepted.");
     // A trusted Review approval can continue to the guard, but cannot bypass its
     // recipient quota or an enforced Reject. The fixture never sends real mail.
@@ -320,7 +343,7 @@ try
     await Submit("review-approved@example.org", "+12025552345", 4);
     await Submit("review-approved@example.org", "+12025552345", 4);
     await Submit("review-approved@example.org", "123", 4);
-    using (var approvedReview = await client.GetAsync("/spamshield?outcome=Allowed&emailDomain=example.org"))
+    using (var approvedReview = await client.GetAsync("/synthetic-test/spamshield?outcome=Allowed&emailDomain=example.org"))
     {
         string body = await approvedReview.Content.ReadAsStringAsync();
         if (!approvedReview.IsSuccessStatusCode || !body.Contains("review-approved@example.org", StringComparison.Ordinal))
@@ -335,7 +358,7 @@ try
         new RegistrationInput("external@example.net", "+12022345678", null)))
         if (rateLimited.StatusCode != HttpStatusCode.TooManyRequests || sender.Count != 4)
             throw new InvalidOperationException("Source rate limiter did not reject over-budget request.");
-    using (var aggregate = await client.GetAsync("/spamshield?outcome=RateLimited"))
+    using (var aggregate = await client.GetAsync("/synthetic-test/spamshield?outcome=RateLimited"))
         if (!aggregate.IsSuccessStatusCode || !(await aggregate.Content.ReadAsStringAsync()).Contains("1 rate-limited attempts", StringComparison.Ordinal))
             throw new InvalidOperationException("Rate-limited aggregate view failed.");
     Console.WriteLine("Partitioned endpoint rate limit passed.");
@@ -347,7 +370,7 @@ try
         snapshot.Counts[AuditOutcome.ReviewHeld] != 1 ||
         snapshot.Counts[AuditOutcome.OutOfScope] != 19)
         throw new InvalidOperationException("Incorrect dashboard enforcement counts.");
-    using var dashboard = await client.GetAsync("/spamshield?outcome=Rejected");
+    using var dashboard = await client.GetAsync("/synthetic-test/spamshield?outcome=Rejected");
     string page = await dashboard.Content.ReadAsStringAsync();
     if (!dashboard.IsSuccessStatusCode || dashboard.Headers.CacheControl?.NoStore != true ||
         !page.Contains("Disposable email address", StringComparison.Ordinal) ||
@@ -359,20 +382,25 @@ try
         !page.Contains("&lt;script&gt;", StringComparison.Ordinal) ||
         page.Contains("class=\"tag neutral\">Outside scope</span>", StringComparison.Ordinal))
         throw new InvalidOperationException("Dashboard filtering, contact display or security headers failed.");
-    // The modal enhancement is the only executable script. Its exact bytes must
-    // match the CSP hash, including on Windows checkouts with CRLF line endings.
-    const string scriptOpen = "<script>";
-    int scriptStart = page.IndexOf(scriptOpen, StringComparison.Ordinal);
-    int scriptEnd = page.IndexOf("</script>", StringComparison.Ordinal);
-    if (scriptStart < 0 || scriptEnd <= scriptStart + scriptOpen.Length ||
-        page.IndexOf(scriptOpen, scriptStart + scriptOpen.Length, StringComparison.Ordinal) >= 0)
-        throw new InvalidOperationException("Unexpected export dialog scripts.");
-    string script = page.Substring(scriptStart + scriptOpen.Length, scriptEnd - scriptStart - scriptOpen.Length);
-    string scriptHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(script)));
-    if (!dashboard.Headers.TryGetValues("Content-Security-Policy", out var securityHeaders) ||
-        !securityHeaders.Single().Contains("script-src 'sha256-" + scriptHash + "'", StringComparison.Ordinal) ||
-        script.Contains("innerHTML", StringComparison.Ordinal))
-        throw new InvalidOperationException("Export dialog CSP hash does not match.");
+    // Both fixed enhancements must match their exact CSP hashes on Windows and Linux.
+    var scripts = System.Text.RegularExpressions.Regex.Matches(page, "<script>(.*?)</script>",
+        System.Text.RegularExpressions.RegexOptions.Singleline);
+    if (scripts.Count != 2 || !dashboard.Headers.TryGetValues("Content-Security-Policy", out var securityHeaders))
+        throw new InvalidOperationException("Unexpected dashboard scripts.");
+    foreach (System.Text.RegularExpressions.Match match in scripts)
+    {
+        string script = match.Groups[1].Value;
+        string hash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(script)));
+        if (!securityHeaders!.Single().Contains("'sha256-" + hash + "'", StringComparison.Ordinal) ||
+            script.Contains("innerHTML", StringComparison.Ordinal))
+            throw new InvalidOperationException("Dashboard CSP hash does not match.");
+    }
+    if (!page.Contains("id=\"activity-chart-scroll\" class=\"chart-scroll\" tabindex=\"0\"", StringComparison.Ordinal) ||
+        !page.Contains("chart.scrollLeft = chart.scrollWidth - chart.clientWidth", StringComparison.Ordinal))
+        throw new InvalidOperationException("Chart did not include newest-hour and keyboard controls.");
+    using var plainRoute = await client.GetAsync("/spamshield");
+    if (plainRoute.StatusCode != HttpStatusCode.NotFound)
+        throw new InvalidOperationException("The normal dashboard URL must not expose an anonymous page without preview mode.");
     Console.WriteLine("Dashboard: enforcement counts, full synthetic contacts, filtering and no-store passed.");
     using var anonymous = await client.GetAsync("/staff-test/spamshield");
     using var anonymousReader = await client.GetAsync("/staff-test/reporting");
@@ -380,52 +408,105 @@ try
     if (anonymous.StatusCode != HttpStatusCode.Unauthorized || anonymousReader.StatusCode != HttpStatusCode.Unauthorized ||
         anonymousCsv.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Anonymous dashboard access was not denied.");
-    async Task<HttpStatusCode> StaffStatus(string role, string path = "/staff-test/spamshield?outcome=Rejected")
+    const string staffRole = "RegistrationSecurityAdmin";
+    const string exportRole = "RegistrationSecurityAdmin,RegistrationExportAdmin";
+    async Task<(HttpStatusCode Status, string Body)> StaffRequest(string roles, string path, bool includeId = true)
     {
-        var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
-            .Get("DashboardTest");
-        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "synthetic"),
-            new Claim(ClaimTypes.Role, role) }, "DashboardTest");
-        // Mint a test ticket in process, not via a public endpoint.
-        string cookie = options.TicketDataFormat.Protect(new AuthenticationTicket(
-            new ClaimsPrincipal(identity), new AuthenticationProperties
-            {
-                IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(1)
-            }, "DashboardTest"));
+        var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get("DashboardTest");
+        var claims = roles.Split(',').Select(r => new Claim(ClaimTypes.Role, r)).ToList();
+        if (includeId) claims.Add(new Claim(ClaimTypes.NameIdentifier, "synthetic-" + roles));
+        var identity = new ClaimsIdentity(claims, "DashboardTest");
+        string cookie = options.TicketDataFormat.Protect(new AuthenticationTicket(new ClaimsPrincipal(identity),
+            new AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(1) }, "DashboardTest"));
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         request.Headers.Add("Cookie", options.Cookie.Name + "=" + cookie);
         using var response = await client.SendAsync(request);
-        string staffBody = await response.Content.ReadAsStringAsync();
-        if (staffBody.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) !=
-                (role == "RegistrationSecurityAdmin"))
-            throw new InvalidOperationException("Protected contact details leaked or were missing.");
-        return response.StatusCode;
+        return (response.StatusCode, await response.Content.ReadAsStringAsync());
     }
-    if (await StaffStatus("Customer") != HttpStatusCode.Forbidden ||
-        await StaffStatus("RegistrationSecurityAdmin") != HttpStatusCode.OK ||
-        await StaffStatus("Customer", "/staff-test/reporting?outcome=Rejected") != HttpStatusCode.Forbidden ||
-        await StaffStatus("RegistrationSecurityAdmin", "/staff-test/reporting?outcome=Rejected") != HttpStatusCode.OK ||
-        await StaffStatus("Customer", "/staff-test/reporting?outcome=Rejected&export=registrations") != HttpStatusCode.Forbidden ||
-        await StaffStatus("RegistrationSecurityAdmin", "/staff-test/reporting?outcome=Rejected&export=registrations") != HttpStatusCode.OK)
-        throw new InvalidOperationException("Staff dashboard role isolation failed.");
-    Console.WriteLine("Protected dashboard: anonymous=401, ordinary user=403, staff=200.");
+    var ordinary = await StaffRequest("Customer", "/staff-test/reporting?outcome=Rejected");
+    var readOnly = await StaffRequest(staffRole, "/staff-test/reporting?outcome=Rejected");
+    var allowed = await StaffRequest(exportRole, "/staff-test/reporting?outcome=Rejected");
+    if (ordinary.Status != HttpStatusCode.Forbidden || ordinary.Body.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
+        readOnly.Status != HttpStatusCode.OK || !readOnly.Body.Contains("synthetic@disposable.example.org", StringComparison.Ordinal) ||
+        readOnly.Body.Contains(">Export CSV", StringComparison.Ordinal) || readOnly.Body.Contains(">Export chart CSV", StringComparison.Ordinal) ||
+        allowed.Status != HttpStatusCode.OK || !allowed.Body.Contains(">Export CSV", StringComparison.Ordinal))
+        throw new InvalidOperationException("Staff dashboard and export permission isolation failed.");
+    foreach (var path in new[] { "/staff-test/reporting?export=registrations", "/staff-test/reporting?export=registrations&exportMode=page",
+        "/staff-test/reporting?export=analytics", "/staff-test/spamshield?export=registrations" })
+    {
+        if ((await StaffRequest(staffRole, path)).Status != HttpStatusCode.Forbidden ||
+            (await StaffRequest("RegistrationExportAdmin", path)).Status != HttpStatusCode.Forbidden ||
+            (await StaffRequest(exportRole, path, includeId: false)).Status != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Direct export URL bypassed separate authorization or stable identity.");
+    }
+    if ((await StaffRequest(exportRole, "/staff-test/no-export?export=registrations")).Status != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Export was enabled without explicit audit configuration.");
+    // Both streamed and buffered masked exports must refuse contact-derived filters.
+    foreach (var filter in new[] { "emailDomain=example.org", "phoneLastFour=5678" })
+    foreach (var mode in new[] { "all", "page" })
+        if ((await StaffRequest(exportRole, "/staff-test/masked?export=registrations&exportMode=" + mode + "&" + filter)).Status != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException("Masked export accepted a contact filter.");
+    var chartWarning = await StaffRequest(staffRole, "/staff-test/reporting-loss");
+    if (chartWarning.Status != HttpStatusCode.OK || !chartWarning.Body.Contains("Some activity may be missing.", StringComparison.Ordinal))
+        throw new InvalidOperationException("Reporting loss warning was not shown on activity.");
+    // Audit both successful export paths and chart data; match starts to one terminal record.
+    foreach (var query in new[] { "export=registrations&outcome=Rejected&exportMode=count&exportCount=1",
+        "export=registrations&outcome=Rejected&exportMode=page", "export=analytics&range=24h" })
+    {
+        var downloaded = await StaffRequest(exportRole, "/staff-test/reporting?" + query);
+        if (downloaded.Status != HttpStatusCode.OK) throw new InvalidOperationException("Authorized audited export failed.");
+    }
+    // Response completion includes audit finalization; wait briefly for the server task to finish.
+    for (int i = 0; i < 40 && exportEvents.Count(e => e.Status == DashboardExportStatus.Completed && e.Actor == "synthetic-" + exportRole) < 3; i++)
+        await Task.Delay(25);
+    var completed = exportEvents.Where(e => e.Status == DashboardExportStatus.Completed && e.Actor == "synthetic-" + exportRole).ToArray();
+    if (completed.Length != 3 || completed.Any(e => e.RowsWritten < 1 || !e.FinishedUtc.HasValue ||
+        exportEvents.Count(x => x.ExportId == e.ExportId && x.Status == DashboardExportStatus.Started) != 1 ||
+        exportEvents.Count(x => x.ExportId == e.ExportId && x.Status != DashboardExportStatus.Started) != 1) ||
+        !completed.Any(e => e.Kind == "registrations" && e.Mode == "count" && e.RowsWritten == 1) ||
+        !completed.Any(e => e.Kind == "analytics" && e.RowsWritten == 24 && e.IncludesContacts == false))
+        throw new InvalidOperationException("Export audit metadata was missing or inaccurate.");
+    failExportAudit = true;
+    var unauditable = await StaffRequest(exportRole, "/staff-test/reporting?export=registrations&outcome=Rejected");
+    failExportAudit = false;
+    if (unauditable.Status != HttpStatusCode.ServiceUnavailable || unauditable.Body.Contains("synthetic@disposable.example.org", StringComparison.Ordinal))
+        throw new InvalidOperationException("Export proceeded during audit outage.");
+    // Deterministically interrupt a stream after a full batch, without relying on timing
+    // a network disconnect. Audit completion must use a token independent of the request.
+    using (var disconnected = new CancellationTokenSource())
+    using (var body = new MemoryStream())
+    {
+        var context = new DefaultHttpContext { RequestServices = app.Services, RequestAborted = disconnected.Token };
+        context.Response.Body = body;
+        var end = RegistrationReportQuery.Hour(DateTimeOffset.UtcNow).AddHours(1);
+        var query = new RegistrationReportQuery(end.AddHours(-24), end);
+        var interrupted = new DashboardExportResult(new HiddenContactExportReader(disconnected), query,
+            exportOptions, "synthetic-interrupted", "registrations", "all", null);
+        await interrupted.ExecuteAsync(context);
+        var records = exportEvents.Where(entry => entry.Actor == "synthetic-interrupted").ToArray();
+        if (records.Length != 2 || records[0].Status != DashboardExportStatus.Started ||
+            records[1].ExportId != records[0].ExportId || records[1].Status != DashboardExportStatus.Aborted ||
+            records[1].RowsWritten != 64 || !records[1].FinishedUtc.HasValue)
+            throw new InvalidOperationException("Interrupted export did not save an accurate terminal audit record.");
+    }
+    Console.WriteLine("Protected dashboard: separate export permission, hidden controls, masked filters, audit records, audit outage and incomplete reporting passed.");
     // Policy management has a different staff role; preview and publish both require CSRF tokens.
     using var policyClient = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
         { BaseAddress = new Uri(address) };
-    string AdminCookie(string role)
+    string AdminCookie(string role, string? actor = null)
     {
         var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get("DashboardTest");
-        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, "synthetic-" + role) }
+        var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, actor ?? ("synthetic-" + role)) }
             .Concat(role.Split(',').Select(r => new Claim(ClaimTypes.Role, r))), "DashboardTest");
         string value = options.TicketDataFormat.Protect(new AuthenticationTicket(new ClaimsPrincipal(identity),
             new AuthenticationProperties { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(2) }, "DashboardTest"));
         return options.Cookie.Name + "=" + value;
     }
     async Task<HttpResponseMessage> PolicyRequest(HttpMethod method, string? role = null, string? antiCookie = null,
-        IEnumerable<KeyValuePair<string, string>>? form = null, string theme = "auto")
+        IEnumerable<KeyValuePair<string, string>>? form = null, string theme = "auto", string? actor = null)
     {
         using var request = new HttpRequestMessage(method, "/staff-test/policy?theme=" + theme);
-        if (role != null) request.Headers.Add("Cookie", AdminCookie(role) + (antiCookie == null ? "" : "; " + antiCookie));
+        if (role != null) request.Headers.Add("Cookie", AdminCookie(role, actor) + (antiCookie == null ? "" : "; " + antiCookie));
         if (form != null) request.Content = new FormUrlEncodedContent(form);
         return await policyClient.SendAsync(request);
     }
@@ -437,7 +518,7 @@ try
     }
     const string policyRole = "RegistrationPolicyAdmin";
     using var reportingRequest = new HttpRequestMessage(HttpMethod.Get, "/staff-test/reporting?theme=dark");
-    reportingRequest.Headers.Add("Cookie", AdminCookie("RegistrationSecurityAdmin"));
+    reportingRequest.Headers.Add("Cookie", AdminCookie(exportRole));
     using var themedReporting = await policyClient.SendAsync(reportingRequest);
     string reportingBody = await themedReporting.Content.ReadAsStringAsync();
     if (!themedReporting.IsSuccessStatusCode || !reportingBody.Contains("href=\"/staff-test/policy?theme=dark\"", StringComparison.Ordinal) ||
@@ -476,6 +557,22 @@ try
         operationsBody.Contains("tenant-b", StringComparison.Ordinal))
         throw new InvalidOperationException("Operations authorization, privacy, navigation or read-only behavior failed.");
     var sampleHour = new DateTimeOffset(2026, 12, 27, 3, 0, 0, TimeSpan.Zero);
+    var riskView = DashboardPage.Render(new RegistrationReportPage(new[]
+    {
+        new RegistrationReportRow(Guid.NewGuid(), sampleHour, RegistrationOutcome.Allowed, null, null, null, 40,
+            "Allow", "Allow", "Enforce", "NotAttempted", "Unknown", null, 2, Array.Empty<RegistrationReportFinding>()),
+        new RegistrationReportRow(Guid.NewGuid(), sampleHour, RegistrationOutcome.Allowed, null, null, null, 5,
+            "Review", "Allow", "Monitor", "NotAttempted", "Unknown", null, 3, Array.Empty<RegistrationReportFinding>()),
+        new RegistrationReportRow(Guid.NewGuid(), sampleHour, RegistrationOutcome.Blocked, null, null, null, 5,
+            "Reject", "Reject", "Enforce", "NotAttempted", "Unknown", null, 4, Array.Empty<RegistrationReportFinding>())
+    }, Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), false, "Synthetic"),
+        new RegistrationReportQuery(sampleHour, sampleHour.AddHours(1)), canExport: false);
+    if (!riskView.Contains("class=\"risk good\">40", StringComparison.Ordinal) ||
+        !riskView.Contains("class=\"risk review\">5", StringComparison.Ordinal) ||
+        !riskView.Contains("class=\"risk bad\">5", StringComparison.Ordinal) ||
+        !riskView.Contains("Would review in Enforce", StringComparison.Ordinal))
+        throw new InvalidOperationException("Risk styling ignored the recorded recommendation.");
+
     string alertPreview = OperationsPage.Render(new RegistrationOperationsSnapshot(sampleHour.AddMinutes(16),
         ReportingConnectionHealth.LocalMemory, activity: new RegistrationOperationsActivity(sampleHour, new[]
         {
@@ -591,7 +688,8 @@ try
     if (!ruleOnlyPreview.IsSuccessStatusCode || policies.Current.Version != 0 ||
         !ruleOnlyBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
         !ruleOnlyBody.Contains("had at least one of the warnings you are changing", StringComparison.Ordinal) ||
-        !ruleOnlyBody.Contains("Confirm changes", StringComparison.Ordinal))
+        !ruleOnlyBody.Contains("Confirm changes", StringComparison.Ordinal) ||
+        !ruleOnlyBody.Contains("These changes may allow more registrations through", StringComparison.Ordinal))
         throw new InvalidOperationException("Rule preview omitted relevant activity or confirmation.");
 
     using var preview = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, draftFields, theme: "dark");
@@ -615,6 +713,19 @@ try
     using var notConfirmed = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, unconfirmed);
     if (notConfirmed.StatusCode != HttpStatusCode.BadRequest || policies.Current.Version != 0)
         throw new InvalidOperationException("Unconfirmed policy publication was accepted.");
+    // Submit a valid publish payload without a CSRF token (not malformed input).
+    var missingCsrf = new Dictionary<string, string>(confirm);
+    missingCsrf.Remove(antiforgeryName);
+    using var forgedPublish = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, missingCsrf);
+    if (forgedPublish.StatusCode != HttpStatusCode.BadRequest || policies.Current.Version != 0)
+        throw new InvalidOperationException("A valid publish without antiforgery token was accepted.");
+    using var otherEditor = await PolicyRequest(HttpMethod.Get, policyRole, actor: "synthetic-other-policy-admin");
+    var otherBody = await otherEditor.Content.ReadAsStringAsync();
+    string otherCookie = otherEditor.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+    var stolenPreview = new Dictionary<string, string>(confirm) { [antiforgeryName] = Field(otherBody, antiforgeryName) };
+    using var otherActorPublish = await PolicyRequest(HttpMethod.Post, policyRole, otherCookie, stolenPreview, actor: "synthetic-other-policy-admin");
+    if (otherActorPublish.StatusCode != HttpStatusCode.Conflict || policies.Current.Version != 0)
+        throw new InvalidOperationException("A valid preview was published by another staff member.");
     using var applied = await PolicyRequest(HttpMethod.Post, policyRole, antiCookie, confirm, theme: "dark");
     if (applied.StatusCode != HttpStatusCode.Redirect || applied.Headers.Location?.OriginalString != "/staff-test/policy?theme=dark" || policies.Current.Version != 1 ||
         policies.Current.Policy.Overrides[ReasonCode.DisposableEmailDomain].Action != RuleAction.Review ||
@@ -763,4 +874,32 @@ internal sealed class PolicyRefreshWorker : BackgroundService
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         manager.RunRefreshLoopAsync(TimeSpan.FromSeconds(15), stoppingToken);
+}
+
+// Synthetic test reader models contact-hidden SQL reporting. A filtered read is a test
+// failure: the route must refuse the search before the streaming reader is queried.
+internal sealed class HiddenContactExportReader : IRegistrationReportExportReader
+{
+    private readonly CancellationTokenSource? interrupt;
+    public HiddenContactExportReader(CancellationTokenSource? interrupt = null) => this.interrupt = interrupt;
+    public bool CanExportContacts => false;
+    public Task<RegistrationReportPage> ReadAsync(RegistrationReportQuery query, CancellationToken cancellationToken = default)
+    {
+        if (query.EmailDomain != null || query.PhoneLastFour != null) throw new InvalidOperationException("Masked query reached test reader.");
+        return Task.FromResult(new RegistrationReportPage(Array.Empty<RegistrationReportRow>(),
+            Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), false, "Synthetic masked"));
+    }
+    public async IAsyncEnumerable<RegistrationReportRow> ExportAsync(RegistrationReportQuery query, long? maximum = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (query.EmailDomain != null || query.PhoneLastFour != null) throw new InvalidOperationException("Masked query reached test reader.");
+        await Task.Yield();
+        if (interrupt == null) yield break;
+        for (int i = 0; i < 64; i++)
+            yield return new RegistrationReportRow(Guid.NewGuid(), query.From, RegistrationOutcome.Allowed,
+                null, null, null, 0, "Allow", "Allow", "Monitor", "NotAttempted", "Unknown", null, 0,
+                Array.Empty<RegistrationReportFinding>());
+        interrupt.Cancel();
+        cancellationToken.ThrowIfCancellationRequested();
+    }
 }
