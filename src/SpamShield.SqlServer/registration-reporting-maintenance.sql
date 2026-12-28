@@ -32,6 +32,22 @@ IF EXISTS (SELECT 1 FROM sys.database_principals
 IF DATABASE_PRINCIPAL_ID(N'SpamShieldReportingRetentionAdmin') IS NULL
     CREATE ROLE [SpamShieldReportingRetentionAdmin] AUTHORIZATION [dbo];
 
+-- Separate lock namespace; public users cannot take the maintenance lock.
+-- Nest only the two existing authorized roles. No login is automatically assigned.
+IF EXISTS (SELECT 1 FROM sys.database_principals
+    WHERE name = N'SpamShieldReportingRetentionLock' AND type <> 'R')
+    THROW 50021, 'Retention lock role name is already in use.', 1;
+IF DATABASE_PRINCIPAL_ID(N'SpamShieldReportingRetentionLock') IS NULL
+    CREATE ROLE [SpamShieldReportingRetentionLock] AUTHORIZATION [dbo];
+IF NOT EXISTS (SELECT 1 FROM sys.database_role_members
+    WHERE role_principal_id = DATABASE_PRINCIPAL_ID(N'SpamShieldReportingRetentionLock')
+        AND member_principal_id = DATABASE_PRINCIPAL_ID(N'SpamShieldReportingMaintenance'))
+    ALTER ROLE [SpamShieldReportingRetentionLock] ADD MEMBER [SpamShieldReportingMaintenance];
+IF NOT EXISTS (SELECT 1 FROM sys.database_role_members
+    WHERE role_principal_id = DATABASE_PRINCIPAL_ID(N'SpamShieldReportingRetentionLock')
+        AND member_principal_id = DATABASE_PRINCIPAL_ID(N'SpamShieldReportingRetentionAdmin'))
+    ALTER ROLE [SpamShieldReportingRetentionLock] ADD MEMBER [SpamShieldReportingRetentionAdmin];
+
 IF OBJECT_ID(N'dbo.SpamShieldReportingRetentionSetting', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.SpamShieldReportingRetentionSetting (
@@ -92,7 +108,7 @@ BEGIN
     BEGIN TRY
         BEGIN TRANSACTION;
         EXEC @lockResult = sys.sp_getapplock @Resource=@resource, @LockMode=''Exclusive'',
-            @LockOwner=''Transaction'', @LockTimeout=2000, @DbPrincipal=''public'';
+            @LockOwner=''Transaction'', @LockTimeout=2000, @DbPrincipal=''SpamShieldReportingRetentionLock'';
         IF @lockResult < 0 THROW 50027, ''Retention maintenance or settings update busy.'', 1;
         UPDATE dbo.SpamShieldReportingRetentionSetting
         SET Revision = Revision + CASE WHEN DetailRetentionDays <> @DetailRetentionDays THEN 1 ELSE 0 END,
@@ -159,7 +175,7 @@ BEGIN
     DECLARE @resource nvarchar(255) = N''SpamShield.Reporting.Retention.'' + @DeploymentId;
     DECLARE @lockResult int, @releaseResult int;
     EXEC @lockResult = sys.sp_getapplock @Resource=@resource, @LockMode=''Exclusive'',
-        @LockOwner=''Session'', @LockTimeout=2000, @DbPrincipal=''public'';
+        @LockOwner=''Session'', @LockTimeout=2000, @DbPrincipal=''SpamShieldReportingRetentionLock'';
     IF @lockResult < 0 THROW 50027, ''Retention maintenance or settings update busy.'', 1;
 
     BEGIN TRY
@@ -259,10 +275,10 @@ BEGIN
             WHERE DeploymentId = @Deployment AND HourUtc < @AnalyticsCutoff) THEN 1 ELSE 0 END AS bit) AS MoreExpiredReasons;
     END TRY
     BEGIN CATCH
-        EXEC @releaseResult = sys.sp_releaseapplock @Resource=@resource, @LockOwner=''Session'', @DbPrincipal=''public'';
+        EXEC @releaseResult = sys.sp_releaseapplock @Resource=@resource, @LockOwner=''Session'', @DbPrincipal=''SpamShieldReportingRetentionLock'';
         THROW;
     END CATCH;
-    EXEC @releaseResult = sys.sp_releaseapplock @Resource=@resource, @LockOwner=''Session'', @DbPrincipal=''public'';
+    EXEC @releaseResult = sys.sp_releaseapplock @Resource=@resource, @LockOwner=''Session'', @DbPrincipal=''SpamShieldReportingRetentionLock'';
 END;
 ');
 GRANT EXECUTE ON OBJECT::dbo.SpamShieldPruneRegistrationReporting TO [SpamShieldReportingMaintenance];
