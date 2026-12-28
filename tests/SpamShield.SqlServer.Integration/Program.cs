@@ -275,6 +275,8 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
  OR EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-test' AND Scope='rollback-probe')
     THROW 50023, 'Atomic batch rollback, idempotency or weighted totals failed', 1;");
     Console.WriteLine("SQL report batches preserve receipts, reasons and weighted totals; invalid batches roll back.");
+    await ReportingConcurrencyProbe.RunAsync(Connect);
+    await ReportingConcurrencyProbe.RetryVictimAsync(Connect, Execute);
 
     var burstReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
     {
