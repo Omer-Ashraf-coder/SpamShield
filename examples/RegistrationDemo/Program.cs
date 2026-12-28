@@ -9,6 +9,20 @@ using SpamShield.Verification;
 using SpamShield.SendGrid;
 using SpamShield.Challenges;
 
+if (args.Length > 0 && args[0] == "--load-test")
+{
+    int count = 1000, workers = 8;
+    if (args.Length != 1 && (args.Length != 3 || !int.TryParse(args[1], out count) ||
+        !int.TryParse(args[2], out workers) || count < 100 || count > 20_000 || workers < 1 || workers > 32))
+    {
+        Console.Error.WriteLine("Usage: --load-test [operations (100-20000) workers (1-32)]");
+        Environment.ExitCode = 1;
+        return;
+    }
+    await SpamShield.Examples.LoadProbe.RunAsync(count, workers);
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--turnstile")
 {
     await SpamShield.Examples.TurnstileDemo.RunAsync();
@@ -111,7 +125,7 @@ if (args.Length > 0)
 {
     if (args.Length != 2 || args[0] != "--domain-check" || DomainNames.Normalize(args[1]) is not string domain)
     {
-        Console.Error.WriteLine("Usage: --turnstile, --verification-challenge, --sendgrid-feedback, --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
+        Console.Error.WriteLine("Usage: --load-test, --turnstile, --verification-challenge, --sendgrid-feedback, --verification-guard or --domain-check example.org (optional live HTTPS requests; public domains only)");
         Environment.ExitCode = 1;
         return;
     }
