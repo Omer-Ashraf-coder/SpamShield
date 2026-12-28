@@ -618,6 +618,8 @@ try
         !editorBody.Contains("Action key", StringComparison.Ordinal) ||
         !editorBody.Contains("Default action &amp; points", StringComparison.Ordinal) ||
         !editorBody.Contains("About this rule", StringComparison.Ordinal) ||
+        !editorBody.Contains("name=\"s20\" type=\"number\" min=\"0\" max=\"100\" value=\"0\" required", StringComparison.Ordinal) ||
+        !editorBody.Contains("The default is zero points unless your app expects North American local numbers.", StringComparison.Ordinal) ||
         !editorBody.Contains("null MX record", StringComparison.Ordinal) ||
         !editorBody.Contains("data-theme=\"dark\"", StringComparison.Ordinal) ||
         !editorBody.Contains("href=\"/staff-test/reporting?theme=dark\"", StringComparison.Ordinal) ||
@@ -676,6 +678,7 @@ try
         string simpleBody = await simplePreview.Content.ReadAsStringAsync();
         if (!simplePreview.IsSuccessStatusCode || policies.Current.Version != 0 ||
             simpleBody.Contains("Recent matching attempts", StringComparison.Ordinal) ||
+            simpleBody.Contains("<tr><td>Unrecognized local phone format</td>", StringComparison.Ordinal) ||
             !simpleBody.Contains("Confirm changes", StringComparison.Ordinal) ||
             !simpleBody.Contains("name=\"confirm\" value=\"yes\" required", StringComparison.Ordinal))
             throw new InvalidOperationException("Mode or threshold preview showed unrelated activity or omitted confirmation.");
