@@ -26,6 +26,71 @@ public sealed class DetectorTests
     }
 
     [Theory]
+    [InlineData("josé@example.org", "josé@example.org")]
+    [InlineData("用户@example.org", "用户@example.org")]
+    [InlineData("δοκιμή+tag@EXAMPLE.org", "δοκιμή+tag@example.org")]
+    [InlineData("mu\u0308ller@example.org", "mu\u0308ller@example.org")]
+    [InlineData("élise@bücher.example", "élise@xn--bcher-kva.example")]
+    public void InternationalMailboxesRequireAnExplicitHostOptIn(string email, string expectedIdentity)
+    {
+        var context = new RegistrationContext(email);
+        Assert.Equal(expectedIdentity, EmailAddresses.Normalize(email));
+        var original = Detector().Analyze(context);
+        Assert.Equal(SpamDecision.Review, original.Decision);
+        Assert.Contains(original.Findings, f => f.Code == ReasonCode.UnusualEmailSyntax);
+
+        var options = new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true };
+        var enabled = Detector(options);
+        options.AllowInternationalEmailLocalParts = false; // Construction snapshots the trusted option.
+        var result = enabled.Analyze(context);
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+        Assert.Equal(0, result.RiskScore);
+        Assert.DoesNotContain(result.Findings, f => f.Code == ReasonCode.UnusualEmailSyntax);
+    }
+
+    [Theory]
+    [InlineData("\"first last\"@example.org")]
+    [InlineData("\"jósé\"@example.org")]
+    [InlineData("名..姓@example.org")]
+    [InlineData("名.@example.org")]
+    [InlineData("名\u200b姓@example.org")]
+    [InlineData("名＠姓@example.org")]
+    [InlineData("名@例@example.org")]
+    [InlineData("Name <josé@example.org>")]
+    public void InternationalOptInDoesNotAllowOtherUnusualOrMalformedSyntax(string email)
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true });
+        var result = detector.Analyze(new RegistrationContext(email));
+        Assert.NotEqual(SpamDecision.Allow, result.Decision);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnusualEmailSyntax || f.Code == ReasonCode.InvalidEmailFormat);
+    }
+
+    [Fact]
+    public void InternationalOptInRespectsUtf8ByteBoundaries()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true });
+        string supported = new string('é', 32) + "@example.org";
+        string tooLong = new string('é', 33) + "@example.org";
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext(supported)).Decision);
+        Assert.NotEqual(SpamDecision.Allow, detector.Analyze(new RegistrationContext(tooLong)).Decision);
+        string domain = string.Join(".", Enumerable.Repeat(new string('a', 63), 2)) + "." + new string('b', 63) + ".org";
+        // 195-byte domain + 1 separator + 58-byte local part = 254.
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext(new string('é', 29) + "@" + domain)).Decision);
+        Assert.NotEqual(SpamDecision.Allow, detector.Analyze(new RegistrationContext(new string('é', 30) + "@" + domain)).Decision);
+    }
+
+    [Fact]
+    public void InternationalOptInRetainsDisposableAndOtherAbuseProtections()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true, RegistrationsPerWindow = 2 });
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("josé@mailinator.com")).Decision);
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("josé@example.org", "+12025550123")).Decision);
+        var context = new RegistrationContext("josé@example.org", trustedClientIp: TestIp);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(context).Decision);
+        Assert.Equal(SpamDecision.Review, detector.Analyze(context).Decision);
+    }
+
+    [Theory]
     [InlineData("nobody")]
     [InlineData("test@example")]
     [InlineData("a..b@example.org")]
@@ -137,6 +202,8 @@ public sealed class DetectorTests
     [InlineData("+1 (202) 555-0123")]
     [InlineData("+12025550199")]
     [InlineData("+1 202 555 0123 extension 5")]
+    [InlineData("+1 202 555 0123 (mobile) ext 5")]
+    [InlineData("+1 202 555 0123 ext 5 (home)")]
     [InlineData("+1 202 555 0123 (mobile)")]
     public void NonPersonalNanpNumbersAreRejected(string phone)
     {
@@ -164,6 +231,10 @@ public sealed class DetectorTests
     [InlineData("123 extension 5")]
     [InlineData("212-234-5678 extension 123456789")]
     [InlineData("212-234-5678 (arbitrary text)")]
+    [InlineData("212-234-5678 (arbitrary text) ext 5")]
+    [InlineData("212-234-5678 (home) (mobile)")]
+    [InlineData("212-234-5678 ext 2 (home) ext 5")]
+    [InlineData("123 (mobile) ext 5")]
     [InlineData("+1 202 234 567")]
     [InlineData("+0000000000")]
     [InlineData("+1 2021234567")]
@@ -175,10 +246,9 @@ public sealed class DetectorTests
     }
 
     [Theory]
-    [InlineData("020 7946 0958", ReasonCode.UnrecognizedNationalFormat)]
-    [InlineData("0412 345 678", ReasonCode.UnrecognizedNationalFormat)]
-    [InlineData("2021234567", ReasonCode.UnrecognizedNationalFormat)]
     [InlineData("2222222222", ReasonCode.ImplausibleNumberPattern)]
+    [InlineData("1111111", ReasonCode.ImplausibleNumberPattern)]
+    [InlineData("333333333", ReasonCode.ImplausibleNumberPattern)]
     [InlineData("9112345678", ReasonCode.ImplausibleNumberPattern)]
     [InlineData("9825551234", ReasonCode.PossibleNanp555Exchange)]
     [InlineData("2025550100", ReasonCode.PossibleNanp555Exchange)]
@@ -192,14 +262,36 @@ public sealed class DetectorTests
         Assert.DoesNotContain(result.Findings, f => f.Code == ReasonCode.UncertainPhoneFormat);
     }
 
-    [Fact]
-    public void DistinctPhoneReasonsRetainSingleDefaultScoreContribution()
+    [Theory]
+    [InlineData("020 7946 0958")]
+    [InlineData("0412 345 678")]
+    [InlineData("030 123456")]
+    [InlineData("090-1234-5678")]
+    [InlineData("2021234567")]
+    public void UnknownNationalNumberingRegionIsInformationalUnlessNanpIsConfigured(string phone)
     {
-        var result = Detector().Analyze(new RegistrationContext("u@example.org", "+12025558000", "020 7946 0958"));
+        var context = new RegistrationContext("u@example.org", phone);
+        var result = Detector().Analyze(context);
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+        Assert.Equal(0, result.RiskScore);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat && f.Score == 0 && !f.HardReject);
+
+        var knownRegion = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AssumeNanpForNationalPhone = true });
+        var reviewed = knownRegion.Analyze(context);
+        Assert.Equal(SpamDecision.Review, reviewed.Decision);
+        Assert.Contains(reviewed.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat && f.Score == 35);
+    }
+
+    [Theory]
+    [InlineData("+12025558000", "020 7946 0958")]
+    [InlineData("020 7946 0958", "+12025558000")]
+    public void DistinctPhoneReasonsRetainSingleDefaultScoreContribution(string phone, string cell)
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", phone, cell));
         Assert.Equal(SpamDecision.Review, result.Decision);
         Assert.Equal(35, result.RiskScore);
-        Assert.Contains(result.Findings, f => f.Code == ReasonCode.Nanp555Exchange);
-        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.Nanp555Exchange && f.Score == 35);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat && f.Score == 0);
         Assert.Equal(17, (int)ReasonCode.UncertainPhoneFormat);
         Assert.Equal(18, (int)ReasonCode.Nanp555Exchange);
     }
@@ -225,6 +317,8 @@ public sealed class DetectorTests
     [InlineData("212-234-5678, ext. 5")]
     [InlineData("(212) 234-5678 (mobile)")]
     [InlineData("212-234-5678 extension 5 (work)")]
+    [InlineData("212-234-5678 (mobile) ext 5")]
+    [InlineData("212-234-5678 (cell phone), ext. 12")]
     [InlineData("212/234/5678")]
     [InlineData("00442079460958")]
     public void RecognizablePhonePresentationIsNotRejected(string phone)

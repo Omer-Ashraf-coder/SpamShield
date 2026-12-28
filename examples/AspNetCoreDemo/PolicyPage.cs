@@ -356,7 +356,7 @@ public static class PolicyPage
             .Append("\"></label><p id=\"threshold-help\" class=\"muted\">Host default: ").Append(Number(detector.DefaultReviewThreshold))
             .Append(" points. Leave blank to keep the default. At or above this score, SpamShield recommends Review. Block rules take priority.</p>");
         AppendActionKey(html);
-        html.Append("<p class=\"muted\">Select a rule for an example. Some uncertain phone rules use the review threshold as their default points. If both phone fields raise those warnings, only the highest of those scores counts. Host default, Log only and Disabled ignore edits to the points field.</p>")
+        html.Append("<p class=\"muted\">Select a rule for an example. An unfamiliar local phone format adds no points by default if your app has not set a North American region. Other suspicious phone patterns can still add points. If both phone fields raise these warnings, only the highest score counts. Host default, Log only and Disabled ignore edits to the points field.</p>")
             .Append("<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Detection rules table\"><table><thead><tr><th>Rule</th><th>Default action &amp; points</th><th>Action</th><th>Points</th></tr></thead><tbody>");
         foreach (var reason in DetectorPolicy.EditableReasons)
         {
@@ -478,7 +478,7 @@ public static class PolicyPage
 
     private static (string Explanation, string Example) RuleHelp(ReasonCode reason) => reason switch
     {
-        ReasonCode.UnusualEmailSyntax => ("An email uses an unusual format. It may still be valid.", "A mailbox name containing spaces in quotes, such as \"first last\"@example.org."),
+        ReasonCode.UnusualEmailSyntax => ("An email uses an unusual format. It may still be valid. If your app supports international email addresses, normal mailbox names in other languages need not raise this warning.", "A mailbox name containing spaces in quotes, such as \"first last\"@example.org."),
         ReasonCode.DisposableEmailDomain => ("The provider offers temporary inboxes used for short-term sign-ups.", "newuser@disposable.example.org (a test-only provider)."),
         ReasonCode.RelatedWatchedDomain => ("A number is added to a domain your app watches. It may still be valid.", "Example42.org if example.org is a watched name."),
         ReasonCode.RecentlyRegisteredDomain => ("The domain (the part after @) was recently registered.", "A website registered yesterday if the app checks the last 14 days."),
@@ -489,7 +489,7 @@ public static class PolicyPage
         ReasonCode.DomainHasNoMailRoute => ("A lookup finds no usable way to deliver email to the domain.", "A website name without usable mail or address records."),
         ReasonCode.Nanp555Exchange => ("A confirmed North American number uses 555 in the middle. Some are valid. Reserved fictional numbers have a separate rule.", "+1 202-555-2345 (example format)."),
         ReasonCode.PossibleNanp555Exchange => ("A number looks like a North American 555 number, but its region is unknown. This rule cannot block.", "202-555-2345 when the region is unknown."),
-        ReasonCode.UnrecognizedNationalFormat => ("SpamShield does not recognize the local format. It may be valid in another country.", "020 7946 0958 without its country code."),
+        ReasonCode.UnrecognizedNationalFormat => ("SpamShield does not recognize the local format. It may be valid in another country. The default is zero points unless your app expects North American local numbers.", "020 7946 0958 without its country code."),
         ReasonCode.ImplausibleNumberPattern => ("A number has an unusual pattern, such as repeated digits. It may still be valid.", "2222222222."),
         _ => throw new ArgumentOutOfRangeException(nameof(reason))
     };

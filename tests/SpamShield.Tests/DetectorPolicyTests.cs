@@ -42,6 +42,39 @@ public sealed class DetectorPolicyTests
     }
 
     [Fact]
+    public void InformationalPhoneDefaultsAndOverridesAgreeWithActualDecisions()
+    {
+        var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce });
+        var national = Context("person@example.org", phone: "020 7946 0958");
+        var mixed = Context("person@example.org", phone: "020 7946 0958", cell: "+12025558000");
+        var threshold = new DetectorPolicy(60);
+        Assert.Equal(0, detector.GetDefaultRule(ReasonCode.UnrecognizedNationalFormat, threshold).Score);
+        Assert.Equal(60, detector.GetDefaultRule(ReasonCode.Nanp555Exchange, threshold).Score);
+        var info = detector.AnalyzeWithPolicy(national, Revision(threshold));
+        Assert.Equal(SpamDecision.Allow, info.Decision);
+        Assert.Equal(0, info.RiskScore);
+        Assert.Contains(info.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat && f.Score == 0);
+        var scored = detector.AnalyzeWithPolicy(mixed, Revision(threshold));
+        Assert.Equal(SpamDecision.Review, scored.Decision);
+        Assert.Equal(60, scored.RiskScore);
+        Assert.Contains(scored.Findings, f => f.Code == ReasonCode.Nanp555Exchange && f.Score == 60);
+
+        // Explicit saved policies are not overwritten by the changed host default.
+        var explicitReview = new DetectorPolicy(60, new[] {
+            new RuleOverride(ReasonCode.UnrecognizedNationalFormat, RuleAction.Review, 0) });
+        Assert.Equal(SpamDecision.Review, detector.AnalyzeWithPolicy(national, Revision(explicitReview)).Decision);
+        var explicitScore = new DetectorPolicy(60, new[] {
+            new RuleOverride(ReasonCode.UnrecognizedNationalFormat, RuleAction.Score, 80) });
+        var overridden = detector.AnalyzeWithPolicy(mixed, Revision(explicitScore));
+        Assert.Equal(80, overridden.RiskScore);
+        Assert.Equal(SpamDecision.Review, overridden.Decision);
+
+        var strict = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce, AssumeNanpForNationalPhone = true });
+        Assert.Equal(60, strict.GetDefaultRule(ReasonCode.UnrecognizedNationalFormat, threshold).Score);
+        Assert.Equal(60, strict.AnalyzeWithPolicy(national, Revision(threshold)).RiskScore);
+    }
+
+    [Fact]
     public void DefaultRevisionPreservesExistingDecisionsAndHostMode()
     {
         var detector = new SpamDetector(new ShieldOptions { Mode = ShieldMode.Enforce });

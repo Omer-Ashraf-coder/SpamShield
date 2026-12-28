@@ -117,6 +117,20 @@ public sealed class VerificationChallengeTests
     }
 
     [Fact]
+    public void InternationalChallengeBindingPreservesExactLocalPartAndNormalizesDomain()
+    {
+        var f = new Fixture(new ChallengeOptions { MaximumFailedAttempts = 1 });
+        const string recipient = "mu\u0308ller@bücher.example";
+        var (id, code) = Code(f.Issue(recipient: recipient));
+        Assert.Equal(ChallengeVerificationStatus.Invalid,
+            f.Verify(id, code, recipient: "müller@xn--bcher-kva.example"));
+        Assert.Equal(ChallengeVerificationStatus.Invalid,
+            f.Verify(id, code, recipient: "Mu\u0308ller@xn--bcher-kva.example"));
+        Assert.Equal(ChallengeVerificationStatus.Verified,
+            f.Verify(id, code, recipient: "mu\u0308ller@XN--BCHER-KVA.EXAMPLE"));
+    }
+
+    [Fact]
     public void ExpiryBoundaryIsExclusive()
     {
         var f = new Fixture();

@@ -30,7 +30,13 @@ internal static class PhoneRules
             formatted.Append(category == UnicodeCategory.SpaceSeparator ? ' ' :
                 category == UnicodeCategory.DashPunctuation || c == '\u2212' ? '-' : c);
         }
-        var input = Extension.Replace(Annotation.Replace(formatted.ToString().Trim(), "").TrimEnd(), "").TrimEnd();
+        var input = formatted.ToString().Trim();
+        // Accept one recognized label and one numeric extension, in either order.
+        // A repeated label/extension is left in the base and fails syntax validation.
+        if (Annotation.IsMatch(input))
+            input = Extension.Replace(Annotation.Replace(input, "").TrimEnd(), "").TrimEnd();
+        else
+            input = Annotation.Replace(Extension.Replace(input, "").TrimEnd(), "").TrimEnd();
         // Common parenthesized international calling-code presentation: (+1), (+44).
         if (input.StartsWith("(+", StringComparison.Ordinal))
         {
@@ -63,7 +69,8 @@ internal static class PhoneRules
         else if (explicitNanp) return PhoneStatus.Invalid;
 
         if (number.Length != 10 || number[0] < '2' || number[3] < '2')
-            return explicitNanp ? PhoneStatus.Invalid : PhoneStatus.UnrecognizedNationalFormat;
+            return explicitNanp ? PhoneStatus.Invalid :
+                AllSame(number) ? PhoneStatus.ImplausibleNumberPattern : PhoneStatus.UnrecognizedNationalFormat;
         // NANPA reserves 555-0100 through 555-0199 for fictional use; other
         // 555 numbers are review signals. National formats may belong elsewhere.
         if (number.Substring(3, 3) == "555")

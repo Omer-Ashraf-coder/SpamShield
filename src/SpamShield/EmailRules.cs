@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Net.Mail;
 using System.Reflection;
+using System.Text;
 
 namespace SpamShield;
 
@@ -35,7 +36,7 @@ public static class DomainNames
     }
 }
 
-internal enum EmailStatus { Valid, Missing, Invalid, Unusual }
+internal enum EmailStatus { Valid, Missing, Invalid, Unusual, InternationalLocalPart }
 
 internal static class EmailSyntax
 {
@@ -70,16 +71,55 @@ internal static class EmailSyntax
             return (EmailStatus.Valid, domain);
         }
 
-        // Unusual but parseable addresses (quoted or international local parts) merit review,
-        // while display names and multiple addresses are not valid registration field values.
+        // Validate a conservative international dot-atom directly, preserving the
+        // exact mailbox spelling rather than normalizing distinct mailbox identities.
+        if (IsInternationalDotAtom(local, domain)) return (EmailStatus.InternationalLocalPart, domain);
+
+        // Other parseable unusual addresses keep the existing exact mailbox check.
+        // Internationalization is not permission to accept display names or address lists.
         try
         {
             var parsed = new MailAddress(value);
-            return parsed.DisplayName.Length == 0 && string.Equals(parsed.Address, value, StringComparison.Ordinal)
-                ? (EmailStatus.Unusual, domain)
-                : (EmailStatus.Invalid, null);
+            if (parsed.DisplayName.Length != 0 || !string.Equals(parsed.Address, value, StringComparison.Ordinal))
+                return (EmailStatus.Invalid, null);
+            return (EmailStatus.Unusual, domain);
         }
         catch (FormatException) { return (EmailStatus.Invalid, null); }
+    }
+
+    // Deliberately conservative subset of internationalized local parts: ordinary
+    // ASCII dot-atom characters plus Unicode letters, numbers and marks. Other
+    // parseable local parts (including quoted syntax) keep the prior Review signal.
+    // The SMTPUTF8 transport must be checked by the host, not inferred from syntax.
+    private static bool IsInternationalDotAtom(string local, string domain)
+    {
+        if (local.StartsWith(".", StringComparison.Ordinal) || local.EndsWith(".", StringComparison.Ordinal) ||
+            local.Contains("..", StringComparison.Ordinal)) return false;
+        bool international = false;
+        for (int i = 0; i < local.Length; i++)
+        {
+            char c = local[i];
+            if (c <= 127)
+            {
+                if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') &&
+                    c != '.' && DotAtomSpecials.IndexOf(c) < 0) return false;
+                continue;
+            }
+            if (char.IsLowSurrogate(c) || (char.IsHighSurrogate(c) &&
+                (i + 1 == local.Length || !char.IsLowSurrogate(local[i + 1])))) return false;
+            var category = CharUnicodeInfo.GetUnicodeCategory(local, i);
+            if (category is not (UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or
+                UnicodeCategory.TitlecaseLetter or UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or
+                UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark or
+                UnicodeCategory.DecimalDigitNumber or UnicodeCategory.LetterNumber or UnicodeCategory.OtherNumber))
+                return false;
+            international = true;
+            if (char.IsHighSurrogate(c)) i++; // Skip the second code unit of the validated pair.
+        }
+        if (!international) return false;
+        // Use octets, not UTF-16 characters, and count the normalized ASCII domain.
+        int octets = Encoding.UTF8.GetByteCount(local);
+        return octets <= 64 && octets + 1 + domain.Length <= 254;
     }
 }
 
@@ -156,7 +196,7 @@ public static class EmailAddresses
     public static string? Normalize(string? value)
     {
         var (status, domain) = EmailSyntax.Check(value);
-        if (status != EmailStatus.Valid && status != EmailStatus.Unusual) return null;
+        if (status != EmailStatus.Valid && status != EmailStatus.Unusual && status != EmailStatus.InternationalLocalPart) return null;
         var trimmed = value!.Trim();
         return trimmed.Substring(0, trimmed.LastIndexOf('@')) + "@" + domain;
     }

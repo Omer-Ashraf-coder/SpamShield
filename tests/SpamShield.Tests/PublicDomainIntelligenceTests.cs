@@ -144,6 +144,25 @@ public sealed class PublicDomainIntelligenceTests
         Assert.Equal(MailRoutingStatus.Unknown, (await provider.LookupAsync(Domain)).MailRouting);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task CorrectDnsNameWithWrongQuestionTypeIsUnknown(int status)
+    {
+        // The answer would otherwise be accepted as a valid MX result or NXDOMAIN.
+        // Only the echoed question type is wrong; no malformed JSON or wrong name
+        // can accidentally make this regression pass.
+        var transport = new Transport(_ => Json(JsonSerializer.Serialize(new
+        {
+            Status = status, TC = false,
+            Question = new[] { new { name = Domain + ".", type = 1 } },
+            Answer = new[] { new { name = Domain + ".", type = 15, data = "10 mx.sample.example." } }
+        })));
+        using var provider = new PublicDomainIntelligence(DnsOnly(), transport, () => Now);
+        Assert.Equal(MailRoutingStatus.Unknown, (await provider.LookupAsync(Domain)).MailRouting);
+        Assert.Single(transport.Requests);
+    }
+
     [Fact]
     public async Task TruncatedDnsResponseIsUnknown()
     {
@@ -352,6 +371,43 @@ public sealed class PublicDomainIntelligenceTests
         var large = new Transport(_ => Json(new string(' ', 600_000)));
         using var other = new PublicDomainIntelligence(DnsOnly(), large, () => Now);
         Assert.Equal(MailRoutingStatus.Unknown, (await other.LookupAsync(Domain)).MailRouting);
+    }
+
+    private sealed class NonSeekableBody : MemoryStream
+    {
+        public NonSeekableBody(byte[] bytes) : base(bytes, writable: false) { }
+        public override bool CanSeek => false;
+    }
+
+    [Theory]
+    [InlineData(true, 0, MailRoutingStatus.ExplicitMx)]
+    [InlineData(false, 0, MailRoutingStatus.ExplicitMx)]
+    [InlineData(true, 1, MailRoutingStatus.Unknown)]
+    [InlineData(false, 1, MailRoutingStatus.Unknown)]
+    public async Task ValidDnsJsonAtAndAboveResponseByteLimit(bool declaredLength, int excess, MailRoutingStatus expected)
+    {
+        const int responseLimit = 512 * 1024;
+        var transport = new Transport(uri =>
+        {
+            // Both small and oversized payloads are valid JSON. Padding after the
+            // document tests the byte cap itself, rather than a parser failure.
+            string body = JsonSerializer.Serialize(new
+            {
+                Status = 0, TC = false,
+                Question = new[] { new { name = Name(uri) + ".", type = Type(uri) } },
+                Answer = new[] { new { name = Name(uri) + ".", type = 15, data = "10 mx.sample.example." } }
+            });
+            string padded = body + new string(' ', responseLimit + excess - Encoding.UTF8.GetByteCount(body));
+            var bytes = Encoding.UTF8.GetBytes(padded);
+            HttpContent content = declaredLength
+                ? new ByteArrayContent(bytes)
+                : new StreamContent(new NonSeekableBody(bytes));
+            Assert.Equal(declaredLength ? (long?)bytes.Length : null, content.Headers.ContentLength);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        using var provider = new PublicDomainIntelligence(DnsOnly(), transport, () => Now);
+        Assert.Equal(expected, (await provider.LookupAsync(Domain)).MailRouting);
+        Assert.Single(transport.Requests);
     }
 
     [Fact]
