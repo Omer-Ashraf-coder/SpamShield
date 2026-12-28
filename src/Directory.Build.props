@@ -1,0 +1,19 @@
+<Project>
+  <Import Project="../Directory.Build.props" />
+  <PropertyGroup>
+    <Version>$(SpamShieldVersion)</Version>
+    <Authors>Omer Ashraf</Authors>
+    <PackageProjectUrl>https://github.com/Omer-Ashraf-coder/SpamShield</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Omer-Ashraf-coder/SpamShield.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageTags>spam;registration;security;verification;dotnet</PackageTags>
+    <SpamShieldLicensePath Condition="Exists('$(MSBuildThisFileDirectory)../LICENSE')">$(MSBuildThisFileDirectory)../LICENSE</SpamShieldLicensePath>
+    <SpamShieldLicensePath Condition="'$(SpamShieldLicensePath)' == '' And Exists('$(MSBuildThisFileDirectory)../LICENSE.md')">$(MSBuildThisFileDirectory)../LICENSE.md</SpamShieldLicensePath>
+    <SpamShieldLicensePath Condition="'$(SpamShieldLicensePath)' == '' And Exists('$(MSBuildThisFileDirectory)../LICENSE.txt')">$(MSBuildThisFileDirectory)../LICENSE.txt</SpamShieldLicensePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(SpamShieldLicensePath)" Pack="true" PackagePath="licenses/SpamShield-LICENSE.txt" Condition="'$(SpamShieldLicensePath)' != ''" />
+    <None Include="$(MSBuildThisFileDirectory)../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="licenses/" />
+  </ItemGroup>
+</Project>
