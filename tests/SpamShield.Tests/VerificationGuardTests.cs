@@ -391,6 +391,20 @@ public sealed class VerificationGuardTests
     }
 
     [Fact]
+    public void InternationalFeedbackPreservesMailboxIdentityAndIdnDomainMatching()
+    {
+        var guard = Guard();
+        const string recipient = "mu\u0308ller@bücher.example";
+        var id = Permit(guard.TryAcquire(Request(recipient)));
+        Assert.Equal(VerificationFeedbackStatus.MismatchedRecipient,
+            guard.RecordDelivery(id, "müller@xn--bcher-kva.example", "tenant-a", VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.Equal(VerificationFeedbackStatus.Recorded,
+            guard.RecordDelivery(id, "mu\u0308ller@XN--BCHER-KVA.EXAMPLE", "tenant-a", VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.Equal(VerificationDecision.RecipientSuppressed, guard.TryAcquire(Request(recipient)).Decision);
+        Permit(guard.TryAcquire(Request("müller@xn--bcher-kva.example")));
+    }
+
+    [Fact]
     public void UnknownAndMismatchedFeedbackCannotPoisonSuppression()
     {
         var guard = Guard();
