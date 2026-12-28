@@ -14,6 +14,7 @@ public sealed class SpamDetector
     private readonly ShieldMode _mode;
     private readonly bool _allowPolicyModeOverride;
     private readonly bool _requireEmail;
+    private readonly bool _allowInternationalEmailLocalParts;
     private readonly bool _requirePhone;
     private readonly bool _assumeNanp;
     private readonly bool _rejectDisposable;
@@ -46,6 +47,7 @@ public sealed class SpamDetector
         _mode = options.Mode;
         _allowPolicyModeOverride = options.AllowPolicyModeOverride;
         _requireEmail = options.RequireEmail;
+        _allowInternationalEmailLocalParts = options.AllowInternationalEmailLocalParts;
         _requirePhone = options.RequirePhone;
         _assumeNanp = options.AssumeNanpForNationalPhone;
         _rejectDisposable = options.RejectKnownDisposableDomains;
@@ -196,7 +198,8 @@ public sealed class SpamDetector
             findings.Add(new Finding(ReasonCode.RequiredEmailMissing, 100, true));
         if (status == EmailStatus.Invalid)
             findings.Add(new Finding(ReasonCode.InvalidEmailFormat, 100, true));
-        if (status == EmailStatus.Unusual)
+        if (status == EmailStatus.Unusual ||
+            (status == EmailStatus.InternationalLocalPart && !_allowInternationalEmailLocalParts))
             findings.Add(new Finding(ReasonCode.UnusualEmailSyntax, DefaultPoints(ReasonCode.UnusualEmailSyntax)));
 
         if (domain != null)

@@ -105,6 +105,10 @@ public sealed class ShieldOptions
     /// Enable only after all application instances understand mode overrides.</summary>
     public bool AllowPolicyModeOverride { get; set; }
     public bool RequireEmail { get; set; } = true;
+    /// <summary>Opt in only when the entire verification and delivery flow supports SMTPUTF8.
+    /// Ordinary internationalized local parts do not contribute unusual-syntax risk;
+    /// quoted or other unusual syntax retains its existing policy. No ownership claim.</summary>
+    public bool AllowInternationalEmailLocalParts { get; set; }
     public bool RequirePhone { get; set; }
     /// <summary>Opt in only if the host knows national numbers are North American.</summary>
     public bool AssumeNanpForNationalPhone { get; set; }

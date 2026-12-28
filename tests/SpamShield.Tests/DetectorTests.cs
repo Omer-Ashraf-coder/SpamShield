@@ -26,6 +26,71 @@ public sealed class DetectorTests
     }
 
     [Theory]
+    [InlineData("josé@example.org", "josé@example.org")]
+    [InlineData("用户@example.org", "用户@example.org")]
+    [InlineData("δοκιμή+tag@EXAMPLE.org", "δοκιμή+tag@example.org")]
+    [InlineData("mu\u0308ller@example.org", "mu\u0308ller@example.org")]
+    [InlineData("élise@bücher.example", "élise@xn--bcher-kva.example")]
+    public void InternationalMailboxesRequireAnExplicitHostOptIn(string email, string expectedIdentity)
+    {
+        var context = new RegistrationContext(email);
+        Assert.Equal(expectedIdentity, EmailAddresses.Normalize(email));
+        var original = Detector().Analyze(context);
+        Assert.Equal(SpamDecision.Review, original.Decision);
+        Assert.Contains(original.Findings, f => f.Code == ReasonCode.UnusualEmailSyntax);
+
+        var options = new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true };
+        var enabled = Detector(options);
+        options.AllowInternationalEmailLocalParts = false; // Construction snapshots the trusted option.
+        var result = enabled.Analyze(context);
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+        Assert.Equal(0, result.RiskScore);
+        Assert.DoesNotContain(result.Findings, f => f.Code == ReasonCode.UnusualEmailSyntax);
+    }
+
+    [Theory]
+    [InlineData("\"first last\"@example.org")]
+    [InlineData("\"jósé\"@example.org")]
+    [InlineData("名..姓@example.org")]
+    [InlineData("名.@example.org")]
+    [InlineData("名\u200b姓@example.org")]
+    [InlineData("名＠姓@example.org")]
+    [InlineData("名@例@example.org")]
+    [InlineData("Name <josé@example.org>")]
+    public void InternationalOptInDoesNotAllowOtherUnusualOrMalformedSyntax(string email)
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true });
+        var result = detector.Analyze(new RegistrationContext(email));
+        Assert.NotEqual(SpamDecision.Allow, result.Decision);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnusualEmailSyntax || f.Code == ReasonCode.InvalidEmailFormat);
+    }
+
+    [Fact]
+    public void InternationalOptInRespectsUtf8ByteBoundaries()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true });
+        string supported = new string('é', 32) + "@example.org";
+        string tooLong = new string('é', 33) + "@example.org";
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext(supported)).Decision);
+        Assert.NotEqual(SpamDecision.Allow, detector.Analyze(new RegistrationContext(tooLong)).Decision);
+        string domain = string.Join(".", Enumerable.Repeat(new string('a', 63), 2)) + "." + new string('b', 63) + ".org";
+        // 195-byte domain + 1 separator + 58-byte local part = 254.
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(new RegistrationContext(new string('é', 29) + "@" + domain)).Decision);
+        Assert.NotEqual(SpamDecision.Allow, detector.Analyze(new RegistrationContext(new string('é', 30) + "@" + domain)).Decision);
+    }
+
+    [Fact]
+    public void InternationalOptInRetainsDisposableAndOtherAbuseProtections()
+    {
+        var detector = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AllowInternationalEmailLocalParts = true, RegistrationsPerWindow = 2 });
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("josé@mailinator.com")).Decision);
+        Assert.Equal(SpamDecision.Reject, detector.Analyze(new RegistrationContext("josé@example.org", "+12025550123")).Decision);
+        var context = new RegistrationContext("josé@example.org", trustedClientIp: TestIp);
+        Assert.Equal(SpamDecision.Allow, detector.Analyze(context).Decision);
+        Assert.Equal(SpamDecision.Review, detector.Analyze(context).Decision);
+    }
+
+    [Theory]
     [InlineData("nobody")]
     [InlineData("test@example")]
     [InlineData("a..b@example.org")]
