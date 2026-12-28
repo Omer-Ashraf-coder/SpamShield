@@ -563,7 +563,7 @@ try
             "Allow", "Allow", "Enforce", "NotAttempted", "Unknown", null, 2, Array.Empty<RegistrationReportFinding>()),
         new RegistrationReportRow(Guid.NewGuid(), sampleHour, RegistrationOutcome.Allowed, null, null, null, 5,
             "Review", "Allow", "Monitor", "NotAttempted", "Unknown", null, 3, Array.Empty<RegistrationReportFinding>()),
-        new RegistrationReportRow(Guid.NewGuid(), sampleHour, RegistrationOutcome.Rejected, null, null, null, 5,
+        new RegistrationReportRow(Guid.NewGuid(), sampleHour, RegistrationOutcome.Blocked, null, null, null, 5,
             "Reject", "Reject", "Enforce", "NotAttempted", "Unknown", null, 4, Array.Empty<RegistrationReportFinding>())
     }, Array.Empty<RegistrationReportHour>(), Array.Empty<string>(), false, "Synthetic"),
         new RegistrationReportQuery(sampleHour, sampleHour.AddHours(1)), canExport: false);
