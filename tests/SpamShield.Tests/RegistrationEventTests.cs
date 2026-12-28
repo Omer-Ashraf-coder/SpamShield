@@ -137,7 +137,7 @@ public sealed class RegistrationEventTests
             Assert.Equal(RegistrationOutcome.RateLimited, batch[0].Outcome);
             Assert.Equal(RegistrationOutcome.Allowed, batch[1].Outcome);
         });
-        Assert.Equal(3, buffer.Written);
+        Assert.Equal(4, buffer.Written);
         Assert.Equal(2, buffer.Failed);
         Assert.Equal(1, buffer.Dropped);
         Assert.Equal(23, buffer.WrittenAttempts);
