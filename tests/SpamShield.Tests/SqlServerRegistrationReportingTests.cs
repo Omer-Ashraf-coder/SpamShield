@@ -71,6 +71,11 @@ public sealed class SqlServerRegistrationReportingTests
         options.BufferCapacity = 0;
         Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
         options.BufferCapacity = 1;
+        options.WriteBatchSize = 65;
+        Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
+        options.WriteBatchSize = 0;
+        Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
+        options.WriteBatchSize = 16;
         options.RateLimitAggregationSeconds = 0;
         Assert.Throws<ArgumentException>(() => SqlServerRegistrationReporting.Create(options, _ => "synthetic", provider));
         options.RateLimitAggregationSeconds = 60;

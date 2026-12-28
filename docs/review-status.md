@@ -75,3 +75,9 @@ These changes are not a production-readiness approval.
 - M-12: regressions of at most one second clamp to last authenticated time; larger ones fail closed with a distinct safe diagnostic. Forward jumps still require external clock monitoring.
 - L-06: retention procedures use a dedicated lock role scoped to the authorized maintenance/settings roles; the migration must be applied with both workflows drained. SQL integration now includes a public-lock isolation and authorization probe.
 - M-07 load and latency measurements, M-08 durable completeness/batching, and release/version gates remain separate work. The SQL integration tests require the disposable CI server and must pass before merging; production restore and key-change rehearsals must use a separate authorized staging environment.
+
+### PR 15: performance and reporting reliability
+
+- M-07: repeatable bounded load checks now measure detector/velocity, guard admission and challenge redemption, with concurrent SQL checks for both storage formats. These test correctness under contention and print latency and throughput, but do not establish production capacity. Synchronous storage, shared transaction locks and snapshots remain scalability constraints.
+- M-08: the configured SQL reporting worker now writes bounded atomic batches when available, with fair queue draining and weighted failure/drop accounting. The SQL check verifies duplicate receipts, transaction rollback and exact persisted totals. The offline test deliberately saturates a paused writer to verify losses are counted. Counters are still process-local; durable gap history, cross-worker completeness and abrupt process-loss recovery are not implemented.
+- No production throughput target, live provider test or production database migration is claimed. Run local tests and real SQL CI, then repeat representative tests in authorized staging. See [performance checks](performance.md).

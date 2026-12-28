@@ -135,6 +135,7 @@ No package is automatically published.
 - [Registration events and analytics storage](docs/registration-events.md)
 - [Reporting retention and storage management](docs/reporting-retention.md)
 - [Read-only operations, activity alerts and risk explanations](docs/operations.md)
+- [Performance and load checks](docs/performance.md)
 - [Turnstile CAPTCHA integration](docs/turnstile.md)
 - [Requirements and acceptance criteria](docs/requirements.md)
 - [Security and privacy](SECURITY.md)

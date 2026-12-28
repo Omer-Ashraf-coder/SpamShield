@@ -12,6 +12,7 @@ public sealed class RegistrationReportingOptions
     public string DeploymentId { get; set; } = "";
     public bool IncludeMaskedContacts { get; set; }
     public int BufferCapacity { get; set; } = 1024;
+    public int WriteBatchSize { get; set; } = 16;
     public int CommandTimeoutSeconds { get; set; } = 5;
     public int WriteTimeoutSeconds { get; set; } = 5;
     public int ShutdownTimeoutSeconds { get; set; } = 10;
@@ -59,7 +60,7 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
         _probeTimeout = options.WriteTimeoutSeconds;
         var sink = new SqlServerRegistrationEventSink(connections, options.DeploymentId, _commandTimeout);
         _buffer = new BufferedRegistrationEventSink(sink, options.BufferCapacity,
-            TimeSpan.FromSeconds(options.WriteTimeoutSeconds), TimeSpan.FromSeconds(options.ShutdownTimeoutSeconds));
+            TimeSpan.FromSeconds(options.WriteTimeoutSeconds), TimeSpan.FromSeconds(options.ShutdownTimeoutSeconds), options.WriteBatchSize);
         _rateLimits = new RateLimitReportingBatcher(_buffer.TryEnqueue, options.MaxRateLimitAggregationBuckets,
             TimeSpan.FromSeconds(options.RateLimitAggregationSeconds));
     }
@@ -81,6 +82,7 @@ public sealed class SqlServerRegistrationReporting : IAsyncDisposable
                 !(c >= '0' && c <= '9') && c != '_' && c != '-'))
             throw new ArgumentException("Invalid reporting connection string name.", nameof(options));
         if (options.BufferCapacity < 1 || options.BufferCapacity > 100_000 ||
+            options.WriteBatchSize < 1 || options.WriteBatchSize > 64 ||
             options.CommandTimeoutSeconds < 1 || options.CommandTimeoutSeconds > 30 ||
             options.WriteTimeoutSeconds < 1 || options.WriteTimeoutSeconds > 60 ||
             options.ShutdownTimeoutSeconds < 1 || options.ShutdownTimeoutSeconds > 60 ||

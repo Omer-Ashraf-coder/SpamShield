@@ -113,3 +113,10 @@ public interface IRegistrationEventSink
 {
     Task RecordAsync(RegistrationEvent entry, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Optional atomic batch writer. Duplicate IDs remain idempotent.
+/// A fault may mean the commit outcome is unknown; callers must not assume partial success.</summary>
+public interface IRegistrationEventBatchSink : IRegistrationEventSink
+{
+    Task RecordBatchAsync(IReadOnlyList<RegistrationEvent> entries, CancellationToken cancellationToken = default);
+}

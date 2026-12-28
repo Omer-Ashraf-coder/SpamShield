@@ -35,6 +35,8 @@ jobs:
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --sendgrid-feedback
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --verification-challenge
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --turnstile
+      - name: Run bounded synthetic load checks
+        run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --load-test 1000 8
       - run: dotnet run --project examples/AspNetCoreDemo -c Release --no-build --no-restore -- --self-test
       - name: Verify HTTP integration using built NuGet packages
         shell: bash

@@ -53,7 +53,9 @@ try
         using var rows = connection.CreateCommand();
         rows.CommandText = @"INSERT INTO dbo.SpamShieldState (DeploymentId, StateKind, Payload)
 VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('test-indexed',2,0x),
-       ('test-faults',1,0x),('test-faults',2,0x),('test-load',1,0x),('test-load',2,0x),
+       ('test-faults',1,0x),('test-faults',2,0x),
+       ('test-load-snapshot',1,0x),('test-load-snapshot',2,0x),
+       ('test-load-indexed',1,0x),('test-load-indexed',2,0x),
        ('test-seal-snapshot',1,0x),('test-seal-snapshot',2,0x),
        ('test-seal-indexed',1,0x),('test-seal-indexed',2,0x),
        ('test-reserve-snapshot',1,0x),('test-reserve-snapshot',2,0x),
@@ -251,6 +253,55 @@ AND Scope='tenant-a' AND Outcome='RateLimited';";
         Require(Convert.ToInt32(await query.ExecuteScalarAsync()) == 1, "Scope isolation failed.");
     }
     Console.WriteLine("SQL registration event, scope and rollup smoke checks passed.");
+
+    var batchWriter = new SqlServerRegistrationEventSink(Connect, "batch-test");
+    var weighted = new RegistrationEvent(Guid.NewGuid(), "tenant-a", record.Time, RegistrationOutcome.RateLimited,
+        representedAttempts: 25);
+    var differentScope = new RegistrationEvent(record.AttemptId, "tenant-b", record.Time, RegistrationOutcome.Blocked);
+    var batch = new[] { record, weighted, record, differentScope };
+    await batchWriter.RecordBatchAsync(batch);
+    await batchWriter.RecordBatchAsync(batch);
+    // The second entry is rejected by database time validation; the first must roll back too.
+    var valid = new RegistrationEvent(Guid.NewGuid(), "rollback-probe", record.Time, RegistrationOutcome.Allowed);
+    var expired = new RegistrationEvent(Guid.NewGuid(), "rollback-probe", record.Time.AddDays(-31), RegistrationOutcome.Allowed);
+    bool rolledBack = false;
+    try { await batchWriter.RecordBatchAsync(new[] { valid, expired }); }
+    catch (SqlException ex) when (ex.Number == 50011) { rolledBack = true; }
+    Require(rolledBack, "Expired batch did not fail.");
+    await Execute(@"IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='batch-test') <> 3
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-test'), 0) <> 27
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationReasonHourly WHERE DeploymentId='batch-test' AND Reason='DisposableEmailDomain'), 0) <> 1
+ OR EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='batch-test' AND Scope='rollback-probe')
+ OR EXISTS (SELECT 1 FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-test' AND Scope='rollback-probe')
+    THROW 50023, 'Atomic batch rollback, idempotency or weighted totals failed', 1;");
+    Console.WriteLine("SQL report batches preserve receipts, reasons and weighted totals; invalid batches roll back.");
+
+    var burstReporting = SqlServerRegistrationReporting.Create(new RegistrationReportingOptions
+    {
+        Enabled = true, DeploymentId = "batch-load", BufferCapacity = 128, WriteBatchSize = 16,
+        WriteTimeoutSeconds = 30, ShutdownTimeoutSeconds = 60, RateLimitAggregationSeconds = 300
+    }, _ => connectionString, SqlClientFactory.Instance);
+    var burstTime = DateTimeOffset.UtcNow;
+    var reportElapsed = Stopwatch.StartNew();
+    try
+    {
+        var captures = await LoadProbe.MeasureAsync("SQL report capture (64 details, 1000 rate limits)", 1064, 4,
+            i => i < 64
+                ? burstReporting.Capture(Guid.NewGuid(), "tenant-a", burstTime, RegistrationOutcome.Allowed)
+                : burstReporting.CaptureRateLimited("tenant-a", burstTime));
+        Require(captures.All(x => x == ReportingCaptureStatus.Queued), "Unexpected capture loss below queue capacity.");
+    }
+    finally { await burstReporting.DisposeAsync(); }
+    reportElapsed.Stop();
+    var reportCounts = burstReporting.GetAttemptCounters();
+    Console.WriteLine(FormattableString.Invariant(
+        $"SQL report capture + drain: {reportElapsed.Elapsed.TotalSeconds:F3} s; written attempts={reportCounts.Written}, failed={reportCounts.Failed}, dropped={reportCounts.Dropped}"));
+    Require(reportCounts == new ReportingAttemptCounters(1064, 0, 0, 0), "SQL report burst accounting failed.");
+    await Execute(@"IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='batch-load' AND HasDetail=1) <> 64
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-load' AND Outcome='RateLimited'), 0) <> 1000
+ OR COALESCE((SELECT SUM(AttemptCount) FROM dbo.SpamShieldRegistrationHourly WHERE DeploymentId='batch-load' AND Outcome='Allowed'), 0) <> 64
+    THROW 50024, 'SQL report burst totals failed', 1;");
+
 
     // Read-only dashboard queries must isolate both deployment and trusted scope.
     var dashboardWriter = new SqlServerRegistrationEventSink(Connect, "dashboard-test");
@@ -734,23 +785,39 @@ END;");
     Require(FaultWorker().Guard.TryAcquire(request).CanSend, "Failed transaction consumed quota or retained records.");
     Require(FaultWorker().Guard.TryAcquire(request).Decision == VerificationDecision.RateLimited, "Committed quota missing.");
 
-    // Small measured baseline only; this is not a production p99 claim.
+    // Independent service instances share actual database state. Small synthetic contention
+    // checks measure behavior without a machine-specific throughput or latency threshold.
     var loadOptions = new VerificationGuardOptions
     {
-        IpQuota = new(1000, TimeSpan.FromMinutes(5)), SustainedSourceQuota = new(1000, TimeSpan.FromDays(1)), ScopeQuota = new(1000, TimeSpan.FromMinutes(1)),
-        ApplicationQuota = new(1000, TimeSpan.FromMinutes(1))
+        IpQuota = new(8, TimeSpan.FromMinutes(5)), SustainedSourceQuota = new(1000, TimeSpan.FromDays(1)),
+        ScopeQuota = new(1000, TimeSpan.FromMinutes(1)), ApplicationQuota = new(1000, TimeSpan.FromMinutes(1))
     };
-    var load = SqlServerVerificationServices.CreateIndexedGuard(Connect, "test-load", guardKey, challengeKey, loadOptions);
-    var times = new List<double>();
-    for (int i = 0; i < 100; i++)
+    foreach (var deployment in new[] { "test-load-snapshot", "test-load-indexed" })
     {
-        var sw = Stopwatch.StartNew();
-        Require(load.Guard.TryAcquire(new VerificationRequest($"load{i}@example.org", IPAddress.Parse("192.0.2.81"))).CanSend,
-            "Synthetic load admission failed.");
-        times.Add(sw.Elapsed.TotalMilliseconds);
+        var services = Enumerable.Range(0, 4).Select(_ => deployment == "test-load-indexed"
+            ? SqlServerVerificationServices.CreateIndexedGuard(Connect, deployment, guardKey, challengeKey, loadOptions, commandTimeoutSeconds: 5)
+            : new SqlServerVerificationServices(Connect, deployment, guardKey, challengeKey, loadOptions, commandTimeoutSeconds: 5)).ToArray();
+        var admissions = await LoadProbe.MeasureAsync(deployment + " mixed verification admission", 64, 4, i =>
+            services[i % services.Length].Guard.TryAcquire(new VerificationRequest($"load{i}@example.org",
+                IPAddress.Parse(i % 2 == 0 ? "192.0.2.81" : $"192.0.2.{100 + i}"))).Decision);
+        Console.WriteLine($"  Allowed={admissions.Count(x => x == VerificationDecision.Allowed)}, rate limited={admissions.Count(x => x == VerificationDecision.RateLimited)}, storage unavailable={admissions.Count(x => x == VerificationDecision.StoreUnavailable)}");
+        Require(admissions.Where((_, i) => i % 2 == 1).All(x => x == VerificationDecision.Allowed) &&
+            admissions.Where((_, i) => i % 2 == 0).Count(x => x == VerificationDecision.Allowed) == 8 &&
+            admissions.Where((_, i) => i % 2 == 0).Count(x => x == VerificationDecision.RateLimited) == 24,
+            "Concurrent SQL guard quota or availability regression.");
+
+        const string loadRecipient = "challenge-load@example.org";
+        var issued = services[0].Challenges.TryIssue("load-pending", new VerificationRequest(loadRecipient, IPAddress.Parse("192.0.2.80")));
+        Require(issued.Status == ChallengeIssueStatus.Issued, "SQL load challenge setup failed.");
+        var challengeId = issued.ChallengeId ?? throw new InvalidOperationException("Missing SQL load challenge ID.");
+        var loadCode = issued.TakeDeliveryCode() ?? throw new InvalidOperationException("Missing SQL load code.");
+        var outcomes = await LoadProbe.MeasureAsync(deployment + " concurrent challenge redemption", 16, 4,
+            i => services[i % services.Length].Challenges.TryVerify("load-pending", "default", loadRecipient, challengeId, loadCode));
+        Console.WriteLine($"  Verified={outcomes.Count(x => x == ChallengeVerificationStatus.Verified)}, already verified={outcomes.Count(x => x == ChallengeVerificationStatus.AlreadyVerified)}");
+        Require(outcomes.Count(x => x == ChallengeVerificationStatus.Verified) == 1 &&
+            outcomes.Count(x => x == ChallengeVerificationStatus.AlreadyVerified) == 15,
+            "Concurrent SQL challenge redemption regression.");
     }
-    times.Sort();
-    Console.WriteLine($"Indexed SQL sequential baseline (100 admissions): p99={times[98]:F1} ms; not a capacity benchmark.");
     Console.WriteLine("Real SQL Server integration checks passed.");
 }
 finally
