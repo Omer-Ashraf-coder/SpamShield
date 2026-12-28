@@ -93,6 +93,9 @@ def check_package(path, package_id, version, license_file):
             for name in ("UPSTREAM-LICENSE.txt", "PROVENANCE.md"):
                 check_notice(archive, f"licenses/{name}", source / name)
         if package_id == "SpamShield.DomainIntelligence":
+            json_dependencies = [dep for dep in metadata.iter("dependency") if dep.get("id") == "System.Text.Json"]
+            require(len(json_dependencies) == 1 and json_dependencies[0].get("version", "").replace(" ", "") == "[10.0.16,11.0.0)",
+                    "Incorrect System.Text.Json dependency range")
             source = ROOT / "src" / package_id / "Data"
             for name in ("public_suffix_list.dat", "MPL-2.0.txt", "README.md"):
                 check_notice(archive, f"third-party/public-suffix-list/{name}", source / name)
