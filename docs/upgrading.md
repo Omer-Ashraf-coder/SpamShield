@@ -1,4 +1,4 @@
-# Upgrade to 0.14.0-preview.1
+# Upgrade to 0.15.0-preview.1
 
 This is a review and staging preview. It includes changes made since the earlier 0.13 preview builds. PR 16 changes package and release tooling, not the verification storage format. Earlier builds used the same 0.13 package version even while their code and storage policies changed, so version alone is not enough to establish database compatibility.
 
@@ -10,7 +10,7 @@ Install only the modules you need, using the same preview version for all of the
 
 1. Record the exact old commit, package files, host/runtime, configuration, storage format, schema versions and database identities. Save a protected, verified backup and arrange a rollback/reconciliation plan with the host owner. Keep keys in their protected configuration store. Never put them in a support export.
 2. Pause the affected verification send, resend and activation paths while changing shared storage or policy. Drain old workers and retention jobs. Preserve existing guard quotas, challenge state, Turnstile claims, pending registrations and dispatch correlation.
-3. Install matching 0.14.0-preview.1 packages for every used module in a separate staging copy. Use a supported runtime. Retest the host's existing authentication and account-activation flow.
+3. Install matching 0.15.0-preview.1 packages for every used module in a separate staging copy. Use a supported runtime. Retest the host's existing authentication and account-activation flow.
 4. Inspect the changes below and authorized database migrations. Verify schemas, permissions, keys and retained state in staging. Do not run migrations automatically on application startup.
 5. Load-test and restart the staging workers; check expiry, duplicate redemption, provider bounces, unavailable storage, report totals and settings sync. Resume live enforcement only after the release gates and owner approval.
 

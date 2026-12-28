@@ -2,7 +2,7 @@
 
 Local, explainable registration-abuse detection for .NET applications. No mandatory paid APIs, separate server, or hosted telemetry.
 
-> **0.14.0-preview.1 release candidate for review and controlled staging.** Not approved for production enforcement. This is a decision-support tool, not identity verification or a guarantee against spam. Test in staging and monitor mode before enabling rejection. See the [release checklist](docs/release-checklist.md) and [upgrade guide](docs/upgrading.md).
+> **0.15.0-preview.1 release candidate for review and controlled staging.** Not approved for production enforcement. This is a decision-support tool, not identity verification or a guarantee against spam. Test in staging and monitor mode before enabling rejection. See the [release checklist](docs/release-checklist.md) and [upgrade guide](docs/upgrading.md).
 
 ## Quick start
 

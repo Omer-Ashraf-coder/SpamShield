@@ -1,6 +1,6 @@
 # Release checklist
 
-**Version: 0.14.0-preview.1. Status: candidate for independent review and controlled staging, not production enforcement.**
+**Version: 0.15.0-preview.1. Status: candidate for independent review and controlled staging, not production enforcement.**
 
 Use this checklist on the final commit. A green check means the named test passed; it does not mean the project has been audited or is ready for customer traffic.
 
