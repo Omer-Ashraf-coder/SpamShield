@@ -291,12 +291,63 @@ public sealed class DetectorPolicyTests
         store.FailReads = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() => manager.RefreshAsync());
         Assert.Same(before, manager.Current);
+        Assert.False(manager.TryGetCurrent(TimeSpan.FromMinutes(1), out var historical));
+        Assert.Same(before, historical);
         Assert.True(manager.SyncStatus.RefreshFailed);
         Assert.Equal(success, manager.SyncStatus.LastSuccessfulReadUtc);
         store.FailReads = false;
         await manager.RefreshAsync();
         Assert.False(manager.SyncStatus.RefreshFailed);
         Assert.Equal(before.Version, manager.Current.Version);
+        Assert.True(manager.TryGetCurrent(TimeSpan.FromMinutes(1), out var recovered));
+        Assert.Equal(before.Version, recovered.Version);
+    }
+
+    [Fact]
+    public async Task StartupAndUnexpectedRevisionChangesFailClosed()
+    {
+        var store = new FailingReadStore(Scope) { FailReads = true };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DetectorPolicyManager.LoadAsync(store));
+        store.FailReads = false;
+        store.ReadOverride = DetectorPolicyRevision.BuiltIn("different-scope");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DetectorPolicyManager.LoadAsync(store));
+        store.ReadOverride = null;
+        var manager = await DetectorPolicyManager.LoadAsync(store);
+        Assert.True(manager.TryGetCurrent(TimeSpan.FromMinutes(1), out _));
+        var next = await manager.PublishAsync(0, new DetectorPolicy(ShieldMode.Monitor, null, null), "staff-1");
+        foreach (var corrupt in new[]
+        {
+            DetectorPolicyRevision.BuiltIn(Scope),
+            new DetectorPolicyRevision(Scope, next.Version, DetectorPolicy.Default, "staff-1", next.CreatedUtc),
+            new DetectorPolicyRevision(Scope, next.Version, next.Policy, "different-actor", next.CreatedUtc)
+        })
+        {
+            store.ReadOverride = corrupt;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => manager.RefreshAsync());
+            Assert.False(manager.TryGetCurrent(TimeSpan.FromMinutes(1), out var last));
+            Assert.Same(next, last);
+        }
+        store.ReadOverride = null;
+        await manager.RefreshAsync();
+        Assert.True(manager.TryGetCurrent(TimeSpan.FromMinutes(1), out _));
+        await Task.Delay(30);
+        Assert.False(manager.TryGetCurrent(TimeSpan.FromMilliseconds(1), out _));
+    }
+
+    [Fact]
+    public async Task UncertainCommitRequiresConfirmedRefreshRatherThanFallback()
+    {
+        var store = new FailingReadStore(Scope) { FailAfterPublish = true };
+        var manager = await DetectorPolicyManager.LoadAsync(store);
+        var monitor = new DetectorPolicy(ShieldMode.Monitor, null, null);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.PublishAsync(0, monitor, "staff-1"));
+        Assert.False(manager.TryGetCurrent(TimeSpan.FromMinutes(1), out var last));
+        Assert.Equal(0L, last.Version);
+        store.FailAfterPublish = false;
+        await manager.RefreshAsync();
+        Assert.True(manager.TryGetCurrent(TimeSpan.FromMinutes(1), out var current));
+        Assert.Equal(1L, current.Version);
+        Assert.Equal(ShieldMode.Monitor, current.Policy.ModeOverride);
     }
 
     private sealed class FailingReadStore : IDetectorPolicyStore
@@ -308,15 +359,21 @@ public sealed class DetectorPolicyTests
             _inner = new InMemoryDetectorPolicyStore(scope);
         }
         public bool FailReads { get; set; }
+        public bool FailAfterPublish { get; set; }
+        public DetectorPolicyRevision? ReadOverride { get; set; }
         public string Scope => _inner.Scope;
         public string BindingKey => _inner.BindingKey;
         public Task<DetectorPolicyRevision> ReadCurrentAsync(CancellationToken ct = default) =>
-            FailReads ? Task.FromException<DetectorPolicyRevision>(new InvalidOperationException("Synthetic outage")) : _inner.ReadCurrentAsync(ct);
+            FailReads ? Task.FromException<DetectorPolicyRevision>(new InvalidOperationException("Synthetic outage")) : ReadOverride is { } revision ? Task.FromResult(revision) : _inner.ReadCurrentAsync(ct);
         public Task<DetectorPolicyRevision?> ReadVersionAsync(long version, CancellationToken ct = default) => _inner.ReadVersionAsync(version, ct);
         public Task<IReadOnlyList<DetectorPolicyRevision>> ReadHistoryAsync(CancellationToken ct = default) => _inner.ReadHistoryAsync(ct);
-        public Task<DetectorPolicyRevision> PublishAsync(long expectedVersion, DetectorPolicy policy, string actor,
-            long? restoreVersion = null, CancellationToken ct = default) =>
-            _inner.PublishAsync(expectedVersion, policy, actor, restoreVersion, ct);
+        public async Task<DetectorPolicyRevision> PublishAsync(long expectedVersion, DetectorPolicy policy, string actor,
+            long? restoreVersion = null, CancellationToken ct = default)
+        {
+            var result = await _inner.PublishAsync(expectedVersion, policy, actor, restoreVersion, ct);
+            if (FailAfterPublish) throw new InvalidOperationException("Synthetic lost commit response");
+            return result;
+        }
     }
 
     private sealed class DelayedProvider : IDomainIntelligenceProvider
