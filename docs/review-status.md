@@ -66,3 +66,12 @@ These are developer mitigations, not independent finding closures or approval fo
 - The reporting-loss banner reflects local capture errors or optional process delivery counters. Durable cross-worker and historical completeness reporting, SQL contention checks, and independent review remain open.
 
 These changes are not a production-readiness approval.
+
+
+## SQL storage reliability follow-up
+
+- M-10 (partial): full snapshots support an independent HMAC key and explicit offline reauthentication using at most one previous key per row, preserving identity keys and live state. Indexed guard/keyed identity rotation still requires a rehearsed cutover. No live multi-worker key migration is claimed.
+- M-11 (partial): separate optional verification runtime roles and a restore/incident runbook with host-side verification shutdown, reconciliation and expiry gates. Authenticated rollback or malicious writer deletion still cannot be detected solely by the database; the host must enforce the runbook.
+- M-12: regressions of at most one second clamp to last authenticated time; larger ones fail closed with a distinct safe diagnostic. Forward jumps still require external clock monitoring.
+- L-06: retention procedures use a dedicated lock role scoped to the authorized maintenance/settings roles; the migration must be applied with both workflows drained. SQL integration now includes a public-lock isolation and authorization probe.
+- M-07 load and latency measurements, M-08 durable completeness/batching, and release/version gates remain separate work. The SQL integration tests require the disposable CI server and must pass before merging; production restore and key-change rehearsals must use a separate authorized staging environment.

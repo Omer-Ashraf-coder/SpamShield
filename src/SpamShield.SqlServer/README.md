@@ -17,3 +17,5 @@ Optional detector policy administration uses the independently installed `detect
 For optional operator-only reporting diagnostics, see [reporting operations](../../docs/operations.md). The diagnostics reader uses existing tables, does not change permissions or run cleanup, and requires separately approved access for database-wide storage metrics.
 
 Optional deployment-wide staff-managed retention uses the existing maintenance script and a settings-only role; see [reporting retention](../../docs/reporting-retention.md#optional-staff-managed-retention-settings). The web editor never performs cleanup.
+
+The optional `tools/verification-storage-roles.sql` script provisions least-privilege verification roles, not users. Full snapshots can opt into an independent authentication key and a supervised offline rotation without changing identity keys; indexed storage does not support this API. See the SQL storage guide for rotation and recovery checks before changing live state.
