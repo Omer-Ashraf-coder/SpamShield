@@ -12,7 +12,7 @@ using System.Security.Cryptography;
 
 namespace SpamShield;
 
-public enum StorageFailureKind { Timeout, Database, InvalidState, Io, Configuration }
+public enum StorageFailureKind { Timeout, Database, InvalidState, Io, Configuration, DatabaseClockRegression }
 public enum StorageOperation { GuardAdmission, GuardFeedback, ChallengeIssue, ChallengeVerify, SqlGuard,
     SqlChallenge, SqlIndexedGuard, SendGridDispatchLookup, TurnstileReplay }
 
@@ -36,6 +36,7 @@ internal static class StorageFailures
         if (observer == null) return;
         var kind = exception switch
         {
+            DatabaseClockRegressionException => StorageFailureKind.DatabaseClockRegression,
             TimeoutException => StorageFailureKind.Timeout,
             DbException => StorageFailureKind.Database,
             InvalidDataException or FormatException or OverflowException or CryptographicException => StorageFailureKind.InvalidState,
@@ -47,4 +48,21 @@ internal static class StorageFailures
         try { observer(new StorageDiagnostic(operation, kind)); }
         catch (Exception) { /* observational callback failure cannot authorize a protected action */ }
     }
+}
+
+// A shared SQL transaction may land on a slightly slower database clock after failover.
+// Never move effective time backwards or extend its tolerance indefinitely.
+internal static class DatabaseClock
+{
+    internal static DateTimeOffset Normalize(DateTimeOffset last, DateTimeOffset observed)
+    {
+        if (observed >= last) return observed;
+        if (last - observed <= TimeSpan.FromSeconds(1)) return last;
+        throw new DatabaseClockRegressionException();
+    }
+}
+
+internal sealed class DatabaseClockRegressionException : IOException
+{
+    internal DatabaseClockRegressionException() : base("Database clock moved backwards beyond tolerance.") { }
 }

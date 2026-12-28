@@ -30,7 +30,7 @@ public sealed partial class InMemoryVerificationGuardStore
     {
         _lastTime = lastTime;
         _pressureUntil = pressure;
-        UseDatabaseClock(now, bounceQuota);
+        now = UseDatabaseClock(now, bounceQuota);
         foreach (var record in records) Import(record);
         _externalBuckets = buckets - _counters.Count;
         _externalPermits = permits - _permits.Count;

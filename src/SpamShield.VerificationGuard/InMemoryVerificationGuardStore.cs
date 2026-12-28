@@ -180,11 +180,12 @@ public sealed partial class InMemoryVerificationGuardStore : IReservedCapacityVe
         return _lastTime;
     }
 
-    internal void UseDatabaseClock(DateTimeOffset now, VerificationQuota currentBounceQuota)
+    internal DateTimeOffset UseDatabaseClock(DateTimeOffset now, VerificationQuota currentBounceQuota)
     {
-        if (now < _lastTime) throw new InvalidDataException("Database clock moved backwards.");
+        now = DatabaseClock.Normalize(_lastTime, now);
         // The SQL adapter has authenticated and matched the current policy stamp.
         _currentBounceQuota = currentBounceQuota;
+        return now;
     }
 
     private IEnumerable<VerificationBucket> FeedbackBuckets(Permit permit) =>
