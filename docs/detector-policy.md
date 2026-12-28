@@ -1,6 +1,6 @@
 # Detector policy administration (opt-in)
 
-Existing `SpamDetector.Analyze` and `AnalyzeAsync` calls are unchanged. A host opts into a **single trusted deployment/scope** by loading a validated immutable policy revision and passing that snapshot to `AnalyzeWithPolicy` or `AnalyzeAsyncWithPolicy`. Configure the detector and verification guard exactly as before. Protection mode is host-controlled by default. Set `ShieldOptions.AllowPolicyModeOverride = true` to let the dedicated policy administrator change the mode for this scope. Required-field flags, regional assumptions, international-mailbox opt-in, domain lists, capacity handling, source budgets, guard quotas and challenge requirements are **not editable** through this interface. Monitor still allows detector decisions regardless of recommendations; the host's independent guard still applies.
+Existing `SpamDetector.Analyze` and `AnalyzeAsync` calls are unchanged. A host opts into a **single trusted deployment/scope** by loading a validated immutable policy revision and passing that snapshot to `AnalyzeWithPolicy` or `AnalyzeAsyncWithPolicy`. Configure the detector and verification guard exactly as before. Protection mode is host-controlled by default. Set `ShieldOptions.AllowPolicyModeOverride = true` to permit mode overrides for this scope. The reference editor also requires a separate named mode-change permission. Required-field flags, regional assumptions, international-mailbox opt-in, domain lists, capacity handling, source budgets, guard quotas and challenge requirements are **not editable** through this interface. Monitor still allows detector decisions regardless of recommendations; the host's independent guard still applies.
 
 ## Protection mode
 
@@ -8,7 +8,7 @@ Existing `SpamDetector.Analyze` and `AnalyzeAsync` calls are unchanged. A host o
 - **Monitor:** record recommendations without detector blocks or holds.
 - **Enforce:** apply the detector's decision. Review needs a host-approved recovery path; Reject does not continue.
 
-Switching modes requires the same preview, confirmation and revision history as rule edits. The protection mode applies only to the trusted scope bound to that policy store. Both modes still require the app's independent challenge, sending limits and ownership verification. In Monitor, even hard detector recommendations are recorded rather than enforced; this is why the mode switch must be limited to trusted administrators.
+Switching modes requires the same preview, confirmation and revision history as rule edits, plus the separately authorized protection-mode role. Rule editors without that role can still edit scores and actions, but cannot change the stored mode override through ordinary edits, confirmation or revision restore. The history records the saved mode setting (including host default), actor and timestamp. The protection mode applies only to the trusted scope bound to that policy store. Both modes still require the app's independent challenge, sending limits and ownership verification. In Monitor, even hard detector recommendations are recorded rather than enforced; this is why the mode switch must be limited to trusted administrators.
 
 The host must explicitly opt in on every worker before a mode override can take effect. Existing mode-free policy payloads keep their original version-1 encoding; new explicit modes use version 2. No SQL schema change is needed. **Upgrade all policy readers and writers before publishing a mode override.** Older binaries cannot decode version-2 revisions, even if the current revision is later restored to host defaults. Do not roll back binaries without a planned recovery for the persisted revision history.
 
@@ -64,22 +64,30 @@ builder.Services.AddSingleton(policyManager);
 builder.Services.AddAntiforgery(options => options.Cookie.SameSite = SameSiteMode.Strict);
 // Existing authentication setup is required. Policy administration is a separate role,
 // not the dashboard-reader role or ordinary school/customer roles.
-builder.Services.AddAuthorization(options => options.AddPolicy("SpamShieldPolicyAdmin",
-    p => p.RequireAuthenticatedUser().RequireRole("RegistrationPolicyAdmin")));
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("SpamShieldPolicyAdmin",
+        p => p.RequireAuthenticatedUser().RequireRole("RegistrationPolicyAdmin"));
+    options.AddPolicy("SpamShieldModeAdmin",
+        p => p.RequireAuthenticatedUser().RequireRole("RegistrationModeAdmin"));
+});
 
 // After building app and the host's authentication/authorization middleware:
 app.MapProtectedPolicyDashboard("/admin/spamshield/policy", "SpamShieldPolicyAdmin",
-    policyManager, detector, approvedScopedReportReader, registrationPath: "/admin/spamshield");
+    policyManager, detector, approvedScopedReportReader, registrationPath: "/admin/spamshield",
+    modeAuthorizationPolicy: "SpamShieldModeAdmin");
 
 // In the trusted registration handler, using the existing detector singleton:
-var revision = policyManager.Current;
+if (!policyManager.TryGetCurrent(TimeSpan.FromMinutes(1), out var revision))
+    return Results.Accepted(); // Use the same generic public response as normal registration.
+                          // No send, challenge creation or account activation on this path.
 var result = detector.AnalyzeWithPolicy(serverConstructedRegistrationContext, revision);
 // Or await detector.AnalyzeAsyncWithPolicy(context, provider, revision, cancellationToken).
 // Continue the EXISTING decision, challenge and verification guard processing.
 // The reporting sink captures result.PolicyVersion automatically.
 ```
 
-The route expects a stable authenticated subject claim (`NameIdentifier` or `sub`), an HTTPS host, appropriate antiforgery and Data Protection key configuration, strong access controls, and an explicitly authorized admin with access to the bound scope. The supplied report reader must be independently authorized for exactly that same deployment/scope. Keep query/form bodies, preview tokens and credentials out of logs. Use the existing dashboard master authentication; never copy the demo mapping to CompuDance.
+If no separate mode policy is configured, mode editing is disabled even when the detector permits overrides. Grant both policies to the trusted mode operator. Secondary authorization evaluates the authenticated route principal; use the same authentication scheme. Alert separately on revisions that change the saved mode setting. The route expects a stable authenticated subject claim (`NameIdentifier` or `sub`), an HTTPS host, appropriate antiforgery and Data Protection key configuration, strong access controls, and an explicitly authorized admin with access to the bound scope. The supplied report reader must be independently authorized for exactly that same deployment/scope. Keep query/form bodies, preview tokens and credentials out of logs. Use the existing dashboard master authentication; never copy the demo mapping to CompuDance.
 
  `DetectorPolicyManager.LoadAsync` requires the store to read successfully before managed registrations start. Each registration captures one immutable revision; even a change during an asynchronous lookup cannot alter the in-flight result. The manager refreshes explicitly or through the optional background loop.
 
@@ -109,7 +117,7 @@ sealed class PolicyRefreshWorker : BackgroundService
 
 The loop reads immediately, then waits the interval after each attempt. Use an interval between 5 seconds and 5 minutes and a bounded SQL command timeout. Read `manager.SyncStatus` for the last successful check, most recent check and failure flag. Pass the same manager to the protected Operations page to display the active local version and a warning after a failed check or a stale check (default: 1 minute; set `policyStaleAfter` to suit the polling interval). The page displays local status, not a guarantee all other workers agree.
 
-A connection failure retains the last known policy; it never silently switches to host defaults. A stale worker may keep blocking or allowing registrations under its previous mode. Alert on failed/stale checks, and arrange an authorized pause or other safe fallback in the host when necessary. If a write is uncertain, reload the policy before retrying. Protect each policy store with the existing scoped permissions.
+A connection failure, unexpected revision regression, mutation of the same revision, or uncertain publication retains the last known policy for diagnostics but marks it unhealthy. Startup fails if the authoritative revision cannot be read or decoded. Use `TryGetCurrent(maximumAge, out revision)` on the admission path: false means stop protected registration actions, not apply host defaults or use an older policy. The snapshot and freshness decision are read together. Alert on failures and resume only after an authoritative successful refresh. Existing applications using `Current` alone must opt in to this gate. The demo uses the gate with a one-minute age bound. Do not downgrade into an unreadable history; pause admission, recover with a compatible reader, verify the current and historical revisions, and append an approved compatible revision (if appropriate) before resuming. Even restoring the current mode does not make older readers of the history compatible. Never truncate or silently bypass the authoritative policy.
 
 Polling provides eventual convergence, not simultaneous activation. Allow for the polling interval plus store latency; outages can extend the delay indefinitely. Verify all workers' active revisions before treating a mode change or rollback as complete. Do not publish changes during a mixed-version deployment. Test restart, outage, recovery and multi-worker propagation on the actual staging topology before enabling live editing.
 
