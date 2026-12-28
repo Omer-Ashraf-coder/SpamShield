@@ -13,7 +13,7 @@ dotnet test -c Release --no-build --no-restore
 dotnet run --project examples/AspNetCoreDemo -c Release --no-build --no-restore -- --self-test
 ```
 
-Use the packages built by CI or pack all seven projects into a local folder; use the same preview version for every module. Install only the modules needed by the host. See [installation](integration.md). The core requires .NET Standard 2.1 support; the optional provider and persistence modules require compatible modern .NET. Confirm the host's actual runtime is supported. Never paste production secrets into a sample project.
+Build and verify all seven packages in a local folder using the [release checklist](release-checklist.md); all modules must use the same preview version. Install only the modules needed by the host. See [installation](integration.md). The core requires .NET Standard 2.1 support; the optional provider and persistence modules require compatible modern .NET. Confirm the host's actual runtime is supported. Never paste production secrets into a sample project.
 
 ## Integration checklist
 
@@ -28,12 +28,12 @@ Use the packages built by CI or pack all seven projects into a local folder; use
 
 Set `OnStorageFailure` on the guard, challenge, SendGrid and Turnstile options to a bounded, thread-safe diagnostic callback. It receives only an operation enum and a failure-category enum. Known data, connection, timeout and configuration exceptions from the covered storage boundaries result in an unavailable or retryable decision. Unexpected programming errors are not broadly swallowed. Callback errors cannot cause authorization. Monitor unavailable outcomes and capacity pressure too: a store may return unavailable without throwing, and not every provider or host failure is represented by this callback. Keep debugging details in restricted host diagnostics, not form responses, and never log request secrets or verification codes.
 
-## Required before production or public release
+## Required before wider distribution or production
 
-- Current independent review, especially the remaining limitations in [review status](review-status.md).
+- Current independent review, especially the remaining limitations in [review status](review-status.md). Follow the [release checklist](release-checklist.md) and [upgrade guide](upgrading.md).
 - Green locked restore, official tests, package checks and real SQL Server CI.
 - Staged actual host/runtime integration (the HTTP demo is not that integration), real provider/browser checks and load/recovery testing.
-- A deliberate data retention, licensing and publication decision by the project owner; scan the entire Git history for private company material, identifiers and secrets before making the repository public.
+- A deliberate data retention, licensing and publication decision by the project owner; scan the entire Git history for private company material, identifiers and secrets before distributing packages; the repository is already public, so review existing history as well.
 
 ## First-hour host pilot
 

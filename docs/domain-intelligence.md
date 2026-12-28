@@ -14,7 +14,9 @@ dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.cspr
 Install the adapter from the private local feed, which also contains the matching core package:
 
 ```sh
-dotnet add package SpamShield.DomainIntelligence --version 0.13.0-preview.1 --source /absolute/path/to/artifacts
+# Configure the approved SpamShield feed and external dependency source first.
+dotnet add package SpamShield.DomainIntelligence --version 0.14.0-preview.1 --no-restore
+dotnet restore
 ```
 
 ASP.NET Core dependency injection:

@@ -15,8 +15,12 @@ dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
 From the consuming application's project directory:
 
 ```sh
-dotnet add package SpamShield --version 0.13.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
+dotnet add package SpamShield --version 0.14.0-preview.1 --source /absolute/path/to/SpamShield/artifacts
 ```
+
+Use matching versions for every installed SpamShield module; do not mix preview builds. Pin each directly installed package to the chosen version in the host's project file. For a dependency such as the optional domain intelligence adapter's System.Text.Json package, keep the host's approved public or mirrored NuGet source available as well as the private SpamShield feed. Configure package source mapping so SpamShield and SpamShield.* resolve only from the approved private/local feed. The clean CI consumer example uses that configuration in [verify-package-consumers.sh](../scripts/verify-package-consumers.sh).
+
+If updating an existing integration, read the [upgrade guide](upgrading.md) before changing any version or database schema.
 
 Alternatively, add a project reference from the host application. The example does not assume that a public NuGet package exists. Use an approved private feed for company deployment.
 
@@ -57,9 +61,9 @@ if (result.Decision == SpamDecision.Reject)
 
 if (result.Decision == SpamDecision.Review)
 {
-    // Start the application's actual verification flow or store as pending.
-    // Do not create an active account just by returning an HTTP status.
-    return await StartVerificationAsync(request);
+    // Keep the registration pending until the host's extra checks pass.
+    // Do not send a code or create an active account before approved continuation.
+    return await HoldForReviewAsync(request);
 }
 
 // Continue through existing server-side model validation, account verification,

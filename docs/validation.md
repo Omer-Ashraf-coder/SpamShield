@@ -149,3 +149,7 @@ Twilio documents retries for up to 24 hours; signature reuse is reported by a th
 ## Dashboard and enforcement reference
 
 The ASP.NET Core self-test now checks real synthetic hard rejections, a held review, guard denial, endpoint throttling, dashboard counts, default masking, full-contact opt-in, HTML escaping, filtering, no-store and the staff policy (anonymous 401, ordinary customer 403, authorized staff 200). Additional unit tests cover bounded audit eviction, expiry, concurrent counts and malformed contact masking, separate contact fields and full-contact bounds. The reference is not a durable audit log or a production rollout; test the actual host's authentication and role policy separately.
+
+## 0.14.0-preview.1 review candidate
+
+The maintainer reported a successful Release build, 526 passing unit tests, the synthetic HTTP self-test and bounded load checks at the end of PR 15. These are baseline results, not a new run of the 0.14 candidate. New CI gates check security advisories, fetched Git history, both bundled dataset hashes, all seven archive manifests/notices and isolated packaged consumers. Revalidate the complete candidate on the intended SDK and real SQL CI, and record findings privately. The [release checklist](release-checklist.md) distinguishes repository checks from real staging and production approval.

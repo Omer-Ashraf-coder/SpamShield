@@ -1,6 +1,8 @@
 # Security and privacy
 
-Report vulnerabilities privately to the repository maintainer. Do not post live abuse samples, accounts, credentials, or exploit details in public issues.
+Report vulnerabilities privately to the repository maintainer. If private vulnerability reporting is enabled, use the repository's [Security advisories](https://github.com/Omer-Ashraf-coder/SpamShield/security/advisories) page and select Report a vulnerability. Otherwise contact the maintainer through an already established private channel. Do not post live abuse samples, accounts, credentials, or exploit details in public issues.
+
+Only the current preview is intended for new staging evaluations. Older previews have no maintenance or security-response guarantee. Follow the [release checklist](docs/release-checklist.md) before distribution. CI checks dependency advisories and scans Git history, but neither proves that the code or history is free of vulnerabilities or sensitive data. If a real credential was committed, revoke/rotate it promptly and investigate access; deleting its current file does not remove it from history.
 
 This library is not proof of identity or a guaranteed bot defense. Deploy in monitoring mode first; examine false positives and false negatives before enabling rejection. Add server-side throttling, verification and an actual bot challenge when appropriate. The caller must derive the client IP from trusted network infrastructure; never trust arbitrary client-supplied forwarding headers.
 
