@@ -48,6 +48,8 @@ jobs:
         run: echo '6d5a41890175e65826f2a3532369925067d840e324631eb8b8008dc5f9ffebad  src/SpamShield.DomainIntelligence/Data/public_suffix_list.dat' | sha256sum --check
       - name: Restore locked dependencies and audit all NuGet packages
         run: dotnet restore --locked-mode --configfile NuGet.Config
+      - name: Test package artifact integrity checks
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: dotnet build -c Release --no-restore
       - run: dotnet test -c Release --no-build --no-restore
       - run: dotnet pack src/SpamShield/SpamShield.csproj -c Release --no-build --no-restore -o artifacts
@@ -57,8 +59,13 @@ jobs:
       - run: dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet pack src/SpamShield.Turnstile/SpamShield.Turnstile.csproj -c Release --no-build --no-restore -o artifacts
-      - name: Verify all seven package manifests and bundled notices
-        run: python3 scripts/verify-packages.py artifacts
+      - name: Verify all seven packages and record exact candidate bytes
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/verify-packages.py artifacts --record-artifacts \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --sdk "$(dotnet --version)"
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --verification-guard
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --sendgrid-feedback
@@ -70,6 +77,23 @@ jobs:
       - name: Verify clean consumers using built NuGet packages
         shell: bash
         run: bash scripts/verify-package-consumers.sh
+      - name: Recheck exact candidate bytes after consumer tests
+        shell: bash
+        run: |
+          python3 scripts/verify-packages.py artifacts --verify-artifacts \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Preserve verified preview packages for manual review
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spamshield-preview-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            artifacts/*.nupkg
+            artifacts/SHA256SUMS
+            artifacts/BUILD-PROVENANCE.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
   sqlserver-integration:
     runs-on: ubuntu-latest
     # Larger disposable probes are opt-in; ordinary PRs keep the original deadline.
