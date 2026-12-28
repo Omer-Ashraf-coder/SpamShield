@@ -205,7 +205,7 @@ public sealed class SqlServerVerificationServices
         public VerificationAdmission TryReserve(VerificationReservation reservation) =>
             Apply((state, now) => state.TryReserve(new VerificationReservation(reservation.PermitId,
                 reservation.RecipientFingerprint, reservation.SendBuckets, reservation.BounceBuckets,
-                now, reservation.FeedbackLifetime, reservation.SuppressionLifetime)),
+                now, reservation.FeedbackLifetime, reservation.SuppressionLifetime, reservation.ObserveBudgets)),
                 new VerificationAdmission(VerificationDecision.StoreUnavailable));
 
         public VerificationFeedbackStatus RecordInvalidRecipient(Guid permitId, string recipientFingerprint, DateTimeOffset now) =>

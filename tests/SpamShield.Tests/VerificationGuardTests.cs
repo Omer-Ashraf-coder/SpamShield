@@ -82,6 +82,76 @@ public sealed class VerificationGuardTests
     }
 
     [Fact]
+    public void SharedBudgetObservationsTrackCommittedPermitsAndRollingExpiry()
+    {
+        var options = Options();
+        options.ReservedCapacityPercent = 20;
+        options.SustainedScopeQuota = Quota(5);
+        options.IpQuota = Quota(2);
+        var observations = new List<VerificationBudgetObservation>();
+        options.OnBudgetObserved = observations.Add;
+        var now = Start;
+        var guard = Guard(options, clock: () => now);
+
+        // Mix legitimate traffic and noisy sources. Early source refusals spend neither permits nor shared quota.
+        Assert.True(guard.TryAcquire(Request("legitimate@example.org", IpB)).CanSend);
+        Assert.True(guard.TryAcquire(Request("noisy1@example.org")).CanSend);
+        Assert.True(guard.TryAcquire(Request("noisy2@example.org")).CanSend);
+        Assert.Equal(12, observations.Count);
+        Assert.Equal(VerificationDimension.SourceIp, guard.TryAcquire(Request("noisy3@example.org")).Dimension);
+        Assert.Equal(12, observations.Count);
+        Assert.True(guard.TryAcquire(Request("another@example.org", IPAddress.Parse("192.0.2.22"))).CanSend);
+        var denied = guard.TryAcquire(Request("ordinary@example.org", IPAddress.Parse("192.0.2.23")));
+        Assert.True(denied.ReservedCapacityReached);
+        Assert.Equal(17, observations.Count);
+        var ordinary = observations.Last();
+        Assert.Equal(VerificationDimension.SustainedScope, ordinary.Dimension);
+        Assert.Equal("tenant-a", ordinary.Scope);
+        Assert.Equal(4, ordinary.UsedPermits);
+        Assert.Equal(4, ordinary.OrdinaryLimit);
+        Assert.Equal(5, ordinary.HardLimit);
+        Assert.Equal(0, ordinary.OrdinaryRemaining);
+        Assert.Equal(1, ordinary.HardRemaining);
+        Assert.True(ordinary.IsApproachingLimit);
+        Assert.Equal(Start, ordinary.ObservedAtUtc);
+        Assert.Equal(TimeSpan.FromMinutes(1), ordinary.Window);
+        Assert.True(guard.TryAcquire(VerificationRequest.ForTrustedContinuation("approved@example.org", IpB, scope: "tenant-a")).CanSend);
+        var hard = observations.Last(o => o.Dimension == VerificationDimension.SustainedScope);
+        Assert.Equal(5, hard.UsedPermits);
+        Assert.Equal(0, hard.HardRemaining);
+        Assert.Equal(0, hard.OrdinaryRemaining);
+        Assert.Equal(4, hard.OrdinaryLimit);
+        Assert.All(observations.Where(o => o.Dimension == VerificationDimension.Application ||
+            o.Dimension == VerificationDimension.SustainedApplication), o => Assert.Null(o.Scope));
+        Assert.Equal(VerificationDecision.RateLimited, guard.TryAcquire(
+            VerificationRequest.ForTrustedContinuation("approved2@example.org", IPAddress.Parse("192.0.2.24"), scope: "tenant-a")).Decision);
+        Assert.Equal(5, observations.Last().UsedPermits);
+        now = Start.AddMinutes(1);
+        Assert.True(guard.TryAcquire(Request("new@example.org")).CanSend);
+        var reset = observations.Last(o => o.Dimension == VerificationDimension.SustainedScope);
+        Assert.Equal(1, reset.UsedPermits);
+        Assert.Equal(3, reset.OrdinaryRemaining);
+        Assert.False(reset.IsApproachingLimit);
+        Assert.Equal(now, reset.ObservedAtUtc);
+    }
+
+    [Fact]
+    public void ObserverExceptionsDoNotInvalidateAlreadyCommittedPermits()
+    {
+        var options = Options();
+        options.RecipientQuota = Quota(1);
+        int calls = 0;
+        options.OnBudgetObserved = _ => { calls++; throw new InvalidOperationException("Offline telemetry"); };
+        var guard = Guard(options);
+        Assert.Equal(VerificationDecision.MissingTrustedSource, guard.TryAcquire(new VerificationRequest("member@example.org")).Decision);
+        Assert.Equal(0, calls);
+        Assert.True(guard.TryAcquire(Request()).CanSend);
+        Assert.Equal(4, calls);
+        Assert.Equal(VerificationDimension.Recipient, guard.TryAcquire(Request()).Dimension);
+        Assert.Equal(4, calls);
+    }
+
+    [Fact]
     public void TrustedContinuationCannotBypassRecipientSourceOrSuppression()
     {
         var options = Options();

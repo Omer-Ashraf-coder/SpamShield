@@ -705,9 +705,11 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='man
     foreach (var deployment in new[] { "test-reserve-snapshot", "test-reserve-indexed" })
     {
         var oldPolicy = new VerificationGuardOptions { SustainedScopeQuota = new(5, TimeSpan.FromDays(1)) };
+        var observed = new List<VerificationBudgetObservation>();
         var nextPolicy = new VerificationGuardOptions
         {
-            SustainedScopeQuota = new(5, TimeSpan.FromDays(1)), ReservedCapacityPercent = 20
+            SustainedScopeQuota = new(5, TimeSpan.FromDays(1)), ReservedCapacityPercent = 20,
+            OnBudgetObserved = observed.Add
         };
         var challengeOptions = new ChallengeOptions { MaximumIssues = 1 };
         SqlServerVerificationServices Worker(VerificationGuardOptions policy) => deployment == "test-reserve-indexed"
@@ -726,16 +728,23 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='man
         var next = Worker(nextPolicy);
         var normal = new VerificationRequest("ordinary@example.org", source);
         Require(next.Guard.TryAcquire(normal).Decision == VerificationDecision.StoreUnavailable, "New reserve policy was not fenced.");
+        Require(observed.Count == 0, "Fenced policy emitted a budget observation.");
         Require(next.TryUpdateGuardLimits(oldPolicy), "Reserve policy migration failed.");
         Require(Worker(oldPolicy).Guard.TryAcquire(normal).Decision == VerificationDecision.StoreUnavailable, "Old worker was not fenced.");
         var pressure = Worker(nextPolicy).Guard.TryAcquire(normal);
         Require(pressure.ReservedCapacityReached && pressure.Dimension == VerificationDimension.SustainedScope && !pressure.CanSend,
             "Ordinary registration used reserved capacity.");
+        Require(observed.Count == 1 && observed[0].Dimension == VerificationDimension.SustainedScope &&
+            observed[0].UsedPermits == 4 && observed[0].OrdinaryRemaining == 0 && observed[0].HardRemaining == 1,
+            "Migrated shared budget count did not match stored permits.");
         var trusted = VerificationRequest.ForTrustedContinuation("approved@example.org", IPAddress.Parse("192.0.2.83"));
         Require(Worker(nextPolicy).Guard.TryAcquire(trusted).CanSend, "Trusted continuation could not use remaining capacity.");
         Require(!next.Guard.TryAcquire(trusted).CanSend, "Trusted continuation exceeded the hard cap.");
+        Require(observed.Last().UsedPermits == 5 && observed.Last().HardRemaining == 0 &&
+            observed.Last().Dimension == VerificationDimension.SustainedScope,
+            "Hard quota observation did not include the committed continuation.");
     }
-    Console.WriteLine("SQL verification abuse: denied resends preserve capacity, reserve migration fences old workers, and trusted continuations respect hard quotas.");
+    Console.WriteLine("SQL verification abuse: denied resends preserve capacity, reserve migration fences old workers, and trusted continuations respect hard quotas; observations match committed permits.");
 
     // Synthetic corruption under the migration principal: an initialized header
     // must never be interpreted as a new deployment, even without child rows.

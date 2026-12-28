@@ -106,6 +106,9 @@ public sealed class VerificationGuardOptions
 {
     /// <summary>Optional bounded, thread-safe internal diagnostic callback. Receives no request data.</summary>
     public Action<StorageDiagnostic>? OnStorageFailure { get; set; }
+    /// <summary>Optional trusted-host telemetry for observed shared permit counters. Called after storage
+    /// returns successfully; keep it bounded, thread-safe and nonblocking. Not a public response.</summary>
+    public Action<VerificationBudgetObservation>? OnBudgetObserved { get; set; }
     public VerificationQuota RecipientQuota { get; set; } = new VerificationQuota(3, TimeSpan.FromMinutes(15));
     public VerificationQuota IpQuota { get; set; } = new VerificationQuota(10, TimeSpan.FromMinutes(5));
     /// <summary>Long-window source budget across all scopes, independent of the short IP quota.</summary>
@@ -194,6 +197,7 @@ public sealed class VerificationAdmission
     /// still had reserved capacity. This is not a guarantee that a trusted request can send.</summary>
     public bool ReservedCapacityReached { get; }
     public VerificationDecision Decision { get; }
+    internal IReadOnlyList<VerificationBudgetSample>? BudgetSamples { get; set; }
     public bool CanSend => Decision == VerificationDecision.Allowed && PermitId.HasValue;
     public Guid? PermitId { get; }
     /// <summary>Internal telemetry; do not expose the dimensions or policy thresholds to untrusted callers.</summary>
