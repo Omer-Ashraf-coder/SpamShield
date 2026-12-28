@@ -226,10 +226,10 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
                 .Append("</strong> ordinary limit</p><progress aria-label=\"").Append(E(label + " ordinary permit usage"))
                 .Append("\" max=\"").Append(observation.OrdinaryLimit.ToString(CultureInfo.InvariantCulture))
                 .Append("\" value=\"").Append(Math.Min(observation.UsedPermits, observation.OrdinaryLimit).ToString(CultureInfo.InvariantCulture))
-                .Append("\"").Append(observation.IsApproachingLimit ? " class=\"pressure\"" : "").Append("></progress><p>")
-                .Append(N(observation.OrdinaryRemaining)).Append(" ordinary permits left at last check</p><p>")
+                .Append("\"").Append(observation.IsApproachingLimit ? " class=\"pressure\"" : "").Append("></progress><p>Ordinary permits left at last check: ")
+                .Append(N(observation.OrdinaryRemaining)).Append("</p><p>Total permits left at last check: ")
                 .Append(N(observation.HardRemaining)).Append(" of ").Append(N(observation.HardLimit))
-                .Append(" total permits left at last check</p><p class=\"muted\">Window: ").Append(E(BudgetWindow(observation.Window)))
+                .Append("</p><p class=\"muted\">Window: ").Append(E(BudgetWindow(observation.Window)))
                 .Append("<br>Observed: ").Append(E(Time(observation.ObservedAtUtc))).Append("</p></div>");
         }
         html.Append("</div><p class=\"muted\">Warnings start at 80% of the ordinary limit. Any reserved permits are only for host-approved continuations. Other limits still apply. Counts can change between checks, including on another app instance.</p></section>");

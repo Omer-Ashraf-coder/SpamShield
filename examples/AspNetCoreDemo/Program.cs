@@ -65,7 +65,7 @@ builder.Services.AddSingleton(new VerificationGuard(new VerificationGuardOptions
     RecipientQuota = new VerificationQuota(2, TimeSpan.FromMinutes(15)),
     // Synthetic dashboard uses a small real budget to demonstrate warnings, not production settings.
     ReservedCapacityPercent = 20,
-    SustainedScopeQuota = new VerificationQuota(dashboardDemo && !selfTest ? 5 : 4_000, TimeSpan.FromDays(1)),
+    SustainedScopeQuota = new VerificationQuota(dashboardDemo && !selfTest ? 10 : 4_000, TimeSpan.FromDays(1)),
     OnBudgetObserved = verificationBudgets.Record,
     OnStorageFailure = d => Console.Error.WriteLine($"Storage unavailable: {d.Operation}/{d.Kind}")
 }));
@@ -268,10 +268,13 @@ try
     if (dashboardDemo && !selfTest)
     {
         await Submit("review-approved@example.org", "+12025552345", 3);
-        // One more synthetic permit (no dispatch) reaches the ordinary cutoff of 4/5.
-        var previewPermit = app.Services.GetRequiredService<VerificationGuard>().TryAcquire(
-            new VerificationRequest("budget-preview@example.org", IPAddress.Parse("192.0.2.1"), scope: "example-staging"));
-        if (!previewPermit.CanSend) throw new InvalidOperationException("Synthetic budget preview failed.");
+        // Four further synthetic permits (no dispatch) demonstrate the early warning at 7/8.
+        for (int i = 0; i < 4; i++)
+        {
+            var previewPermit = app.Services.GetRequiredService<VerificationGuard>().TryAcquire(
+                new VerificationRequest($"budget-preview{i}@example.org", IPAddress.Parse("192.0.2.1"), scope: "example-staging"));
+            if (!previewPermit.CanSend) throw new InvalidOperationException("Synthetic budget preview failed.");
+        }
         Console.WriteLine($"Dashboard (synthetic data): {address}/spamshield");
         await app.WaitForShutdownAsync();
         return;
@@ -626,7 +629,7 @@ try
     string budgetWarning = BudgetPage(sampleHour);
     if (!budgetWarning.Contains("Approaching ordinary limit", StringComparison.Ordinal) ||
         !budgetWarning.Contains("7 / 8", StringComparison.Ordinal) ||
-        !budgetWarning.Contains("1 ordinary permits left at last check", StringComparison.Ordinal) ||
+        !budgetWarning.Contains("Ordinary permits left at last check: 1", StringComparison.Ordinal) ||
         budgetWarning.Contains("All schools/sites", StringComparison.Ordinal) ||
         budgetWarning.Contains("other-scope", StringComparison.Ordinal) ||
         budgetWarning.Contains("budget0@example.org", StringComparison.Ordinal))
