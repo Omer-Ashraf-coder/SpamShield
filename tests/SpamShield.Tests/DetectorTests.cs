@@ -137,6 +137,8 @@ public sealed class DetectorTests
     [InlineData("+1 (202) 555-0123")]
     [InlineData("+12025550199")]
     [InlineData("+1 202 555 0123 extension 5")]
+    [InlineData("+1 202 555 0123 (mobile) ext 5")]
+    [InlineData("+1 202 555 0123 ext 5 (home)")]
     [InlineData("+1 202 555 0123 (mobile)")]
     public void NonPersonalNanpNumbersAreRejected(string phone)
     {
@@ -164,6 +166,10 @@ public sealed class DetectorTests
     [InlineData("123 extension 5")]
     [InlineData("212-234-5678 extension 123456789")]
     [InlineData("212-234-5678 (arbitrary text)")]
+    [InlineData("212-234-5678 (arbitrary text) ext 5")]
+    [InlineData("212-234-5678 (home) (mobile)")]
+    [InlineData("212-234-5678 ext 2 (home) ext 5")]
+    [InlineData("123 (mobile) ext 5")]
     [InlineData("+1 202 234 567")]
     [InlineData("+0000000000")]
     [InlineData("+1 2021234567")]
@@ -175,10 +181,9 @@ public sealed class DetectorTests
     }
 
     [Theory]
-    [InlineData("020 7946 0958", ReasonCode.UnrecognizedNationalFormat)]
-    [InlineData("0412 345 678", ReasonCode.UnrecognizedNationalFormat)]
-    [InlineData("2021234567", ReasonCode.UnrecognizedNationalFormat)]
     [InlineData("2222222222", ReasonCode.ImplausibleNumberPattern)]
+    [InlineData("1111111", ReasonCode.ImplausibleNumberPattern)]
+    [InlineData("333333333", ReasonCode.ImplausibleNumberPattern)]
     [InlineData("9112345678", ReasonCode.ImplausibleNumberPattern)]
     [InlineData("9825551234", ReasonCode.PossibleNanp555Exchange)]
     [InlineData("2025550100", ReasonCode.PossibleNanp555Exchange)]
@@ -192,14 +197,36 @@ public sealed class DetectorTests
         Assert.DoesNotContain(result.Findings, f => f.Code == ReasonCode.UncertainPhoneFormat);
     }
 
-    [Fact]
-    public void DistinctPhoneReasonsRetainSingleDefaultScoreContribution()
+    [Theory]
+    [InlineData("020 7946 0958")]
+    [InlineData("0412 345 678")]
+    [InlineData("030 123456")]
+    [InlineData("090-1234-5678")]
+    [InlineData("2021234567")]
+    public void UnknownNationalNumberingRegionIsInformationalUnlessNanpIsConfigured(string phone)
     {
-        var result = Detector().Analyze(new RegistrationContext("u@example.org", "+12025558000", "020 7946 0958"));
+        var context = new RegistrationContext("u@example.org", phone);
+        var result = Detector().Analyze(context);
+        Assert.Equal(SpamDecision.Allow, result.Decision);
+        Assert.Equal(0, result.RiskScore);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat && f.Score == 0 && !f.HardReject);
+
+        var knownRegion = Detector(new ShieldOptions { Mode = ShieldMode.Enforce, AssumeNanpForNationalPhone = true });
+        var reviewed = knownRegion.Analyze(context);
+        Assert.Equal(SpamDecision.Review, reviewed.Decision);
+        Assert.Contains(reviewed.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat && f.Score == 35);
+    }
+
+    [Theory]
+    [InlineData("+12025558000", "020 7946 0958")]
+    [InlineData("020 7946 0958", "+12025558000")]
+    public void DistinctPhoneReasonsRetainSingleDefaultScoreContribution(string phone, string cell)
+    {
+        var result = Detector().Analyze(new RegistrationContext("u@example.org", phone, cell));
         Assert.Equal(SpamDecision.Review, result.Decision);
         Assert.Equal(35, result.RiskScore);
-        Assert.Contains(result.Findings, f => f.Code == ReasonCode.Nanp555Exchange);
-        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.Nanp555Exchange && f.Score == 35);
+        Assert.Contains(result.Findings, f => f.Code == ReasonCode.UnrecognizedNationalFormat && f.Score == 0);
         Assert.Equal(17, (int)ReasonCode.UncertainPhoneFormat);
         Assert.Equal(18, (int)ReasonCode.Nanp555Exchange);
     }
@@ -225,6 +252,8 @@ public sealed class DetectorTests
     [InlineData("212-234-5678, ext. 5")]
     [InlineData("(212) 234-5678 (mobile)")]
     [InlineData("212-234-5678 extension 5 (work)")]
+    [InlineData("212-234-5678 (mobile) ext 5")]
+    [InlineData("212-234-5678 (cell phone), ext. 12")]
     [InlineData("212/234/5678")]
     [InlineData("00442079460958")]
     public void RecognizablePhonePresentationIsNotRejected(string phone)

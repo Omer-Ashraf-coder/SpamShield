@@ -74,23 +74,26 @@ public sealed class SpamDetector
     public int DefaultReviewThreshold => _reviewThreshold;
 
     /// <summary>Describe an editable rule's host baseline without evaluating a registration.
-    /// Phone uncertainty points follow the active review threshold and share one maximum contribution.</summary>
+    /// Scored phone uncertainty follows the active review threshold; all phone uncertainty shares one maximum contribution.</summary>
     public RuleOverride GetDefaultRule(ReasonCode reason, DetectorPolicy? policy = null)
         => new RuleOverride(reason,
             reason == ReasonCode.DisposableEmailDomain && _rejectDisposable ? RuleAction.Block : RuleAction.Score,
-            IsUncertainPhone(reason) ? policy?.ReviewThreshold ?? _reviewThreshold : DefaultPoints(reason));
+            DefaultPoints(reason, policy?.ReviewThreshold));
 
     private static bool IsUncertainPhone(ReasonCode reason) => reason is ReasonCode.Nanp555Exchange
         or ReasonCode.PossibleNanp555Exchange or ReasonCode.UnrecognizedNationalFormat or ReasonCode.ImplausibleNumberPattern;
 
-    private int DefaultPoints(ReasonCode reason) => reason switch
+    private int DefaultPoints(ReasonCode reason, int? reviewThreshold = null) => reason switch
     {
         ReasonCode.DisposableEmailDomain => 65,
         ReasonCode.RecentlyRegisteredDomain => 20,
         ReasonCode.RegistrationVelocity => 40,
         ReasonCode.UnusualEmailSyntax or ReasonCode.RelatedWatchedDomain or ReasonCode.WatchedIpAddress
             or ReasonCode.DomainExplicitlyRejectsMail or ReasonCode.DomainNotFound or ReasonCode.DomainHasNoMailRoute => 35,
-        _ when IsUncertainPhone(reason) => _reviewThreshold,
+        // Without a trusted numbering region, an unfamiliar national format says
+        // nothing about fraud. Other suspicious patterns still count normally.
+        ReasonCode.UnrecognizedNationalFormat when !_assumeNanp => 0,
+        _ when IsUncertainPhone(reason) => reviewThreshold ?? _reviewThreshold,
         _ => throw new ArgumentOutOfRangeException(nameof(reason))
     };
 
@@ -210,10 +213,8 @@ public sealed class SpamDetector
             findings.Add(new Finding(ReasonCode.RequiredPhoneMissing, 100, true));
         if (phone == PhoneStatus.Invalid || cell == PhoneStatus.Invalid)
             findings.Add(new Finding(ReasonCode.InvalidPhoneFormat, 100, true));
-        // The former broad uncertainty reason added the review threshold once, even
-        // when both contact fields were uncertain. Preserve the default risk score
-        // while emitting every distinct reason for future filtering and policy work.
-        bool countedUncertainPhone = false;
+        // Record each distinct reason. Finalization allocates the highest eligible
+        // phone score, even if the first field is only informational.
         foreach (var phoneStatus in new[] { phone, cell }.Distinct())
         {
             ReasonCode? code = phoneStatus switch
@@ -225,10 +226,7 @@ public sealed class SpamDetector
                 _ => null
             };
             if (code.HasValue)
-            {
-                findings.Add(new Finding(code.Value, countedUncertainPhone ? 0 : DefaultPoints(code.Value)));
-                countedUncertainPhone = true;
-            }
+                findings.Add(new Finding(code.Value, DefaultPoints(code.Value)));
         }
         if (phone == PhoneStatus.NonPersonalNanp || cell == PhoneStatus.NonPersonalNanp)
             findings.Add(new Finding(ReasonCode.NonPersonalNanpNumber, 90, true));
@@ -284,16 +282,17 @@ public sealed class SpamDetector
     {
         int threshold = revision?.Policy.ReviewThreshold ?? _reviewThreshold;
         bool forcedReview = false;
-        if (revision != null && (revision.Policy.Overrides.Count != 0 || revision.Policy.ReviewThreshold.HasValue))
+        if (findings.Any(f => IsUncertainPhone(f.Code)) ||
+            (revision != null && (revision.Policy.Overrides.Count != 0 || revision.Policy.ReviewThreshold.HasValue)))
         {
             var effective = new List<Finding>();
             int bestPhoneScore = -1, bestPhoneIndex = -1;
             foreach (var finding in findings)
             {
                 bool uncertainPhone = IsUncertainPhone(finding.Code);
-                int points = uncertainPhone ? threshold : finding.Score;
+                int points = uncertainPhone ? DefaultPoints(finding.Code, threshold) : finding.Score;
                 bool hard = finding.HardReject;
-                if (revision.Policy.Overrides.TryGetValue(finding.Code, out var rule))
+                if (revision != null && revision.Policy.Overrides.TryGetValue(finding.Code, out var rule))
                 {
                     if (rule.Action == RuleAction.Disabled) continue;
                     points = rule.Score;
