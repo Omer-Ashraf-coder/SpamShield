@@ -14,5 +14,6 @@
     <None Include="../../src/SpamShield.SqlServer/registration-reporting-roles.sql" Link="registration-reporting-roles.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../src/SpamShield.SqlServer/detector-policy-schema.sql" Link="detector-policy-schema.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../src/SpamShield.SqlServer/schema.sql" Link="schema.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/SpamShield.SqlServer/verification-storage-roles.sql" Link="verification-storage-roles.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

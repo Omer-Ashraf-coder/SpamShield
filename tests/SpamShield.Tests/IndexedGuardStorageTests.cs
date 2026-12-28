@@ -196,10 +196,33 @@ public sealed class IndexedGuardStorageTests
         Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
         Assert.Equal(VerificationDecision.StoreUnavailable,
             f.Worker(key: RandomNumberGenerator.GetBytes(32)).Guard.TryAcquire(Request()).Decision);
-        f.Db.Now = f.Db.Now.AddSeconds(-1);
+        f.Db.Now = f.Db.Now.AddSeconds(-2);
         Assert.Equal(VerificationDecision.StoreUnavailable, f.Worker().Guard.TryAcquire(Request()).Decision);
-        f.Db.Now = f.Db.Now.AddSeconds(1);
+        f.Db.Now = f.Db.Now.AddSeconds(2);
         Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
+    }
+
+    [Fact]
+    public void IndexedClockClampPreservesQuotaAndFailsClosedBeyondTolerance()
+    {
+        var f = new Fixture();
+        var diagnostics = new List<StorageDiagnostic>();
+        var options = new VerificationGuardOptions
+        {
+            IpQuota = new(1, TimeSpan.FromMinutes(5)), OnStorageFailure = diagnostics.Add
+        };
+        Assert.True(f.Worker(options).Guard.TryAcquire(Request()).CanSend);
+        var original = f.Db.Now;
+        f.Db.Now = original.AddSeconds(-1);
+        Assert.Equal(VerificationDecision.RateLimited, f.Worker(options).Guard.TryAcquire(Request(1)).Decision);
+        Assert.Empty(diagnostics);
+        var header = f.Db.Header.ToArray();
+        f.Db.Now = original.AddSeconds(-2);
+        Assert.Equal(VerificationDecision.StoreUnavailable, f.Worker(options).Guard.TryAcquire(Request(1)).Decision);
+        Assert.Equal(StorageFailureKind.DatabaseClockRegression, Assert.Single(diagnostics).Kind);
+        Assert.Equal(header, f.Db.Header);
+        f.Db.Now = original.AddMinutes(5);
+        Assert.True(f.Worker(options).Guard.TryAcquire(Request(1)).CanSend);
     }
 
     [Fact]
