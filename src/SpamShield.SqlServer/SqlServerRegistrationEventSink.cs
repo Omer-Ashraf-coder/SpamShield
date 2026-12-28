@@ -5,7 +5,7 @@ using SpamShield.Events;
 namespace SpamShield.SqlServer;
 
 /// <summary>Separate reporting store. Never use record success/failure as an admission decision.</summary>
-public sealed class SqlServerRegistrationEventSink : IRegistrationEventSink
+public sealed class SqlServerRegistrationEventSink : IRegistrationEventBatchSink
 {
     private readonly Func<DbConnection> _connections;
     private readonly string _deployment;
@@ -22,13 +22,28 @@ public sealed class SqlServerRegistrationEventSink : IRegistrationEventSink
         _timeout = commandTimeoutSeconds;
     }
 
-    public async Task RecordAsync(RegistrationEvent entry, CancellationToken cancellationToken = default)
+    public Task RecordAsync(RegistrationEvent entry, CancellationToken cancellationToken = default) =>
+        RecordBatchAsync(new[] { entry }, cancellationToken);
+
+    public async Task RecordBatchAsync(IReadOnlyList<RegistrationEvent> entries, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(entries);
+        if (entries.Count < 1 || entries.Count > 64) throw new ArgumentOutOfRangeException(nameof(entries));
+        var batch = new RegistrationEvent[entries.Count];
+        for (int i = 0; i < batch.Length; i++)
+            batch[i] = entries[i] ?? throw new ArgumentException("Missing registration event.", nameof(entries));
         using var connection = _connections() ?? throw new InvalidOperationException("Missing reporting connection.");
         if (connection.State != ConnectionState.Closed) throw new InvalidOperationException("Use fresh closed connections.");
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        foreach (var entry in batch)
+            await RecordInTransactionAsync(connection, tx, entry, cancellationToken).ConfigureAwait(false);
+        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RecordInTransactionAsync(DbConnection connection, DbTransaction tx, RegistrationEvent entry,
+        CancellationToken cancellationToken)
+    {
         using (var insert = Command(connection, tx, entry, @"
 -- Keep receipts for at least this acceptance window to avoid counting old retries after retention.
 IF @time < DATEADD(day,-30,SYSUTCDATETIME()) OR @time > DATEADD(minute,5,SYSUTCDATETIME())
@@ -67,11 +82,7 @@ END;"))
             Add(insert, "@detail", DbType.Boolean, entry.HasDetail);
             object? status = await insert.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             if (status is not int added || (added != 0 && added != 1)) throw new InvalidDataException("Unexpected reporting insert status.");
-            if (added == 0)
-            {
-                await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
-                return;
-            }
+            if (added == 0) return;
         }
         using (var hourly = Command(connection, tx, entry, @"
 UPDATE dbo.SpamShieldRegistrationHourly WITH (UPDLOCK,HOLDLOCK) SET AttemptCount=AttemptCount+@count
@@ -98,7 +109,6 @@ IF @@ROWCOUNT=0
             Add(reason, "@hard", DbType.Boolean, finding.HardReject);
             await reason.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private DbCommand Command(DbConnection connection, DbTransaction tx, RegistrationEvent entry, string sql)
