@@ -6,7 +6,7 @@ Local, explainable registration-abuse detection for .NET applications. No mandat
 
 ## Quick start
 
-Build the preview from source or use an approved private package feed. See [installation and integration](docs/integration.md).
+Build the preview from source for development or use the exact verified CI package set for an approved staging pilot. See the [release checklist](docs/release-checklist.md) and [installation and integration](docs/integration.md).
 
 ```csharp
 using SpamShield;

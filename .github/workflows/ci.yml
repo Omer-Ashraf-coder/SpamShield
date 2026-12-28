@@ -118,6 +118,7 @@ jobs:
           image_id="$(docker image inspect --format '{{.Id}}' "$image")"
           if [[ "$image_id" != "$expected_id" ]]; then
             echo "SQL image identity changed; review the upstream image before updating the pin."
+            printf 'Expected %s; received %s\n' "$expected_id" "$image_id"
             exit 1
           fi
           docker image inspect --format '{{json .RepoDigests}}' "$image"

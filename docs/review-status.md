@@ -119,3 +119,20 @@ See [release checklist](release-checklist.md). Previous local test results apply
 - Policy refresh rejects an immutable revision mutation or regression. Failed or uncertain storage operations retain the last known revision for diagnostics; `TryGetCurrent` allows the host to pause verification/activation until the authoritative state is confirmed.
 - R3 export and audit: POST plus antiforgery; accurate masked/full/none/unknown disclosure metadata. No cross-site GET downloads.
 - R3 cleanup: optional per-deployment successful-run marker, settings match and live backlog. Scheduling and external alerting are host responsibilities.
+
+## 0.15.0-preview.1 pilot candidate: independent-review follow-up
+
+This is a developer follow-up to the 0.14.0-preview.1 reviews, not a new independent security audit. Prior independent assessments reached conditional staging readiness, not production enforcement.
+
+| Review area | Current follow-up and remaining evidence |
+| --- | --- |
+| Reporting deadlock (R2-1) | PR 17 introduces fixed key ordering and bounded retry of a confirmed pre-commit deadlock. A reported real SQL run on main commit d6dba1f verified two writers, 256 distinct receipts, exact replay totals and exactly-once totals after an actual deadlock retry. New candidate CI must still pass; reporting is not a guaranteed lossless audit system. |
+| SQL enforcement scalability | The reported PR 17 disposable probe used 3,600 of 4,000 configured permits, 200 calls per phase and 8 workers. Snapshot admission was 32.0 ops/s (p95 251.867 ms); indexed admission 138.2 ops/s (p95 37.511 ms); both had zero unavailable results. Challenge redemption still used snapshots. This is one bounded CI probe, not sustained host capacity or a storage redesign. Indexed guard remains experimental; measure the real host and choose safe limits. |
+| International contacts, parser safeguards | PR 18 reduces false positives for unfamiliar phone formats and adds opt-in SMTPUTF8 handling and DNS bounds/question-type tests. Host region, delivery support and a legitimate-contact corpus remain staging concerns. |
+| Shared budgets and Turnstile | PR 19 improves per-source protection and capacity visibility; reserves and alerts require host configuration and trusted continuations. Distributed exhaustion is still possible. Detector Monitor does not disable independent verification limits. |
+| Policy, export and retention | PR 20 adds Monitor warnings, mode permission, policy freshness gate, CSRF-safe export and disclosure/cleanup evidence. The reference dashboard is sample code; production authorization, audit durability, scheduler, alerting and policy rollback procedures belong to the host. |
+| Release and CI | PR 21 preserves the verified package bytes, checks exact package set, SHA-256 and run provenance, upgrades Action pins, checks the SQL image config identity and schedules advisory scans. New CI and artifact download verification are pending until run on the merged candidate. No automatic distribution. |
+
+Still open or deliberately deferred: durable host review, dispatch and activation; actual SendGrid/Turnstile and proxy behavior; sustained SQL and host-specific latency targets; real backup/restore rehearsal; application-level quotas and alerts; shared storage and key management; CIDR watchlist support, deployment-ID validator alignment, and domain lookup pressure controls. No change to target frameworks is required merely because a supported .NET 10 host references a compatible net6.0 library. The library target framework does not determine the host's runtime support.
+
+Next, have the independent reviewer examine the changed code and tests against the prior baseline and the actual candidate CI output. Review stored format, SQL, authentication and policy changes with wider context when they are relevant. Do not treat a static review, synthetic test, green CI or artifact checksum alone as a production security sign-off. Authorize a controlled host staging pilot separately.

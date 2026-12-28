@@ -1,6 +1,6 @@
 # Upgrade to 0.15.0-preview.1
 
-This is a review and staging preview. It includes changes made since the earlier 0.13 preview builds. PR 16 changes package and release tooling, not the verification storage format. Earlier builds used the same 0.13 package version even while their code and storage policies changed, so version alone is not enough to establish database compatibility.
+This is a review and controlled pilot staging preview, not production approval. The 0.15 preview includes the reporting, contact detection, abuse-limit and dashboard safety follow-ups to 0.14.0-preview.1. The final release-tooling change advances the seven matching package versions and their internal project lock ranges; it adds no runtime feature or new storage format. Earlier preview commits shared versions even while code and storage policies changed, so a version alone does not establish database compatibility. Use the exact reviewed CI artifacts and commit described in the [release checklist](release-checklist.md).
 
 ## If you are new to SpamShield
 

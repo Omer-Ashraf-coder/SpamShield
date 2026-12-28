@@ -187,6 +187,8 @@ def main():
     args = parser.parse_args()
     version = ET.parse(ROOT / "Directory.Build.props").findtext("./PropertyGroup/SpamShieldVersion")
     require(version and "-preview." in version, "Expected a preview version in Directory.Build.props")
+    if args.record_artifacts or args.verify_artifacts:
+        check_artifact_files(args.directory, version, recorded=args.verify_artifacts)
     license_file = license_path()
     require(b"permission is hereby granted" in license_file.read_bytes().lower(),
             "Review the repository license; expected the original MIT notice")
