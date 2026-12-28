@@ -2,6 +2,9 @@
 """Check built preview archives without installing or executing package code."""
 
 import argparse
+import hashlib
+import json
+import re
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -104,22 +107,103 @@ def check_package(path, package_id, version, license_file):
                 check_notice(archive, f"tools/{source.name}", source)
 
 
+CHECKSUMS = "SHA256SUMS"
+PROVENANCE = "BUILD-PROVENANCE.json"
+
+
+def package_names(version):
+    return {f"{name}.{version}.nupkg" for name in PACKAGES}
+
+
+def check_artifact_files(directory, version, *, recorded):
+    expected = package_names(version)
+    if recorded:
+        expected |= {CHECKSUMS, PROVENANCE}
+    actual = {path.name for path in directory.iterdir()}
+    require(actual == expected,
+            f"Unexpected artifact contents; missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}")
+    for name in expected:
+        path = directory / name
+        require(path.is_file() and not path.is_symlink(), f"Expected a regular file: {name}")
+
+
+def artifact_checksums(directory, version):
+    # Derive filenames from the package list, never from untrusted manifest paths.
+    lines = []
+    for name in sorted(package_names(version)):
+        digest = hashlib.sha256()
+        with (directory / name).open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        lines.append(f"{digest.hexdigest()}  {name}\n")
+    return "".join(lines).encode("ascii")
+
+
+def provenance(version, commit, run_id, run_attempt, sdk):
+    require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit),
+            "Expected a full Git commit SHA")
+    for label, value in (("run ID", run_id), ("run attempt", run_attempt)):
+        require(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value),
+                f"Expected a positive numeric {label}")
+    require(isinstance(sdk, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", sdk),
+            "Expected an SDK version")
+    return {"version": version, "commit": commit, "run_id": run_id,
+            "run_attempt": run_attempt, "dotnet_sdk": sdk}
+
+
+def record_artifacts(directory, version, commit, run_id, run_attempt, sdk):
+    record = provenance(version, commit, run_id, run_attempt, sdk)
+    check_artifact_files(directory, version, recorded=False)
+    checksums = artifact_checksums(directory, version)
+    # Do not replace records from a previous run or silently record a mixed directory.
+    with (directory / CHECKSUMS).open("xb") as stream:
+        stream.write(checksums)
+    with (directory / PROVENANCE).open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(record, stream, sort_keys=True, indent=2)
+        stream.write("\n")
+
+
+def verify_artifacts(directory, version, commit, run_id, run_attempt):
+    check_artifact_files(directory, version, recorded=True)
+    record = json.loads((directory / PROVENANCE).read_text(encoding="utf-8"))
+    require(isinstance(record, dict), "Invalid build provenance")
+    expected = provenance(version, commit, run_id, run_attempt, record.get("dotnet_sdk"))
+    require(record == expected, "Build provenance does not match the expected commit, run or version")
+    require((directory / CHECKSUMS).read_bytes() == artifact_checksums(directory, version),
+            "Package checksums differ from the recorded build")
+    print(f"All {len(PACKAGES)} artifact checksums match run {run_id}, attempt {run_attempt}, commit {commit}.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Folder containing the seven freshly built .nupkg files")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--record-artifacts", action="store_true", help="Record checksums and CI provenance after package verification")
+    modes.add_argument("--verify-artifacts", action="store_true", help="Verify recorded checksums and expected CI provenance")
+    parser.add_argument("--commit", help="Full commit SHA from the trusted CI run")
+    parser.add_argument("--run-id", help="CI run ID")
+    parser.add_argument("--run-attempt", help="CI run attempt")
+    parser.add_argument("--sdk", help="SDK version (required when recording)")
     args = parser.parse_args()
     version = ET.parse(ROOT / "Directory.Build.props").findtext("./PropertyGroup/SpamShieldVersion")
     require(version and "-preview." in version, "Expected a preview version in Directory.Build.props")
+    if args.record_artifacts or args.verify_artifacts:
+        check_artifact_files(args.directory, version, recorded=args.verify_artifacts)
     license_file = license_path()
     require(b"permission is hereby granted" in license_file.read_bytes().lower(),
             "Review the repository license; expected the original MIT notice")
-    expected = {f"{name}.{version}.nupkg" for name in PACKAGES}
+    expected = package_names(version)
     actual = {path.name for path in args.directory.glob("*.nupkg")}
     require(actual == expected, f"Expected exactly seven {version} packages; missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}")
     for package_id in PACKAGES:
         check_package(args.directory / f"{package_id}.{version}.nupkg", package_id, version, license_file)
         print(f"PASS {package_id} {version}: metadata, notice, assembly and dependency checks")
     print(f"All {len(PACKAGES)} preview packages verified.")
+    if args.record_artifacts:
+        record_artifacts(args.directory, version, args.commit, args.run_id, args.run_attempt, args.sdk)
+        print("Recorded SHA-256 checksums and CI build provenance.")
+    elif args.verify_artifacts:
+        verify_artifacts(args.directory, version, args.commit, args.run_id, args.run_attempt)
 
 
 if __name__ == "__main__":

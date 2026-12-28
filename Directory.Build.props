@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <SpamShieldVersion>0.14.0-preview.1</SpamShieldVersion>
+    <SpamShieldVersion>0.15.0-preview.1</SpamShieldVersion>
     <LangVersion>10.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

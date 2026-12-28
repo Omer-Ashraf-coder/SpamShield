@@ -15,7 +15,7 @@ Install the adapter from the private local feed, which also contains the matchin
 
 ```sh
 # Configure the approved SpamShield feed and external dependency source first.
-dotnet add package SpamShield.DomainIntelligence --version 0.14.0-preview.1 --no-restore
+dotnet add package SpamShield.DomainIntelligence --version 0.15.0-preview.1 --no-restore
 dotnet restore
 ```
 

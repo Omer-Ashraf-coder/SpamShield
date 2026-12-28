@@ -153,3 +153,13 @@ The ASP.NET Core self-test now checks real synthetic hard rejections, a held rev
 ## 0.14.0-preview.1 review candidate
 
 The maintainer reported a successful Release build, 526 passing unit tests, the synthetic HTTP self-test and bounded load checks at the end of PR 15. These are baseline results, not a new run of the 0.14 candidate. New CI gates check security advisories, fetched Git history, both bundled dataset hashes, all seven archive manifests/notices and isolated packaged consumers. Revalidate the complete candidate on the intended SDK and real SQL CI, and record findings privately. The [release checklist](release-checklist.md) distinguishes repository checks from real staging and production approval.
+
+## 0.15.0-preview.1 pilot candidate verification
+
+In addition to the existing .NET, HTTP, synthetic load and real SQL checks, CI runs:
+
+    python3 -m unittest discover -s scripts -p 'test_*.py'
+
+The offline artifact tests check seven expected filenames, exact SHA-256 generation, detection of tampering and mismatched CI identity, rejection of missing/unexpected files and malformed provenance, no overwrite of recorded metadata, and no interpretation of paths from a checksum file. They use synthetic files, not actual NuGet archives. The package verifier separately checks the real archives and the CI consumer tests exercise those packages. See the [release checklist](release-checklist.md) for validating the downloaded candidate.
+
+The final candidate needs a successful new run of both required jobs before any controlled pilot handoff. A separate weekly dependency audit checks the locked graph even when no PRs are opened.

@@ -13,7 +13,7 @@ dotnet test -c Release --no-build --no-restore
 dotnet run --project examples/AspNetCoreDemo -c Release --no-build --no-restore -- --self-test
 ```
 
-Build and verify all seven packages in a local folder using the [release checklist](release-checklist.md); all modules must use the same preview version. Install only the modules needed by the host. See [installation](integration.md). The core requires .NET Standard 2.1 support; the optional provider and persistence modules require compatible modern .NET. Confirm the host's actual runtime is supported. Never paste production secrets into a sample project.
+For an approved pilot, use the seven exact verified 0.15.0-preview.1 packages from a successful main CI run, following the [release checklist](release-checklist.md). Local builds are for development checks; do not substitute their bytes for the reviewed candidate. All modules must use the same preview version. Install only the modules needed by the host. See [installation](integration.md). The core requires .NET Standard 2.1 support; the optional provider and persistence modules require compatible modern .NET. Confirm the host's actual runtime is supported. Never paste production secrets into a sample project.
 
 ## Integration checklist
 

@@ -8,13 +8,13 @@
       "spamshield.challenges": {
         "type": "Project",
         "dependencies": {
-          "SpamShield.VerificationGuard": "[0.14.0-preview.1, )"
+          "SpamShield.VerificationGuard": "[0.15.0-preview.1, )"
         }
       },
       "spamshield.verificationguard": {
         "type": "Project",
         "dependencies": {
-          "SpamShield": "[0.14.0-preview.1, )"
+          "SpamShield": "[0.15.0-preview.1, )"
         }
       }
     }
