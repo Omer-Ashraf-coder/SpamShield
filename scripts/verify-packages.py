@@ -70,7 +70,7 @@ def check_package(path, package_id, version, license_file):
                 and license_element.text == expected_license, "Incorrect license expression")
         require(metadata.findtext("readme") == "README.md" and bool(package_text(archive, "README.md").strip()),
                 "Missing package README")
-        check_notice(archive, "licenses/SpamShield-LICENSE.txt", license_file)
+        check_notice(archive, f"licenses/{license_file.name}", license_file)
         check_notice(archive, "licenses/THIRD-PARTY-NOTICES.md", ROOT / "THIRD-PARTY-NOTICES.md")
         require(f"lib/{framework}/{package_id}.dll" in names, "Missing target assembly")
 

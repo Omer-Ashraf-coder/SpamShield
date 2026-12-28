@@ -13,7 +13,7 @@
     <SpamShieldLicensePath Condition="'$(SpamShieldLicensePath)' == '' And Exists('$(MSBuildThisFileDirectory)../LICENSE.txt')">$(MSBuildThisFileDirectory)../LICENSE.txt</SpamShieldLicensePath>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="$(SpamShieldLicensePath)" Pack="true" PackagePath="licenses/SpamShield-LICENSE.txt" Condition="'$(SpamShieldLicensePath)' != ''" />
+    <None Include="$(SpamShieldLicensePath)" Pack="true" PackagePath="licenses/" Condition="'$(SpamShieldLicensePath)' != ''" />
     <None Include="$(MSBuildThisFileDirectory)../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="licenses/" />
   </ItemGroup>
 </Project>
