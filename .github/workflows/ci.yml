@@ -5,6 +5,19 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sql_capacity:
+        description: 'SQL test permit capacity (100-8000; use small increments)'
+        type: number
+        default: 128
+      sql_operations:
+        description: 'SQL measured operations per phase (16-2000)'
+        type: number
+        default: 64
+      sql_workers:
+        description: 'SQL concurrent workers (2-16)'
+        type: number
+        default: 4
 
 permissions:
   contents: read
@@ -59,7 +72,8 @@ jobs:
         run: bash scripts/verify-package-consumers.sh
   sqlserver-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Larger disposable probes are opt-in; ordinary PRs keep the original deadline.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 60 || 15 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,7 +93,14 @@ jobs:
             -e MSSQL_SA_PASSWORD="$password" -p 127.0.0.1:1433:1433 \
             mcr.microsoft.com/mssql/server:2022-latest
       - name: Run actual SQL Server integration checks
-        run: dotnet run --project tests/SpamShield.SqlServer.Integration -c Release --no-restore
+        shell: bash
+        env:
+          SQL_PROBE_CAPACITY: ${{ inputs.sql_capacity || 128 }}
+          SQL_PROBE_OPERATIONS: ${{ inputs.sql_operations || 64 }}
+          SQL_PROBE_WORKERS: ${{ inputs.sql_workers || 4 }}
+        run: |
+          dotnet run --project tests/SpamShield.SqlServer.Integration -c Release --no-restore -- \
+            --capacity-probe "$SQL_PROBE_CAPACITY" "$SQL_PROBE_OPERATIONS" "$SQL_PROBE_WORKERS"
       - name: Remove disposable database container
         if: always()
         run: docker rm -f spamshield-ci-sql || true
