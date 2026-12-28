@@ -1,0 +1,25 @@
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: '17 11 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-locked-dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Audit locked solution dependencies, including transitive packages
+        run: dotnet restore --locked-mode --configfile NuGet.Config
+      - name: Audit locked SQL integration dependencies
+        run: dotnet restore tests/SpamShield.SqlServer.Integration --locked-mode --configfile NuGet.Config

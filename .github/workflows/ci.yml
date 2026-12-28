@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -39,7 +39,7 @@ jobs:
             -v "$PWD:/repo:ro" -w /repo \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
             git --log-opts="--all --full-history -m" --redact=100 --no-banner --no-color /repo
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
       - name: Verify bundled dataset integrity
@@ -75,10 +75,10 @@ jobs:
     # Larger disposable probes are opt-in; ordinary PRs keep the original deadline.
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 60 || 15 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
       - name: Restore pinned integration dependencies and audit all NuGet packages
@@ -86,12 +86,23 @@ jobs:
       - name: Start disposable SQL Server
         shell: bash
         run: |
+          # Microsoft Artifact Registry publishes this config digest (the Docker image ID),
+          # not the registry manifest digest. Fail closed if the tag resolves to other content.
+          image="mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04"
+          expected_id="sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff"
+          docker pull --platform linux/amd64 "$image"
+          image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          if [[ "$image_id" != "$expected_id" ]]; then
+            echo "SQL image identity changed; review the upstream image before updating the pin."
+            exit 1
+          fi
+          docker image inspect --format '{{json .RepoDigests}}' "$image"
           password="Aa1!$(openssl rand -hex 24)"
           echo "::add-mask::$password"
           echo "SPAMSHIELD_SQL_TEST_PASSWORD=$password" >> "$GITHUB_ENV"
           docker run -d --name spamshield-ci-sql -e ACCEPT_EULA=Y -e MSSQL_PID=Developer \
             -e MSSQL_SA_PASSWORD="$password" -p 127.0.0.1:1433:1433 \
-            mcr.microsoft.com/mssql/server:2022-latest
+            "$image_id"
       - name: Run actual SQL Server integration checks
         shell: bash
         env:
