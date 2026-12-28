@@ -90,3 +90,8 @@ These changes are not a production-readiness approval.
 - An upgrade guide and release checklist record compatibility, verification-state preservation, remaining host/provider/SQL performance limits and release gates. This is a preview build candidate; it is not a completed independent review, security certification, or production approval.
 
 See [release checklist](release-checklist.md). Previous local test results apply to their exact revisions; the 0.14 package build, restore/audit, history scan and actual SQL checks must be rerun.
+
+## PR 17: SQL reporting reliability and populated-state measurements
+
+- R2-1 / M-08: ordered receipts and findings, combined outcome/reason rollups in deterministic key order, and one bounded retry for a confirmed pre-commit SQL Server deadlock victim. No retry for uncertain commit, cancellation or other failures. Added concurrent two-writer/replay verification and a controlled actual receipt/rollup lock cycle in disposable SQL integration. Residual contention and losses are possible; review real CI output before considering this verified.
+- M-07: the SQL harness now also seeds 90% of a configured permit limit through the actual challenge API, then measures mixed admitted/refused guard calls and valid/invalid redemption, with stored payload sizes and log usage. Larger workloads are optional. No enforcement storage redesign, stored format, package version, policy defaults or schema changes. Performance targets still require authorized host-specific measurements.
