@@ -28,7 +28,7 @@ These source files in the demo are designed to be copied together into a compati
 - `examples/AspNetCoreDemo/DashboardPage.cs`
 - `examples/AspNetCoreDemo/DashboardExport.cs` (separate export permission and audit contract)
 - `examples/AspNetCoreDemo/DashboardChrome.cs` (shared header and navigation)
-- `examples/AspNetCoreDemo/OperationsPage.cs` (optional, when enabling the operations route)
+- `examples/AspNetCoreDemo/OperationsPage.cs` and `examples/AspNetCoreDemo/VerificationBudgetMonitor.cs` (optional, when enabling the operations route)
 - `examples/AspNetCoreDemo/PolicyPage.cs` (optional, when enabling the policy route)
 
 They reference the updated core package, including the read-only reporting query contracts. The host does **not** need to copy its demo server, fake mail sender, or hardcoded test domains.

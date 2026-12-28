@@ -119,7 +119,7 @@ This changes the guard's authenticated policy shape and suppression fingerprint.
 
 ### Reserve some send capacity for trusted registrations
 
-Optional: set `ReservedCapacityPercent = 20` in the host's `VerificationGuardOptions`. The default is 0 (off).
+Recommended starting point for a host with an independently authorized continuation path: set `ReservedCapacityPercent = 20` in the host's `VerificationGuardOptions`. The default remains 0 (off); do not reserve capacity for a path that does not exist.
 
 Example: with the default 4,000-per-24-hour school budget, ordinary registrations stop at 3,200 combined permits. The remaining 800 can be used by registrations the host has independently authorized. The same percentage applies to both short and sustained scope and application quotas, rounded down to whole permits. All registrations count toward the same total. The hard 4,000 limit does not increase; trusted sends still count toward the ordinary cutoff, and earlier limits may deny them.
 
@@ -136,8 +136,19 @@ var permit = guard.TryAcquire(trustedRequest); // or pass it to Challenges.TryIs
 
 All other requests use the existing VerificationRequest constructor. Reserve percentages range from 0 to 90. A small quota may round down to no reserved permits. The reservation is not a guarantee of legitimate-user availability: a distributed attack can still fill ordinary capacity, a compromised trusted flow can fill reserved capacity, and shared school networks may hit source limits. Do not automatically increase spend limits.
 
-Internally, a denied admission with `ReservedCapacityReached` set signals that the ordinary cutoff was reached and that particular shared bucket still had some capacity. It does not promise a trusted request will pass all other checks. Record this as a private aggregate pressure signal and monitor earlier budget thresholds through your own telemetry. Never expose internal counters or exact limits to public callers. No automatic email or dashboard alert is added by this option.
+Internally, a denied admission with `ReservedCapacityReached` set signals that the ordinary cutoff was reached and that particular shared bucket still had some capacity. It does not promise a trusted request will pass all other checks. Record this as a private aggregate pressure signal. The opt-in budget observer below provides earlier warnings. Never expose internal counters or exact limits to public callers.
 
 All supplied guard stores enforce the same shared counter atomically. A custom store must explicitly implement `IReservedCapacityVerificationGuardStore` and enforce every bucket's `AdmissionLimit` on its existing hard-quota counter; quota windows and persisted limits must remain unchanged for each ordinary/trusted request. An incompatible custom store is rejected if the feature is enabled.
 
 For SQL, leaving the option at zero retains the existing policy stamp for this revision's storage shape. Adding or changing the percentage requires the coordinated `TryUpdateGuardLimits` migration, including a backup and stopped/drained older workers. The migration preserves live counters and fences old settings. Do not reset initialized state. See [SQL storage](sqlserver-storage.md).
+
+### Observe shared verification budget pressure
+
+Set `VerificationGuardOptions.OnBudgetObserved` to a small nonblocking, thread-safe callback, before creating the guard or SQL services. It receives a `VerificationBudgetObservation` after the built-in store returns from a completed operation. The in-memory, SQL snapshot and indexed guard paths use the same counters that enforce their limits; observing them does not issue an additional database query, change quota policy stamps or change persisted state.
+
+- Successful reservations publish the four shared scope/application counts, including the new permit. A refusal caused by a shared limit publishes that counter without consuming a permit. Earlier recipient/source/session refusals, storage errors and uncommitted transitions do not publish shared observations. In a multi-worker deployment each observation includes the shared counter at that instant, but this callback only fires for operations on the local worker. External custom stores do not currently emit these observations.
+- The observation contains a trusted scope for scoped counters (null for application-wide counters), dimension, UTC observation time, rolling window, used permits, ordinary cutoff, hard limit and corresponding remaining counts. It contains no recipient, IP, session, fingerprint or permit identifier. It is private telemetry; keep scope labels and application-wide statistics within approved operator boundaries. Do not serialize it to a public response.
+- `IsApproachingLimit` becomes true at 80% of the ordinary cutoff. A count can exceed a newly lowered quota until existing events expire. Remaining values clamp to zero. Counts reflect permits consumed, not emails successfully sent or delivered, including if a later challenge or mail dispatch fails.
+- The optional reference [Operations page](operations.md) shows last observed counts, an early warning, and stale/unknown states. No background polling or email alerts are provided. Counts can become stale even in active deployments, and other limits can still refuse legitimate users; integrate bounded private alerts into the host's own monitoring and rehearse legitimate continuation/recovery paths. Keep edge protection and both hard budgets in place.
+
+The observer is opt-in, best effort and process-local, and callback exceptions are ignored so committed admission results stay unchanged. Do not perform slow or unbounded work in a callback. For a new deployment with no independently authorized continuation, leave the reserve off while still monitoring budget pressure. For an existing SQL deployment, introducing telemetry alone does not require a quota migration; changing the reserve or quota counts does.
