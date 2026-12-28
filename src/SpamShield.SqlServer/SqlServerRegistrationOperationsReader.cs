@@ -107,6 +107,32 @@ CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.SpamShieldRegistrationReasonHourly WHERE
             return new ReportingRetentionStatus(rows.GetInt32(3), rows.GetInt32(4), rows.GetBoolean(0), rows.GetBoolean(1), rows.GetBoolean(2));
         }, cancellationToken).ConfigureAwait(false);
 
+        // Optional upgrade: older installations retain their backlog information
+        // but cannot claim a successful cleanup until the maintenance script is reapplied.
+        var cleanup = await ReadSection(_reader, async (connection, ct) =>
+        {
+            using var command = Command(connection, @"
+SELECT m.LastSuccessfulUtc, CAST(CASE WHEN m.LastSuccessfulUtc IS NOT NULL AND
+ ((@managed=1 AND s.Revision=m.SettingsRevision AND s.DetailRetentionDays=m.DetailRetentionDays
+     AND s.AnalyticsRetentionMonths=m.AnalyticsRetentionMonths)
+  OR (@managed=0 AND s.Revision IS NULL AND m.SettingsRevision IS NULL
+     AND m.DetailRetentionDays=@days AND m.AnalyticsRetentionMonths=@months))
+ THEN 1 ELSE 0 END AS bit)
+FROM (VALUES (1)) AS anchor(i)
+LEFT JOIN dbo.SpamShieldReportingCleanupStatus m ON m.DeploymentId=@deployment
+LEFT JOIN dbo.SpamShieldReportingRetentionSetting s ON s.DeploymentId=@deployment;");
+            Add(command, "@deployment", DbType.AnsiString, _deployment, 64);
+            Add(command, "@managed", DbType.Boolean, _useSavedRetentionSettings);
+            Add(command, "@days", DbType.Int32, _detailDays);
+            Add(command, "@months", DbType.Int32, _analyticsMonths);
+            using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (!await rows.ReadAsync(ct).ConfigureAwait(false))
+                throw new InvalidOperationException("Missing cleanup status result.");
+            DateTimeOffset? last = rows.IsDBNull(0) ? null :
+                new DateTimeOffset(DateTime.SpecifyKind(rows.GetDateTime(0), DateTimeKind.Utc));
+            return new ReportingCleanupStatus(last, rows.GetBoolean(1));
+        }, cancellationToken).ConfigureAwait(false);
+
         var storage = _storageReader == null ? null : await ReadSection(_storageReader, async (connection, ct) =>
         {
             // Restricted to the four reporting tables; this is not a per-school or per-deployment measurement.
@@ -137,7 +163,7 @@ GROUP BY object_id ORDER BY OBJECT_NAME(object_id);");
             ReportingProbeStatus.SchemaMissingOrInaccessible => ReportingConnectionHealth.SchemaUnavailable,
             ReportingProbeStatus.InsufficientWriterPermissions => ReportingConnectionHealth.InsufficientPermissions,
             _ => ReportingConnectionHealth.Unknown
-        }, delivery, activity, retention, storage, _storageReader != null);
+        }, delivery, activity, retention, storage, _storageReader != null, null, null, cleanup);
     }
 
     private async Task<T?> ReadSection<T>(Func<DbConnection> connect, Func<DbConnection, CancellationToken, Task<T>> read,

@@ -46,6 +46,18 @@ public sealed class ReportingRetentionStatus
     }
 }
 
+/// <summary>Last recorded successful bounded cleanup, not proof that every expired row was removed.</summary>
+public sealed class ReportingCleanupStatus
+{
+    public DateTimeOffset? LastSuccessfulUtc { get; }
+    public bool MatchesCurrentSettings { get; }
+    public ReportingCleanupStatus(DateTimeOffset? lastSuccessfulUtc, bool matchesCurrentSettings)
+    {
+        LastSuccessfulUtc = lastSuccessfulUtc?.ToUniversalTime();
+        MatchesCurrentSettings = lastSuccessfulUtc.HasValue && matchesCurrentSettings;
+    }
+}
+
 /// <summary>Approximate database-wide size for one reporting table, including its indexes.</summary>
 public sealed class ReportingTableUsage
 {
@@ -134,6 +146,7 @@ public sealed class RegistrationOperationsSnapshot
     public ReportingDeliveryStatus? Delivery { get; }
     public RegistrationOperationsActivity? Activity { get; }
     public ReportingRetentionStatus? Retention { get; }
+    public ReportingCleanupStatus? Cleanup { get; }
     public IReadOnlyList<ReportingTableUsage>? Storage { get; }
     public bool StorageRequested { get; }
     public long? LocalEvictedDetails { get; }
@@ -143,9 +156,16 @@ public sealed class RegistrationOperationsSnapshot
         ReportingDeliveryStatus? delivery = null, RegistrationOperationsActivity? activity = null,
         ReportingRetentionStatus? retention = null, IEnumerable<ReportingTableUsage>? storage = null,
         bool storageRequested = false, long? localEvictedDetails = null, long? localCaptureFailures = null)
+        : this(checkedAt, connection, delivery, activity, retention, storage, storageRequested,
+            localEvictedDetails, localCaptureFailures, null) { }
+
+    public RegistrationOperationsSnapshot(DateTimeOffset checkedAt, ReportingConnectionHealth connection,
+        ReportingDeliveryStatus? delivery, RegistrationOperationsActivity? activity,
+        ReportingRetentionStatus? retention, IEnumerable<ReportingTableUsage>? storage,
+        bool storageRequested, long? localEvictedDetails, long? localCaptureFailures, ReportingCleanupStatus? cleanup)
     {
         CheckedAt = checkedAt.ToUniversalTime(); Connection = connection; Delivery = delivery;
-        Activity = activity; Retention = retention; StorageRequested = storageRequested;
+        Activity = activity; Retention = retention; StorageRequested = storageRequested; Cleanup = cleanup;
         Storage = storage == null ? null : Array.AsReadOnly(storage.ToArray());
         LocalEvictedDetails = localEvictedDetails; LocalCaptureFailures = localCaptureFailures;
     }
