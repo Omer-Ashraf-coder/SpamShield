@@ -2,14 +2,14 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <PackageId>SpamShield.DomainIntelligence</PackageId>
-    <Version>0.13.0-preview.1</Version>
+    <PackageLicenseExpression>MIT AND MPL-2.0</PackageLicenseExpression>
     <Description>Opt-in, bounded public RDAP and DNS domain intelligence for SpamShield.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../SpamShield/SpamShield.csproj" />
-    <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    <PackageReference Include="System.Text.Json" Version="[10.0.16,11.0.0)" />
     <None Include="README.md" Pack="true" PackagePath="\" />
     <EmbeddedResource Include="Data/public_suffix_list.dat" LogicalName="SpamShield.DomainIntelligence.PublicSuffixList" />
     <Content Include="Data/public_suffix_list.dat;Data/MPL-2.0.txt;Data/README.md" Pack="true" PackagePath="third-party/public-suffix-list/" />

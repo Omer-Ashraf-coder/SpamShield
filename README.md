@@ -2,9 +2,11 @@
 
 Local, explainable registration-abuse detection for .NET applications. No mandatory paid APIs, separate server, or hosted telemetry.
 
-> Preview release, not approved for production enforcement. This is a decision-support tool, not identity verification or a guarantee against spam. Test in staging and monitor mode before enabling rejection. See [release validation](docs/validation.md).
+> **0.14.0-preview.1 release candidate for review and controlled staging.** Not approved for production enforcement. This is a decision-support tool, not identity verification or a guarantee against spam. Test in staging and monitor mode before enabling rejection. See the [release checklist](docs/release-checklist.md) and [upgrade guide](docs/upgrading.md).
 
 ## Quick start
+
+Build the preview from source or use an approved private package feed. See [installation and integration](docs/integration.md).
 
 ```csharp
 using SpamShield;
@@ -106,27 +108,34 @@ The core and guard packages support .NET Standard 2.1 consumers. The SendGrid, c
 Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), then:
 
 ```sh
-dotnet restore
-dotnet test -c Release
+dotnet restore --locked-mode
+dotnet build -c Release --no-restore
+dotnet test -c Release --no-build --no-restore
 dotnet run --project examples/RegistrationDemo -c Release
-dotnet pack src/SpamShield/SpamShield.csproj -c Release -o artifacts
-dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj -c Release -o artifacts
-dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj -c Release -o artifacts
-dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release -o artifacts
-dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release -o artifacts
-dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release -o artifacts
-dotnet pack src/SpamShield.Turnstile/SpamShield.Turnstile.csproj -c Release -o artifacts
+dotnet pack src/SpamShield/SpamShield.csproj -c Release --no-build --no-restore -o artifacts
+dotnet pack src/SpamShield.DomainIntelligence/SpamShield.DomainIntelligence.csproj -c Release --no-build --no-restore -o artifacts
+dotnet pack src/SpamShield.VerificationGuard/SpamShield.VerificationGuard.csproj -c Release --no-build --no-restore -o artifacts
+dotnet pack src/SpamShield.SendGrid/SpamShield.SendGrid.csproj -c Release --no-build --no-restore -o artifacts
+dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release --no-build --no-restore -o artifacts
+dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release --no-build --no-restore -o artifacts
+dotnet pack src/SpamShield.Turnstile/SpamShield.Turnstile.csproj -c Release --no-build --no-restore -o artifacts
 dotnet run --project examples/RegistrationDemo -c Release -- --turnstile
 dotnet run --project examples/RegistrationDemo -c Release -- --verification-challenge
 dotnet run --project examples/RegistrationDemo -c Release -- --sendgrid-feedback
 dotnet run --project examples/RegistrationDemo -c Release -- --verification-guard
+dotnet run --project examples/RegistrationDemo -c Release -- --load-test
+dotnet run --project examples/AspNetCoreDemo -c Release -- --self-test
+python3 scripts/verify-packages.py artifacts
 ```
 
-No package is automatically published.
+Start with a clean artifacts folder. Restore checks the locked dependencies against the configured NuGet vulnerability database. CI also scans Git history for secrets and tests clean package consumers. No package is automatically published.
 
 ## Documentation
 
 - [Installation and integration](docs/integration.md)
+- [Upgrade guide](docs/upgrading.md)
+- [Release checklist](docs/release-checklist.md)
+- [Third-party notices](THIRD-PARTY-NOTICES.md)
 - [Verification guard and delivery feedback](docs/verification-guard.md)
 - [SendGrid event feedback](docs/sendgrid-feedback.md)
 - [Secure verification challenges](docs/verification-challenges.md)

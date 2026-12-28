@@ -12,15 +12,29 @@ permissions:
 jobs:
   build-test-pack:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan Git history for committed secrets
+        # The digest pins the official Gitleaks Linux amd64 image (v8.30.1).
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo:ro" -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            git --log-opts="--all --full-history -m" --redact=100 --no-banner --no-color /repo
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
       - name: Verify bundled dataset integrity
         run: echo '030bd37a917771757663308ded87b6a01e9f1aeba9561e404cc61c31b18b253f  src/SpamShield/Data/disposable_email_blocklist.txt' | sha256sum --check
-      - run: dotnet restore --locked-mode
+      - name: Verify bundled Public Suffix List integrity
+        run: echo '6d5a41890175e65826f2a3532369925067d840e324631eb8b8008dc5f9ffebad  src/SpamShield.DomainIntelligence/Data/public_suffix_list.dat' | sha256sum --check
+      - name: Restore locked dependencies and audit all NuGet packages
+        run: dotnet restore --locked-mode --configfile NuGet.Config
       - run: dotnet build -c Release --no-restore
       - run: dotnet test -c Release --no-build --no-restore
       - run: dotnet pack src/SpamShield/SpamShield.csproj -c Release --no-build --no-restore -o artifacts
@@ -30,6 +44,8 @@ jobs:
       - run: dotnet pack src/SpamShield.Challenges/SpamShield.Challenges.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet pack src/SpamShield.SqlServer/SpamShield.SqlServer.csproj -c Release --no-build --no-restore -o artifacts
       - run: dotnet pack src/SpamShield.Turnstile/SpamShield.Turnstile.csproj -c Release --no-build --no-restore -o artifacts
+      - name: Verify all seven package manifests and bundled notices
+        run: python3 scripts/verify-packages.py artifacts
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --verification-guard
       - run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --sendgrid-feedback
@@ -38,24 +54,21 @@ jobs:
       - name: Run bounded synthetic load checks
         run: dotnet run --project examples/RegistrationDemo -c Release --no-build --no-restore -- --load-test 1000 8
       - run: dotnet run --project examples/AspNetCoreDemo -c Release --no-build --no-restore -- --self-test
-      - name: Verify HTTP integration using built NuGet packages
+      - name: Verify clean consumers using built NuGet packages
         shell: bash
-        run: |
-          consumer="$(mktemp -d)"
-          cp examples/AspNetCoreDemo/*.cs examples/AspNetCoreDemo/AspNetCoreDemo.csproj "$consumer/"
-          cp Directory.Build.props "$consumer/"
-          dotnet restore "$consumer/AspNetCoreDemo.csproj" -p:UsePackedSpamShield=true --source "$PWD/artifacts" --packages "$consumer/nuget"
-          dotnet run --project "$consumer/AspNetCoreDemo.csproj" -p:UsePackedSpamShield=true -c Release --no-restore -- --self-test
+        run: bash scripts/verify-package-consumers.sh
   sqlserver-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Restore pinned integration dependencies
-        run: dotnet restore tests/SpamShield.SqlServer.Integration --locked-mode
+      - name: Restore pinned integration dependencies and audit all NuGet packages
+        run: dotnet restore tests/SpamShield.SqlServer.Integration --locked-mode --configfile NuGet.Config
       - name: Start disposable SQL Server
         shell: bash
         run: |
