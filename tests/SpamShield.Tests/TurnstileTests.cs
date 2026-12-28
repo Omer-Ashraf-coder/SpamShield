@@ -442,6 +442,32 @@ public sealed class TurnstileTests
     }
 
     [Fact]
+    public async Task RejectedTokensFromNoisySourceLeaveRoomForLegitimateTraffic()
+    {
+        var options = Options();
+        options.MaximumAttemptsPerSourcePerMinute = 12;
+        // Simulate provider responses only; no network or real tokens.
+        using var f = new Fixture(async (request, cancellation) =>
+        {
+            var body = await request.Content!.ReadAsStringAsync(cancellation);
+            return body.Contains("response=noisy-", StringComparison.Ordinal)
+                ? Json("{\"success\":false,\"error-codes\":[\"invalid-input-response\"]}") : Json(Good());
+        }, options);
+        var noisy = IPAddress.Parse("192.0.2.1");
+        var other = IPAddress.Parse("192.0.2.2");
+        for (int i = 0; i < 30; i++)
+        {
+            if (i % 10 == 0)
+                Assert.True((await f.Verify($"legitimate-{i}", ip: other)).IsVerified);
+            Assert.Equal(i < 12 ? TurnstileDecision.Rejected : TurnstileDecision.RateLimited,
+                (await f.Verify($"noisy-{i}", ip: noisy)).Decision);
+        }
+        Assert.Equal(15, f.Handler.Count);
+        Assert.True((await f.Verify("legitimate-final", ip: other)).IsVerified);
+        Assert.Equal(16, f.Handler.Count);
+    }
+
+    [Fact]
     public async Task SourceLimitRequiresTrustedIpAndGroupsMappedAndIpv6Addresses()
     {
         var options = Options();
