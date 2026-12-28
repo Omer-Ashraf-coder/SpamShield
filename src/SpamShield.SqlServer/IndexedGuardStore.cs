@@ -108,9 +108,10 @@ internal sealed class IndexedGuardStore : ISqlGuardStore
             return _database.Update(_deployment, (transaction, previous, now) =>
             {
                 var header = ReadHeader(previous);
-                if (header.Time > now || (header.Policy != _policy && header.Policy != previousPolicy) ||
+                if ((header.Policy != _policy && header.Policy != previousPolicy) ||
                     (previous.Length == 0 && (previousPolicy != null || transaction.Counts() != (0, 0, 0, 0))))
-                    throw new InvalidDataException("Indexed guard policy, clock or initialization mismatch.");
+                    throw new InvalidDataException("Indexed guard policy or initialization mismatch.");
+                now = DatabaseClock.Normalize(header.Time, now);
                 transaction.Purge(now);
                 var counts = transaction.Counts();
                 var before = select(transaction);

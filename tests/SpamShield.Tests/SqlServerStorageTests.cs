@@ -77,9 +77,10 @@ public sealed class SqlServerStorageTests
         internal Fixture() => Store.Provision();
         internal SqlServerVerificationServices Worker(string deployment = Deployment,
             byte[]? guardKey = null, byte[]? challengeKey = null, ChallengeOptions? options = null,
-            Func<DateTimeOffset>? workerClock = null, VerificationGuardOptions? guardOptions = null) =>
+            Func<DateTimeOffset>? workerClock = null, VerificationGuardOptions? guardOptions = null,
+            SqlSnapshotAuthenticationKeys? authentication = null) =>
             new(Store, deployment, guardKey ?? GuardKey, challengeKey ?? ChallengeKey,
-                guardOptions ?? GuardOptions, options, workerClock ?? (() => Now));
+                guardOptions ?? GuardOptions, options, workerClock ?? (() => Now), snapshotAuthentication: authentication);
     }
 
     private static VerificationRequest Request(string recipient = Recipient, string scope = Scope) =>
@@ -371,6 +372,93 @@ public sealed class SqlServerStorageTests
         Assert.Equal(VerificationDimension.SourceIp, denied.Dimension);
         f.Now = Start.AddMinutes(5);
         Assert.True(f.Worker().Guard.TryAcquire(Request()).CanSend);
+    }
+
+    [Fact]
+    public void SmallDatabaseClockRegressionKeepsQuotaAndDoesNotResurrectExpiredCode()
+    {
+        var f = new Fixture();
+        var diagnostics = new List<StorageDiagnostic>();
+        f.GuardOptions.IpQuota = new VerificationQuota(1, TimeSpan.FromMinutes(5));
+        f.GuardOptions.OnStorageFailure = diagnostics.Add;
+        var options = new ChallengeOptions { OnStorageFailure = diagnostics.Add };
+        var worker = f.Worker(options: options);
+        var issued = Issue(worker);
+        f.Now = Start.AddSeconds(-1);
+        Assert.Equal(VerificationDecision.RateLimited, worker.Guard.TryAcquire(Request()).Decision);
+        Assert.Empty(diagnostics);
+        var priorGuard = f.Store.Read(Deployment, 1);
+        var priorChallenge = f.Store.Read(Deployment, 2);
+        f.Now = Start.AddSeconds(-2);
+        Assert.Equal(VerificationDecision.StoreUnavailable, worker.Guard.TryAcquire(Request()).Decision);
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable,
+            worker.Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
+        Assert.Equal(priorGuard, f.Store.Read(Deployment, 1));
+        Assert.Equal(priorChallenge, f.Store.Read(Deployment, 2));
+        Assert.Equal(2, diagnostics.Count);
+        Assert.All(diagnostics, d => Assert.Equal(StorageFailureKind.DatabaseClockRegression, d.Kind));
+        f.Now = Start.AddMinutes(5);
+        Assert.Equal(ChallengeVerificationStatus.Expired,
+            worker.Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
+        f.Now = f.Now.AddMilliseconds(-500);
+        Assert.NotEqual(ChallengeVerificationStatus.Verified,
+            worker.Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
+    }
+
+    [Fact]
+    public void SnapshotAuthenticationRotationPreservesLiveQuotasSuppressionAndChallenge()
+    {
+        var f = new Fixture();
+        f.GuardOptions.IpQuota = new VerificationQuota(2, TimeSpan.FromMinutes(5));
+        var legacy = f.Worker();
+        var bounce = Assert.IsType<Guid>(legacy.Guard.TryAcquire(Request("bounce@example.org")).PermitId);
+        var issued = Issue(legacy);
+        Assert.Equal(VerificationFeedbackStatus.Recorded,
+            legacy.Guard.RecordDelivery(bounce, "bounce@example.org", Scope, VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        byte[] first = RandomNumberGenerator.GetBytes(32), second = RandomNumberGenerator.GetBytes(32);
+        var adopt = f.Worker(authentication: new SqlSnapshotAuthenticationKeys(first, allowLegacyIdentityKeys: true));
+        f.Store.FailCommitKind = 2;
+        Assert.Equal((true, false), adopt.TryReauthenticateSnapshots());
+        Assert.Equal(VerificationDecision.StoreUnavailable, legacy.Guard.TryAcquire(Request()).Decision);
+        f.Store.FailCommitKind = null;
+        var firstOnly = f.Worker(authentication: new SqlSnapshotAuthenticationKeys(first));
+        Assert.Equal(ChallengeVerificationStatus.StoreUnavailable,
+            firstOnly.Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
+        Assert.Equal((true, true), adopt.TryReauthenticateSnapshots());
+        // Rotate a truly independent authentication key, without the legacy fallback.
+        var rotate = f.Worker(authentication: new SqlSnapshotAuthenticationKeys(second, previousKey: first));
+        Assert.Equal((true, true), rotate.TryReauthenticateSnapshots());
+        Assert.Equal(VerificationDecision.StoreUnavailable, firstOnly.Guard.TryAcquire(Request()).Decision);
+        var current = f.Worker(authentication: new SqlSnapshotAuthenticationKeys(second));
+        Assert.Equal(VerificationDecision.RecipientSuppressed, current.Guard.TryAcquire(Request("bounce@example.org")).Decision);
+        Assert.Equal(VerificationDecision.RateLimited, current.Guard.TryAcquire(Request("another@example.org")).Decision);
+        Assert.Equal(VerificationFeedbackStatus.Duplicate,
+            current.Guard.RecordDelivery(bounce, "bounce@example.org", Scope, VerificationDeliveryOutcome.PermanentRecipientNotFound));
+        Assert.Equal(ChallengeVerificationStatus.Verified,
+            current.Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
+        Assert.NotEqual(ChallengeVerificationStatus.Verified,
+            current.Challenges.TryVerify(Pending, Scope, Recipient, issued.Id, issued.Code));
+    }
+
+    [Fact]
+    public void SnapshotReauthenticationRejectsBlankRowsAndWrongKeyWithoutMutation()
+    {
+        var f = new Fixture();
+        byte[] first = RandomNumberGenerator.GetBytes(32), second = RandomNumberGenerator.GetBytes(32);
+        var rotation = f.Worker(authentication: new SqlSnapshotAuthenticationKeys(second, previousKey: first));
+        Assert.Equal((false, false), rotation.TryReauthenticateSnapshots());
+        Assert.Empty(f.Store.Read(Deployment, 1));
+        Assert.Empty(f.Store.Read(Deployment, 2));
+        var legacy = f.Worker();
+        Issue(legacy);
+        var guard = f.Store.Read(Deployment, 1);
+        var challenge = f.Store.Read(Deployment, 2);
+        Assert.Equal((false, false), rotation.TryReauthenticateSnapshots());
+        Assert.Equal(guard, f.Store.Read(Deployment, 1));
+        Assert.Equal(challenge, f.Store.Read(Deployment, 2));
+        Assert.Throws<ArgumentException>(() => f.Worker(authentication: new SqlSnapshotAuthenticationKeys(f.GuardKey)));
+        Assert.Throws<ArgumentException>(() => new SqlSnapshotAuthenticationKeys(first, previousKey: first));
+        Assert.Throws<ArgumentException>(() => new SqlSnapshotAuthenticationKeys(second, previousKey: first, allowLegacyIdentityKeys: true));
     }
 
     [Fact]

@@ -13,11 +13,27 @@ public sealed class SqlServerVerificationServices
 {
     private readonly ISqlGuardStore _guardStore;
     private readonly ChallengeStore _challengeStore;
+    private readonly bool _snapshotRotation;
     public SqlServerVerificationServices(Func<DbConnection> connectionFactory, string deploymentId,
         byte[] guardKey, byte[] challengeKey, VerificationGuardOptions? guardOptions = null,
         ChallengeOptions? challengeOptions = null, int commandTimeoutSeconds = 3)
         : this(new SqlServerAtomicSnapshotStore(connectionFactory, commandTimeoutSeconds), deploymentId, guardKey,
             challengeKey, guardOptions, challengeOptions, null) { }
+
+    /// <summary>
+    /// Full snapshot storage with an independent authentication key. For existing state,
+    /// follow the offline reauthentication procedure before resuming traffic.
+    /// This does not rotate recipient fingerprints, policy stamps or verification code keys.
+    /// </summary>
+    public static SqlServerVerificationServices CreateWithSnapshotAuthentication(Func<DbConnection> connectionFactory,
+        string deploymentId, byte[] guardKey, byte[] challengeKey, SqlSnapshotAuthenticationKeys authentication,
+        VerificationGuardOptions? guardOptions = null, ChallengeOptions? challengeOptions = null,
+        int commandTimeoutSeconds = 3)
+    {
+        ArgumentNullException.ThrowIfNull(authentication);
+        return new SqlServerVerificationServices(new SqlServerAtomicSnapshotStore(connectionFactory, commandTimeoutSeconds),
+            deploymentId, guardKey, challengeKey, guardOptions, challengeOptions, null, snapshotAuthentication: authentication);
+    }
 
     /// <summary>
     /// Experimental indexed admission storage. Requires the updated schema and a new,
@@ -35,7 +51,8 @@ public sealed class SqlServerVerificationServices
 
     internal SqlServerVerificationServices(IAtomicSnapshotStore store, string deploymentId,
         byte[] guardKey, byte[] challengeKey, VerificationGuardOptions? guardOptions,
-        ChallengeOptions? challengeOptions, Func<DateTimeOffset>? clock, IIndexedGuardDatabase? indexedGuard = null)
+        ChallengeOptions? challengeOptions, Func<DateTimeOffset>? clock, IIndexedGuardDatabase? indexedGuard = null,
+        SqlSnapshotAuthenticationKeys? snapshotAuthentication = null)
     {
         if (string.IsNullOrEmpty(deploymentId) || deploymentId.Length > 64 ||
             deploymentId.Any(c => c is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or '_' or '-')))
@@ -44,6 +61,12 @@ public sealed class SqlServerVerificationServices
         ValidateKey(challengeKey, nameof(challengeKey));
         if (CryptographicOperations.FixedTimeEquals(guardKey, challengeKey))
             throw new ArgumentException("Guard and challenge keys must be independently generated.", nameof(challengeKey));
+        if (indexedGuard != null && snapshotAuthentication != null)
+            throw new ArgumentException("Independent snapshot authentication is not supported for indexed guard storage.");
+        snapshotAuthentication?.ValidateIndependent(guardKey, challengeKey);
+        _snapshotRotation = snapshotAuthentication?.IsRotation == true;
+        byte[]? Previous(byte[] legacy) => snapshotAuthentication?.AllowLegacyIdentityKeys == true
+            ? legacy : snapshotAuthentication?.Previous;
         // The service constructors copy the keys and the envelopes derive separate authentication keys.
         // Worker time is only a hint to the public service contracts. The shared adapters
         // replace it with time read inside the locked SQL transaction, including issuance.
@@ -54,9 +77,11 @@ public sealed class SqlServerVerificationServices
             56L * capacity.MaxSuppressions + 8L * capacity.MaxEvents;
         if (indexedGuard == null && maxBytes > SqlServerAtomicSnapshotStore.MaxPayloadBytes)
             throw new ArgumentException("Guard capacity exceeds SQL snapshot size budget.", nameof(guardOptions));
-        _guardStore = indexedGuard == null ? new GuardStore(store, deploymentId, guardKey, capacity, guardOptions.OnStorageFailure) :
+        _guardStore = indexedGuard == null ? new GuardStore(store, deploymentId, snapshotAuthentication?.Current ?? guardKey, capacity,
+            guardOptions.OnStorageFailure, Previous(guardKey)) :
             new IndexedGuardStore(indexedGuard, deploymentId, guardKey, capacity, guardOptions.OnStorageFailure);
-        _challengeStore = new ChallengeStore(store, deploymentId, challengeKey, challengeOptions?.OnStorageFailure);
+        _challengeStore = new ChallengeStore(store, deploymentId, snapshotAuthentication?.Current ?? challengeKey,
+            challengeOptions?.OnStorageFailure, Previous(challengeKey));
         Guard = new VerificationGuard(guardOptions, _guardStore, guardKey, clock);
         Challenges = new VerificationChallengeService(Guard, challengeOptions, _challengeStore, challengeKey, clock);
         _guardStore.Configure(Guard);
@@ -69,6 +94,19 @@ public sealed class SqlServerVerificationServices
     /// <summary>Trusted scheduled maintenance, not a public route. Both rows are attempted independently.</summary>
     public (bool GuardPruned, bool ChallengesPruned) PruneExpired() =>
         (_guardStore.Prune(), _challengeStore.Prune());
+
+    /// <summary>
+    /// Reauthenticate both initialized full snapshots using the current authentication key.
+    /// Stop all workers first. The two transactions are independent; retry safely with the
+    /// same keys after a partial failure, then verify with a current-key-only worker.
+    /// Does not initialize missing state, change policy, or reset counters and challenges.
+    /// </summary>
+    public (bool GuardReauthenticated, bool ChallengesReauthenticated) TryReauthenticateSnapshots()
+    {
+        if (!_snapshotRotation || _guardStore is not GuardStore guard)
+            throw new InvalidOperationException("Configure a full snapshot key rotation first.");
+        return (guard.Reauthenticate(), _challengeStore.Reauthenticate());
+    }
 
     /// <summary>
     /// Explicit administrative compare-and-swap of guard quota counts and reserved capacity. Windows, identity rules,
@@ -113,14 +151,14 @@ public sealed class SqlServerVerificationServices
         private string _policy = null!;
         private VerificationQuota _bounceQuota = null!;
 
-        internal GuardStore(IAtomicSnapshotStore store, string deployment, byte[] key, VerificationStoreCapacity capacity, Action<StorageDiagnostic>? diagnostics)
+        internal GuardStore(IAtomicSnapshotStore store, string deployment, byte[] key, VerificationStoreCapacity capacity, Action<StorageDiagnostic>? diagnostics, byte[]? previousKey)
         {
             _store = store;
             _deployment = deployment;
             _capacity = capacity;
             _diagnostics = diagnostics;
             _snapshot = new(deployment, 1, key, () => new InMemoryVerificationGuardStore(_capacity),
-                InMemoryVerificationGuardStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w));
+                InMemoryVerificationGuardStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w), previousKey);
         }
 
         public void Configure(VerificationGuard guard)
@@ -145,7 +183,7 @@ public sealed class SqlServerVerificationServices
                         throw new InvalidDataException("Guard capacity differs from persisted state.");
                     if (policy != _policy && policy != previousPolicy)
                         throw new InvalidDataException("Guard policy mismatch. Explicit migration required.");
-                    state.UseDatabaseClock(now, _bounceQuota);
+                    now = state.UseDatabaseClock(now, _bounceQuota);
                     var result = operation(state, now);
                     return (result, _snapshot.Write(state, _policy));
                 });
@@ -161,6 +199,8 @@ public sealed class SqlServerVerificationServices
             Apply((state, now) => { state.PruneExpired(now); return true; }, false, previousPolicy);
 
         public bool Prune() => Apply((state, now) => { state.PruneExpired(now); return true; }, false);
+
+        internal bool Reauthenticate() => Apply((_, _) => true, false, _policy);
 
         public VerificationAdmission TryReserve(VerificationReservation reservation) =>
             Apply((state, now) => state.TryReserve(new VerificationReservation(reservation.PermitId,
@@ -181,13 +221,13 @@ public sealed class SqlServerVerificationServices
         private readonly Action<StorageDiagnostic>? _diagnostics;
         private string _policy = null!;
 
-        internal ChallengeStore(IAtomicSnapshotStore store, string deployment, byte[] key, Action<StorageDiagnostic>? diagnostics)
+        internal ChallengeStore(IAtomicSnapshotStore store, string deployment, byte[] key, Action<StorageDiagnostic>? diagnostics, byte[]? previousKey)
         {
             _store = store;
             _deployment = deployment;
             _diagnostics = diagnostics;
             _snapshot = new(deployment, 2, key, () => new InMemoryVerificationChallengeStore(),
-                InMemoryVerificationChallengeStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w));
+                InMemoryVerificationChallengeStore.ReadSnapshot, (s, w) => s.WriteSnapshot(w), previousKey);
         }
 
         internal void Configure(VerificationChallengeService service) => _policy = service.PolicyStamp();
@@ -202,7 +242,7 @@ public sealed class SqlServerVerificationServices
                     var (policy, state) = _snapshot.Read(previous, _policy, previousPolicy == null);
                     if (policy != _policy && policy != previousPolicy)
                         throw new InvalidDataException("Challenge policy mismatch. Explicit migration required.");
-                    state.UseDatabaseClock(now);
+                    now = state.UseDatabaseClock(now);
                     var result = operation(state, now);
                     return (result, _snapshot.Write(state, _policy));
                 });
@@ -218,6 +258,8 @@ public sealed class SqlServerVerificationServices
             Apply((state, now) => { state.PruneExpired(now); return true; }, false, previousPolicy);
 
         internal bool Prune() => Apply((state, now) => { state.PruneExpired(now); return true; }, false);
+
+        internal bool Reauthenticate() => Apply((_, _) => true, false, _policy);
 
         private static ChallengeReservation AtDatabaseTime(ChallengeReservation reservation, DateTimeOffset now) =>
             new ChallengeReservation(reservation.ChallengeId, reservation.FlowFingerprint, reservation.BindingFingerprint,

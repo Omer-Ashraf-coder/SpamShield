@@ -57,10 +57,39 @@ VALUES ('test-snapshot',1,0x),('test-snapshot',2,0x),('test-indexed',1,0x),('tes
        ('test-seal-snapshot',1,0x),('test-seal-snapshot',2,0x),
        ('test-seal-indexed',1,0x),('test-seal-indexed',2,0x),
        ('test-reserve-snapshot',1,0x),('test-reserve-snapshot',2,0x),
-       ('test-reserve-indexed',1,0x),('test-reserve-indexed',2,0x);";
+       ('test-reserve-indexed',1,0x),('test-reserve-indexed',2,0x),
+       ('test-key-rotation',1,0x),('test-key-rotation',2,0x);";
         await rows.ExecuteNonQueryAsync();
     }
 
+    // Both role scripts and installation replay must be compatible with the disposable schema.
+    var verificationRoles = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "verification-storage-roles.sql"));
+    await Execute(verificationRoles);
+    await Execute(verificationRoles);
+    await Execute(@"CREATE USER [VerificationRuntimeProbe] WITHOUT LOGIN;
+ALTER ROLE [SpamShieldVerificationRuntime] ADD MEMBER [VerificationRuntimeProbe];
+EXECUTE AS USER = 'VerificationRuntimeProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','SELECT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','UPDATE'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','INSERT'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldState','OBJECT','DELETE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldStateSeal','OBJECT','INSERT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldStateSeal','OBJECT','SELECT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldStateSeal','OBJECT','UPDATE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldStateSeal','OBJECT','DELETE'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldGuardRecord','OBJECT','SELECT'),0) <> 0
+ OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','ALTER'),0) <> 0
+    THROW 50044, 'Snapshot runtime permissions incorrect.', 1;
+REVERT;
+ALTER ROLE [SpamShieldIndexedGuardRuntime] ADD MEMBER [VerificationRuntimeProbe];
+EXECUTE AS USER = 'VerificationRuntimeProbe';
+IF ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldGuardRecord','OBJECT','SELECT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldGuardRecord','OBJECT','INSERT'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldGuardRecord','OBJECT','UPDATE'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldGuardRecord','OBJECT','DELETE'),0) <> 1
+ OR ISNULL(HAS_PERMS_BY_NAME('dbo.SpamShieldGuardRecord','OBJECT','ALTER'),0) <> 0
+    THROW 50044, 'Indexed runtime permissions incorrect.', 1;
+REVERT;");
     // Policy schema is separate and must be installed explicitly. No runtime DDL or customer data.
     var policySchema = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "detector-policy-schema.sql"));
     await Execute(policySchema);
@@ -472,6 +501,46 @@ REVERT;");
     Require(managed is { DetailDays: 60, Version: 2, AnalyticsMonths: 0 }, "Managed settings were not persisted.");
     Require(await managedStore.TrySaveAsync(1, 30, true, "admin") == null, "Stale retention revision was accepted.");
     Require(await managedStore.TrySaveAsync(2, 30, false, "admin") == null, "Unconfirmed shortening was accepted.");
+    // An unrelated reporting reader can take a public lock with the same name,
+    // but cannot enter the dedicated retention lock namespace.
+    await Execute(@"EXECUTE AS USER = 'SpamShieldReaderProbe';
+DECLARE @protected int = -999;
+BEGIN TRY
+    EXEC @protected=sys.sp_getapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+        @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=0, @DbPrincipal='SpamShieldReportingRetentionLock';
+END TRY
+BEGIN CATCH
+    SET @protected=-999;
+END CATCH;
+IF @protected>=0
+BEGIN
+    EXEC sys.sp_releaseapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+        @LockOwner='Session', @DbPrincipal='SpamShieldReportingRetentionLock';
+    REVERT;
+    THROW 50035, 'Ordinary reader obtained the protected retention lock.', 1;
+END;
+REVERT;");
+    using (var publicConnection = Connect())
+    {
+        await publicConnection.OpenAsync();
+        using var publicHold = publicConnection.CreateCommand();
+        publicHold.CommandText = @"DECLARE @r int;
+EXEC @r=sys.sp_getapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+    @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=0, @DbPrincipal='public';
+IF @r<0 THROW 50035, 'Could not obtain public test lock.', 1;";
+        await publicHold.ExecuteNonQueryAsync();
+        try
+        {
+            Require((await managedStore.TrySaveAsync(2, 60, false, "admin")) is { Version: 2 },
+                "A public lock interfered with the protected namespace.");
+        }
+        finally
+        {
+            publicHold.CommandText = @"EXEC sys.sp_releaseapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
+    @LockOwner='Session', @DbPrincipal='public';";
+            await publicHold.ExecuteNonQueryAsync();
+        }
+    }
     // A separate cleanup session holding the deployment lock must prevent a
     // settings save until it finishes. This makes the ordering test deterministic.
     using (var lockConnection = Connect())
@@ -480,7 +549,7 @@ REVERT;");
         using var hold = lockConnection.CreateCommand();
         hold.CommandText = @"DECLARE @r int;
 EXEC @r=sys.sp_getapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
-    @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=2000, @DbPrincipal='public';
+    @LockMode='Exclusive', @LockOwner='Session', @LockTimeout=2000, @DbPrincipal='SpamShieldReportingRetentionLock';
 IF @r<0 THROW 50035, 'Could not obtain test lock.', 1;";
         await hold.ExecuteNonQueryAsync();
         try
@@ -495,7 +564,7 @@ IF @r<0 THROW 50035, 'Could not obtain test lock.', 1;";
         finally
         {
             hold.CommandText = @"EXEC sys.sp_releaseapplock @Resource=N'SpamShield.Reporting.Retention.managed-retention',
-    @LockOwner='Session', @DbPrincipal='public';";
+    @LockOwner='Session', @DbPrincipal='SpamShieldReportingRetentionLock';";
             await hold.ExecuteNonQueryAsync();
         }
     }
@@ -555,6 +624,29 @@ IF (SELECT COUNT(*) FROM dbo.SpamShieldRegistrationEvent WHERE DeploymentId='man
     await SqlServerSmokeProbe.RunAsync(Connect, "test-indexed", indexedGuard: true);
 
     byte[] guardKey = RandomNumberGenerator.GetBytes(32), challengeKey = RandomNumberGenerator.GetBytes(32);
+    // Reauthenticate actual SQL snapshots without resetting a consumed permit or live challenge.
+    var rotationPolicy = new VerificationGuardOptions { IpQuota = new(1, TimeSpan.FromMinutes(5)) };
+    var rotationRequest = new VerificationRequest("rotate@example.org", IPAddress.Parse("192.0.2.89"));
+    var oldRotationWorker = new SqlServerVerificationServices(Connect, "test-key-rotation",
+        guardKey, challengeKey, rotationPolicy);
+    var rotationIssue = oldRotationWorker.Challenges.TryIssue("rotation-pending", rotationRequest);
+    Require(rotationIssue.Status == ChallengeIssueStatus.Issued, "Initial rotation challenge failed.");
+    string rotationCode = rotationIssue.TakeDeliveryCode() ?? throw new InvalidOperationException("Missing synthetic code.");
+    byte[] snapshotKey = RandomNumberGenerator.GetBytes(32);
+    var rekey = SqlServerVerificationServices.CreateWithSnapshotAuthentication(Connect, "test-key-rotation",
+        guardKey, challengeKey, new SqlSnapshotAuthenticationKeys(snapshotKey, allowLegacyIdentityKeys: true), rotationPolicy);
+    Require(rekey.TryReauthenticateSnapshots() == (true, true), "SQL snapshot reauthentication failed.");
+    Require(oldRotationWorker.Guard.TryAcquire(rotationRequest).Decision == VerificationDecision.StoreUnavailable,
+        "Legacy authentication key remained accepted.");
+    var rotated = SqlServerVerificationServices.CreateWithSnapshotAuthentication(Connect, "test-key-rotation",
+        guardKey, challengeKey, new SqlSnapshotAuthenticationKeys(snapshotKey), rotationPolicy);
+    Require(rotated.Guard.TryAcquire(rotationRequest).Decision == VerificationDecision.RateLimited,
+        "Reauthentication reset the quota.");
+    Require(rotated.Challenges.TryVerify("rotation-pending", "default", "rotate@example.org",
+        rotationIssue.ChallengeId!.Value, rotationCode) == ChallengeVerificationStatus.Verified,
+        "Reauthentication invalidated a live challenge.");
+    Console.WriteLine("SQL storage: least-privilege grants and snapshot authentication rotation passed.");
+
     // Verify actual SQL persistence across workers, including the reservation policy fence.
     foreach (var deployment in new[] { "test-reserve-snapshot", "test-reserve-indexed" })
     {

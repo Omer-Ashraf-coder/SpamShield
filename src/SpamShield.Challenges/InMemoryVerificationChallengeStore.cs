@@ -169,11 +169,12 @@ public sealed class InMemoryVerificationChallengeStore : IVerificationChallengeI
         return _lastTime;
     }
 
-    internal void UseDatabaseClock(DateTimeOffset now)
+    internal DateTimeOffset UseDatabaseClock(DateTimeOffset now)
     {
         // Called under the SQL row lock, after reading the authenticated snapshot.
-        if (now < _lastTime) throw new InvalidDataException("Database clock moved backwards.");
+        now = DatabaseClock.Normalize(_lastTime, now);
         _keepExistingFlowPolicy = true;
+        return now;
     }
 
     private void Remove(string key, Flow flow)

@@ -9,9 +9,9 @@ internal sealed class PolicyBoundSnapshot<TState>
     private readonly Action<TState, BinaryWriter> _write;
 
     internal PolicyBoundSnapshot(string deployment, byte kind, byte[] key, Func<TState> create,
-        Func<BinaryReader, TState> read, Action<TState, BinaryWriter> write)
+        Func<BinaryReader, TState> read, Action<TState, BinaryWriter> write, byte[]? previousKey = null)
     {
-        _envelope = new AuthenticatedSnapshot(deployment, kind, key);
+        _envelope = new AuthenticatedSnapshot(deployment, kind, key, previousKey);
         _create = create;
         _read = read;
         _write = write;

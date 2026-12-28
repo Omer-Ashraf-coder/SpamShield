@@ -36,6 +36,8 @@ VALUES ('test-example', 1, 0x), ('test-example', 2, 0x);
 3. Give the runtime database identity only the required SELECT and UPDATE access to its own verification-state data; do not give it DDL, INSERT or DELETE permissions for this table. Isolate different security trust boundaries in separate databases or enforce appropriate database-level access control. The deployment field alone is logical isolation, not a SQL authorization boundary.
    The runtime also needs SELECT and INSERT (never UPDATE or DELETE) on `dbo.SpamShieldStateSeal`. Before migrating from earlier previews, stop and drain all writers, inspect existing rows and apply the revised schema under a migration identity. The migration backfills seals for nonempty rows on first installation; it cannot detect state already erased before migration. The seal prevents silent reinitialization when an initialized payload becomes empty, not rollback to a valid older authenticated payload. Do not remove the seal to recover from an error.
 
+   Optionally run [verification-storage-roles.sql](../src/SpamShield.SqlServer/verification-storage-roles.sql) under the migration identity after schema installation. It creates the `SpamShieldVerificationRuntime` role with only the header and seal grants above. Assign the dedicated runtime user explicitly. Indexed storage additionally needs the separate `SpamShieldIndexedGuardRuntime` role. The script neither creates users nor revokes existing permissions; check effective memberships and remove broad roles such as db_owner and db_datawriter. Do not use the reporting, retention, policy or deployment administrator identity for enforcement.
+
 4. Configure encrypted transport, authenticated server certificates, protected credentials, database encryption/backup protection and restricted access to logs. Use a dedicated fresh connection on every operation, outside unrelated ambient transactions. Do not add triggers to the state table. Normal affected-row reporting must be available.
 5. Generate and protect two independently generated random keys (32–128 bytes) for guard and challenge services. All workers in the same deployment need identical keys and effective policy, and the same database and deployment ID. The guard and challenge operations use the database UTC clock; the host and external provider integrations still require synchronized clocks. Do not generate new keys each time an app starts.
 
@@ -95,7 +97,99 @@ Existing unexpired flows preserve their original expiration, failure and issue l
 
 ## Time authority
 
-Guard and challenge SQL transactions use the database's [SYSUTCDATETIME()](https://learn.microsoft.com/en-us/sql/t-sql/functions/sysutcdatetime-transact-sql) timestamp, not the clock of the worker that initiated the request. A database time regression is treated as unavailable storage, and the transaction is rolled back without accepting a code or advancing state. This requires synchronized, monitored database time. A large forward database-clock jump cannot reliably be distinguished from an idle interval using these snapshots alone; it can expire state early. Alert on clock drift and unexpected StoreUnavailable counts, and pause affected verification sends and account activation until the time source and state have been checked; do not bypass verification. Do not reset existing snapshots to recover from clock faults. The Turnstile SQL replay store also uses database UTC in the 0.13 preview; external provider timestamp validation still requires a synchronized host clock.
+Guard and challenge SQL transactions use the database's [SYSUTCDATETIME()](https://learn.microsoft.com/en-us/sql/t-sql/functions/sysutcdatetime-transact-sql) timestamp, not the clock of the worker that initiated the request. A database UTC regression of at most one second uses the last authenticated timestamp instead of moving effective time backward. Quotas and expiry checks use that same effective timestamp, including indexed purging. Larger regressions return unavailable storage, report the safe `DatabaseClockRegression` diagnostic through `OnStorageFailure`, and roll back without accepting a code or advancing state. Repeated backwards readings do not extend the tolerance: it is always measured against the last stored time. This requires synchronized, monitored database time. A large forward database-clock jump cannot reliably be distinguished from an idle interval using these snapshots alone; it can expire state early. Alert on clock drift and unexpected StoreUnavailable counts, and pause affected verification sends and account activation until the time source and state have been checked; do not bypass verification. Do not reset existing snapshots to recover from clock faults. The Turnstile SQL replay store also uses database UTC in the 0.13 preview; external provider timestamp validation still requires a synchronized host clock.
+
+## Rotate snapshot authentication without resetting state (full snapshots only)
+
+The original constructor and existing state remain compatible. The optional
+`CreateWithSnapshotAuthentication` factory separates the HMAC key used to authenticate
+SQL snapshot contents from the stable guard and challenge identity keys. Use one
+independently generated 32–128 byte snapshot key, kept in protected configuration.
+A new full-snapshot deployment may use this factory with just its current key.
+Indexed guard storage is not supported by this rotation API. Identity keys still
+bind quotas, permits, suppression, policy and codes; replacing them requires a
+separately planned cutover. Do not confuse authentication-key migration with
+rotation of a compromised identity key.
+
+For an existing initialized full-snapshot deployment:
+
+1. Close verification sending, challenge issuance/redemption and account activation at
+   the host. Drain **all** request, feedback and maintenance workers that access this state.
+   Verify database clock health, take a protected backup, and preserve the exact active policy,
+   deployment ID and stable identity keys. Never blank a row.
+2. Run the following operation once in a trusted offline administration process. When
+   moving from the original constructor, set `allowLegacyIdentityKeys: true`. For subsequent
+   rotations supply `previousKey: oldSnapshotKey` instead. Do not supply both.
+
+```csharp
+var migration = SqlServerVerificationServices.CreateWithSnapshotAuthentication(
+    () => new SqlConnection(protectedConnectionString),
+    deploymentId, stableGuardKey, stableChallengeKey,
+    new SqlSnapshotAuthenticationKeys(newSnapshotKey, allowLegacyIdentityKeys: true),
+    guardOptions: activeGuardOptions, challengeOptions: activeChallengeOptions);
+
+var result = migration.TryReauthenticateSnapshots();
+if (!result.GuardReauthenticated || !result.ChallengesReauthenticated)
+    throw new InvalidOperationException("Keep verification paused; investigate snapshot migration.");
+```
+
+The two authenticated rows are rewritten independently, only when their existing
+policy and state match. Missing or blank rows are refused. A failed second
+transaction does not undo the first; keep traffic paused and repeat with the
+same current and previous configuration after resolving the failure. The API checks
+one prior authentication key per row, writes only the current key, and does not
+change the version-1 envelope format. It deliberately does not implement a multi-key
+history or automatic background re-sign. Do not expose the migration via a public
+route or leave the previous-key configuration running during normal traffic.
+
+3. Discard the transitional service instance. Construct a current-key-only service
+   using `new SqlSnapshotAuthenticationKeys(newSnapshotKey)` and the same stable
+   identity keys and policies. Verify both rows with `PruneExpired()` and confirm
+   in staging that spent quotas, suppressed recipients and existing valid challenges
+   remain enforced. If any check fails, keep traffic paused. Only restart workers
+   with the current authentication key (no previous or legacy fallback).
+   An old authentication-key-only worker must fail closed.
+4. Remove retired authentication-only keys from live configuration after successful
+   verification. Retain protected recovery material only according to the approved
+   backup policy. Never reopen a restored snapshot with a compromised key without
+   a separate security assessment. Legacy identity keys remain necessary; removing
+   legacy authentication fallback does not remove the identity keys.
+
+## Restore and security incident recovery
+
+An authenticated snapshot and initialization seal detect corruption and blanking,
+but neither proves freshness. A database writer or a point-in-time restore can
+reintroduce previously valid state; deleted indexed rows can also undercount.
+Do not rely on a restored quota as the only defense.
+
+- Before restoring a backup or changing identity keys, use an **independent host
+  maintenance gate** to stop all new verification sends, resends, challenge issues,
+  code redemption and pending account activation across all worker processes, background
+  jobs and routes. Do not use Monitor as a replacement for that gate. Keep existing
+  upstream limits and bot checks enabled. Disable automatic local fallback or retries.
+- Record the affected deployment IDs, active version, policies, key versions, backup
+  time and the latest possible time a send or permit, bounce/suppression, challenge or
+  replay event could have occurred. Keep this plan outside the affected database.
+  Drain workers; preserve current state and logs without publishing secrets.
+- Restore only to an isolated database first. Check schema, seal consistency,
+  permissions, authenticated state, policies, trusted UTC and provider state; compare
+  with independent logs for missing or rolled-back activity. Validate the new application
+  version and exact keys against the restored state before deployment.
+- If rollback or lost activity is possible, invalidate affected pending registrations,
+  outstanding codes/permits and dispatch correlations in the host; protect already-sent
+  recipients and known bad addresses using independent provider or host suppression.
+  Keep sending closed until **all** affected configured rate-limit, suppression,
+  permit-feedback, challenge and replay windows since the latest possible affected
+  activity have safely elapsed, or an operator verifies equivalent independent durable
+  controls/accounting. Account for late feedback, clock uncertainty and concurrent
+  systems; a single daily send window is not enough. If the last activity or required
+  control cannot be established, keep the gate closed and escalate.
+- Reopen only after staging checks demonstrate no excess sends or activation, including
+  an exhausted quota, a previously used code and provider suppression. Obtain operator
+  approval, open gradually under independent limits, and monitor denial and error
+  counts. Never simply clear storage or seed a fresh namespace to resume sending.
+  This runbook is a host responsibility; the library cannot automatically detect an
+  authentic rollback or operate a maintenance gate in another application.
 
 ## Implementation and operating limits
 
