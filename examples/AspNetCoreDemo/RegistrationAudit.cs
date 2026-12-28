@@ -29,7 +29,7 @@ public sealed record AuditSnapshot(IReadOnlyDictionary<AuditOutcome, long> Count
 
 // Process-local and bounded. Contact details are masked unless the host explicitly opts in.
 // Never record codes, passwords, tokens, IP addresses, or provider responses.
-public sealed class RegistrationAudit : IRegistrationReportExportReader
+public sealed class RegistrationAudit : IRegistrationReportExportReader, IRegistrationReportContactDisclosure
 {
     private readonly object _gate = new();
     // Separate per-outcome retention prevents ordinary traffic or a rate-limit flood
@@ -172,6 +172,7 @@ public sealed class RegistrationAudit : IRegistrationReportExportReader
         return Task.FromResult(QuerySnapshot(Snapshot(), query));
     }
 
+    public RegistrationContactDisclosure ContactDisclosure => _includeContactDetails ? RegistrationContactDisclosure.Full : RegistrationContactDisclosure.Masked;
     public bool CanExportContacts => true;
 
     public async IAsyncEnumerable<RegistrationReportRow> ExportAsync(RegistrationReportQuery query, long? maximum = null,

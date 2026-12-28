@@ -56,10 +56,13 @@ public static class PolicyPage
     public static void MapProtectedPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         string authorizationPolicy, DetectorPolicyManager manager, SpamDetector detector,
         IRegistrationReportReader? scopedReporting = null, string? registrationPath = null, string? retentionPath = null,
-        IReportingRetentionSettingsStore? retentionStore = null, string? retentionAuthorizationPolicy = null)
+        IReportingRetentionSettingsStore? retentionStore = null, string? retentionAuthorizationPolicy = null, string? modeAuthorizationPolicy = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("A dedicated policy-management authorization policy is required.", nameof(authorizationPolicy));
+        if (modeAuthorizationPolicy != null &&
+            (string.IsNullOrWhiteSpace(modeAuthorizationPolicy) || string.Equals(authorizationPolicy, modeAuthorizationPolicy, StringComparison.Ordinal)))
+            throw new ArgumentException("Protection mode changes require a separate authorization policy.", nameof(modeAuthorizationPolicy));
         ArgumentNullException.ThrowIfNull(manager);
         ArgumentNullException.ThrowIfNull(detector);
         if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)) ||
@@ -71,23 +74,23 @@ public static class PolicyPage
                 throw new ArgumentException("Inline retention requires its own store, route and authorization policy.");
         }
         endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath, retentionStore, retentionAuthorizationPolicy))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath, retentionStore, retentionAuthorizationPolicy, modeAuthorizationPolicy))).RequireAuthorization(authorizationPolicy);
         endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath, retentionStore, retentionAuthorizationPolicy))).RequireAuthorization(authorizationPolicy);
+            Handle(http, manager, detector, scopedReporting, path, false, registrationPath, retentionPath, retentionStore, retentionAuthorizationPolicy, modeAuthorizationPolicy))).RequireAuthorization(authorizationPolicy);
     }
 
     // Synthetic loopback demo only. Never map this route in a real application.
     internal static void MapDemoPolicyDashboard(this IEndpointRouteBuilder endpoints, string path,
         DetectorPolicyManager manager, SpamDetector detector, IRegistrationReportReader reporting, IReportingRetentionSettingsStore retentionStore)
     {
-        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention", retentionStore, null)));
-        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention", retentionStore, null)));
+        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention", retentionStore, null, null)));
+        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, manager, detector, reporting, path, true, "/spamshield", "/spamshield/retention", retentionStore, null, null)));
     }
 
     private sealed record Ticket(string Actor, long ExpectedVersion, string Payload, long? RestoreVersion);
 
     private static async Task<IResult> Handle(HttpContext http, DetectorPolicyManager manager, SpamDetector detector,
-        IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath, string? retentionPath, IReportingRetentionSettingsStore? retentionStore, string? retentionAuthorizationPolicy)
+        IRegistrationReportReader? reporting, string path, bool demo, string? registrationPath, string? retentionPath, IReportingRetentionSettingsStore? retentionStore, string? retentionAuthorizationPolicy, string? modeAuthorizationPolicy)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'sha256-" + UnsavedChangesScriptHash + "'";
@@ -96,8 +99,9 @@ public static class PolicyPage
         http.Response.Headers["Referrer-Policy"] = "no-referrer";
         if (demo && (http.Connection.RemoteIpAddress == null || !System.Net.IPAddress.IsLoopback(http.Connection.RemoteIpAddress)))
             return Results.StatusCode(403);
-        string? actor = demo ? "synthetic-local-admin" :
-            http.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? http.User.FindFirst("sub")?.Value;
+        var identities = http.User.FindAll(ClaimTypes.NameIdentifier).Select(c => c.Value).Distinct(StringComparer.Ordinal).ToArray();
+        if (identities.Length == 0) identities = http.User.FindAll("sub").Select(c => c.Value).Distinct(StringComparer.Ordinal).ToArray();
+        string? actor = demo ? "synthetic-local-admin" : identities.Length == 1 ? identities[0] : null;
         if ((!demo && http.User.Identity?.IsAuthenticated != true) || string.IsNullOrWhiteSpace(actor))
             return Results.StatusCode(403);
         try { DetectorPolicyRevision.ValidateActor(actor); }
@@ -107,6 +111,7 @@ public static class PolicyPage
         string theme = DashboardChrome.Theme(http.Request.Query["theme"].ToString());
         try
         {
+            bool canChangeMode = detector.AllowsPolicyModeOverride && (demo || await CanChangeModeAsync());
             var antiforgery = http.RequestServices.GetRequiredService<IAntiforgery>();
             var protector = http.RequestServices.GetRequiredService<IDataProtectionProvider>()
                 .CreateProtector("SpamShield.PolicyPreview.v1").CreateProtector(path).CreateProtector(manager.BindingKey).ToTimeLimitedDataProtector();
@@ -116,7 +121,7 @@ public static class PolicyPage
                 var history = await manager.ReadHistoryAsync(ct);
                 string token = Token(antiforgery, http);
                 string? retentionPanel = await ReadRetentionPanel(token);
-                return Html(Render(current, history, token, detector, demo, registrationPath, theme, retentionPanel: retentionPanel));
+                return Html(Render(current, history, token, detector, demo, registrationPath, theme, retentionPanel: retentionPanel, canChangeMode: canChangeMode));
             }
 
             // Bound form parsing and accept only standard same-origin HTML forms.
@@ -138,7 +143,7 @@ public static class PolicyPage
                     ?? throw new ArgumentException("Invalid preview.");
                 if (ticket.Actor != actor || ticket.ExpectedVersion != active.Version) throw new PolicyConflictException();
                 var policy = DetectorPolicy.Decode(ticket.Payload);
-                ValidateModeChange(active.Policy, policy, detector);
+                if (active.Policy.ModeOverride != policy.ModeOverride && !canChangeMode) return Results.StatusCode(403);
                 await manager.PublishAsync(active.Version, policy, actor, ticket.RestoreVersion, ct);
                 // POST/redirect/GET avoids resubmission when refreshing.
                 return Results.Redirect(DashboardChrome.WithTheme(path, theme));
@@ -155,15 +160,15 @@ public static class PolicyPage
                 if (prior.Scope != active.Scope) throw new InvalidOperationException("Policy scope mismatch.");
                 draft = prior.Policy;
             }
-            else draft = ParsePolicy(form, active.Policy, detector);
-            ValidateModeChange(active.Policy, draft, detector);
+            else draft = ParsePolicy(form, active.Policy);
+            if (active.Policy.ModeOverride != draft.ModeOverride && !canChangeMode) return Results.StatusCode(403);
             if (restore == null && draft.Encode() == active.Policy.Encode())
             {
                 var history = await manager.ReadHistoryAsync(ct);
                 string token = Token(antiforgery, http);
                 string? retentionPanel = await ReadRetentionPanel(token);
                 return Html(Render(active, history, token, detector, demo, registrationPath, theme,
-                    "No changes to review. Choose a different setting first. Your current settings are still active.", retentionPanel));
+                    "No changes to review. Choose a different setting first. Your current settings are still active.", retentionPanel, canChangeMode));
             }
             string? impact = await PreviewImpact(reporting, active.Policy, draft, ct);
             string preview = protector.Protect(JsonSerializer.Serialize(new Ticket(actor, active.Version, draft.Encode(), restore)),
@@ -181,6 +186,18 @@ public static class PolicyPage
         {
             // Do not expose storage errors or claim a write failed when commit status is uncertain.
             return Results.Text("Policy storage is unavailable or the update could not be confirmed. Reload to verify the active revision before retrying.", statusCode: 503);
+        }
+
+        async Task<bool> CanChangeModeAsync()
+        {
+            if (modeAuthorizationPolicy == null) return false;
+            // Inline secondary authorization uses the route's already authenticated principal.
+            // A policy requiring a different authentication scheme must not grant access here.
+            var policy = await http.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>()
+                .GetPolicyAsync(modeAuthorizationPolicy);
+            return policy != null && policy.AuthenticationSchemes.Count == 0 &&
+                (await http.RequestServices.GetRequiredService<IAuthorizationService>()
+                    .AuthorizeAsync(http.User, http, policy.Requirements)).Succeeded;
         }
 
         async Task<string?> ReadRetentionPanel(string token)
@@ -220,16 +237,10 @@ public static class PolicyPage
         return Hidden(tokens.FormFieldName, tokens.RequestToken ?? throw new InvalidOperationException("Missing form token."));
     }
 
-    private static void ValidateModeChange(DetectorPolicy active, DetectorPolicy draft, SpamDetector detector)
-    {
-        if (!detector.AllowsPolicyModeOverride && draft.ModeOverride != active.ModeOverride)
-            throw new ArgumentException("Protection mode is managed by the host.");
-    }
-
-    private static DetectorPolicy ParsePolicy(IFormCollection form, DetectorPolicy active, SpamDetector detector)
+    private static DetectorPolicy ParsePolicy(IFormCollection form, DetectorPolicy active)
     {
         ShieldMode? mode = active.ModeOverride;
-        if (detector.AllowsPolicyModeOverride)
+        if (form.ContainsKey("mode"))
             mode = Value(form, "mode") switch
             {
                 "Default" => null,
@@ -237,7 +248,6 @@ public static class PolicyPage
                 "Enforce" => ShieldMode.Enforce,
                 _ => throw new ArgumentException("Invalid protection mode.")
             };
-        else if (form.ContainsKey("mode")) throw new ArgumentException("Protection mode is managed by the host.");
         string raw = Value(form, "threshold");
         int? threshold = raw.Length == 0 ? null : ParseInt(raw);
         var rules = new List<RuleOverride>();
@@ -320,7 +330,9 @@ public static class PolicyPage
 @media(max-width:540px){.floating-review{width:calc(100% - 24px);flex-direction:column;align-items:stretch;gap:8px;padding:12px}.policy-review-buttons{justify-content:flex-end}.policy-unsaved main{padding-bottom:200px}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.SettingsHeader(html, registrationPath, theme);
-        html.Append("<main><h1>Detection policy</h1><p class=\"muted\">");
+        html.Append("<main>");
+        DashboardChrome.ProtectionBanner(html, detector.GetEffectiveMode(current.Policy));
+        html.Append("<h1>Detection policy</h1><p class=\"muted\">");
         html.Append(demo ? "Test dashboard · changes reset when the app restarts" : "Manage spam detection settings for: " + E(current.Scope))
             .Append("</p><section class=\"panel summary\"><div><span>Current settings</span><strong>")
             .Append(current.Version == 0 ? "Host defaults" : "Version " + Number(current.Version))
@@ -333,14 +345,14 @@ public static class PolicyPage
     }
 
     private static string Render(DetectorPolicyRevision current, IReadOnlyList<DetectorPolicyRevision> history,
-        string token, SpamDetector detector, bool demo, string? registrationPath, string theme, string? notice = null, string? retentionPanel = null)
+        string token, SpamDetector detector, bool demo, string? registrationPath, string theme, string? notice = null, string? retentionPanel = null, bool canChangeMode = false)
     {
         var html = Start(current, detector, demo, registrationPath, theme);
         if (retentionPanel != null) html.Append(retentionPanel);
         if (notice != null) html.Append("<p role=\"status\" class=\"notice\">").Append(E(notice)).Append("</p>");
         html.Append("<form id=\"policy-edit-form\" method=\"post\">").Append(token).Append(Hidden("operation", "preview")).Append(Hidden("version", Number(current.Version)));
         html.Append("<section class=\"panel\"><h2>Protection mode</h2>");
-        if (detector.AllowsPolicyModeOverride)
+        if (canChangeMode)
         {
             html.Append("<fieldset class=\"mode-options\"><legend>Choose how SpamShield handles registrations</legend>");
             ModeOption("Default", "Host default (" + detector.Mode + ")", "Use the app’s configured mode.");
@@ -348,7 +360,7 @@ public static class PolicyPage
             ModeOption("Enforce", "Enforce", "Apply SpamShield’s recommendations. Flagged registrations may need extra checks.");
             html.Append("</fieldset><p class=\"muted\">Verification-code limits and other app security checks stay on in both modes.</p><p class=\"muted\">Changes take effect after you review and confirm them.</p>");
         }
-        else html.Append("<p class=\"muted\">Your app manages this setting. It cannot be changed here.</p>");
+        else html.Append("<p class=\"muted\">You do not have permission to change protection mode here. You can still edit the detection rules.</p>");
         html.Append("</section><section class=\"panel\"><h2>Detection rules</h2>")
             .Append("<label class=\"threshold-field\">Review threshold <input type=\"number\" name=\"threshold\" min=\"1\" max=\"100\" aria-describedby=\"threshold-help\" placeholder=\"")
             .Append(Number(detector.DefaultReviewThreshold)).Append("\" value=\"")
@@ -379,20 +391,20 @@ public static class PolicyPage
                 .Append(selected == value ? " selected" : "").Append(">").Append(E(label)).Append("</option>");
         }
         html.Append("</tbody></table></div><p class=\"locked\"><strong>Locked:</strong> Required fields, invalid formats, reserved phone numbers, system checks and verification-code limits cannot be changed here.</p><div class=\"actions\" id=\"policy-review-bar\"><div class=\"policy-review-message\"><strong id=\"policy-unsaved-label\" hidden role=\"status\">You have unsaved changes</strong><span class=\"muted\">Check your changes before saving.</span></div><div class=\"policy-review-buttons\"><button id=\"policy-reset\" type=\"button\" hidden>Reset</button><button class=\"primary\" type=\"submit\">Review changes</button></div></div></section></form>");
-        html.Append("<section class=\"panel\"><h2>Settings history</h2><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Settings history table\"><table><thead><tr><th>Version</th><th>Changed by</th><th>Time (UTC)</th><th>Change</th><th>Protection mode</th><th></th></tr></thead><tbody>");
+        html.Append("<section class=\"panel\"><h2>Settings history</h2><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Settings history table\"><table><thead><tr><th>Version</th><th>Changed by</th><th>Time (UTC)</th><th>Change</th><th>Saved mode setting</th><th></th></tr></thead><tbody>");
         foreach (var revision in history)
         {
             html.Append("<tr><td>").Append(revision.Version == 0 ? "Host defaults" : Number(revision.Version))
                 .Append(revision.Version == current.Version ? " (active)" : "").Append("</td><td>").Append(E(revision.Actor))
                 .Append("</td><td>").Append(revision.Version == 0 ? "—" : E(revision.CreatedUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)))
                 .Append("</td><td>").Append(revision.RestoredFrom.HasValue ? "Restored " + Number(revision.RestoredFrom.Value) : revision.Version == 0 ? "Initial" : "Published")
-                .Append("</td><td>").Append(E(ModeText(revision.Policy, detector))).Append("</td><td>");
-            if (revision.Version < current.Version)
+                .Append("</td><td>").Append(E(revision.Policy.ModeOverride?.ToString() ?? "Host default")).Append("</td><td>");
+            if (revision.Version < current.Version && (canChangeMode || revision.Policy.ModeOverride == current.Policy.ModeOverride))
                 RestoreForm(revision.Version, "Preview restore");
             html.Append("</td></tr>");
         }
         html.Append("</tbody></table></div><div class=\"actions\">");
-        if (current.Version > 0 && history.All(r => r.Version != 0)) RestoreForm(0, "Preview host defaults");
+        if (current.Version > 0 && history.All(r => r.Version != 0) && (canChangeMode || current.Policy.ModeOverride == null)) RestoreForm(0, "Preview host defaults");
         if (current.Version > 0)
             html.Append("<form method=\"post\" class=\"actions\">").Append(token).Append(Hidden("operation", "restore"))
                 .Append(Hidden("version", Number(current.Version))).Append("<label>Earlier revision <input type=\"number\" name=\"target\" min=\"0\" max=\"")

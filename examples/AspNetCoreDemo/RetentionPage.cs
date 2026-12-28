@@ -16,7 +16,7 @@ namespace SpamShield.Dashboard;
 public static class RetentionPage
 {
     public static void MapProtectedRetentionDashboard(this IEndpointRouteBuilder endpoints, string path,
-        string authorizationPolicy, IReportingRetentionSettingsStore store, string? registrationPath = null, string? policyPath = null)
+        string authorizationPolicy, IReportingRetentionSettingsStore store, string? registrationPath = null, string? policyPath = null, DashboardProtectionStatus? protection = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("A dedicated retention administration policy is required.", nameof(authorizationPolicy));
@@ -25,22 +25,22 @@ public static class RetentionPage
         if (!DashboardChrome.IsLocalPath(path) || (registrationPath != null && !DashboardChrome.IsLocalPath(registrationPath)) ||
             (policyPath != null && !DashboardChrome.IsLocalPath(policyPath)))
             throw new ArgumentException("Expected fixed local paths.");
-        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, registrationPath, policyPath, false)))
+        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, registrationPath, policyPath, false, protection)))
             .RequireAuthorization(authorizationPolicy);
-        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, registrationPath, policyPath, false)))
+        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, registrationPath, policyPath, false, protection)))
             .RequireAuthorization(authorizationPolicy);
     }
 
-    internal static void MapDemoRetentionDashboard(this IEndpointRouteBuilder endpoints, string path, IReportingRetentionSettingsStore store)
+    internal static void MapDemoRetentionDashboard(this IEndpointRouteBuilder endpoints, string path, IReportingRetentionSettingsStore store, DashboardProtectionStatus? protection = null)
     {
-        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, "/spamshield", "/spamshield/policy", true)));
-        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, "/spamshield", "/spamshield/policy", true)));
+        endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, "/spamshield", "/spamshield/policy", true, protection)));
+        endpoints.MapPost(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, store, path, "/spamshield", "/spamshield/policy", true, protection)));
     }
 
     private sealed record ShorteningTicket(string Actor, long Version, int Days, bool ReturnToSettings);
 
     private static async Task<IResult> Handle(HttpContext http, IReportingRetentionSettingsStore store,
-        string path, string? registrationPath, string? policyPath, bool demo)
+        string path, string? registrationPath, string? policyPath, bool demo, DashboardProtectionStatus? protection)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -66,7 +66,7 @@ public static class RetentionPage
             if (HttpMethods.IsGet(http.Request.Method))
             {
                 var active = await ReadChecked();
-                return Html(Render(active, Token(antiforgery, http), path, registrationPath, policyPath, theme, demo));
+                return Html(Render(active, Token(antiforgery, http), path, registrationPath, policyPath, theme, demo, protection: protection));
             }
 
             const int maxBody = 4096;
@@ -110,7 +110,7 @@ public static class RetentionPage
             if (days < current.DetailDays && !confirmed)
             {
                 string preview = protector.Protect(JsonSerializer.Serialize(new ShorteningTicket(actor, current.Version, days, returnToSettings)), TimeSpan.FromMinutes(10));
-                return Html(Render(current, Token(antiforgery, http), path, registrationPath, policyPath, theme, demo, days, preview, returnToSettings));
+                return Html(Render(current, Token(antiforgery, http), path, registrationPath, policyPath, theme, demo, days, preview, returnToSettings, protection));
             }
 
             var saved = await store.TrySaveAsync(current.Version, days, confirmed, actor, ct);
@@ -155,7 +155,7 @@ public static class RetentionPage
     }
 
     private static string Render(ReportingRetentionSettings active, string token, string path, string? registrationPath,
-        string? policyPath, string theme, bool demo, int? reduction = null, string? preview = null, bool returnToSettings = false)
+        string? policyPath, string theme, bool demo, int? reduction = null, string? preview = null, bool returnToSettings = false, DashboardProtectionStatus? protection = null)
     {
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(theme).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Data retention</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#4e5d72;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510}
@@ -166,7 +166,9 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
         DashboardChrome.StartHeader(html);
         if (registrationPath != null) html.Append("<a class=\"nav-button\" href=\"").Append(E(DashboardChrome.WithTheme(registrationPath, theme))).Append("\">Registration activity</a>");
         if (policyPath != null) html.Append("<a class=\"nav-button\" href=\"").Append(E(DashboardChrome.WithTheme(policyPath, theme))).Append("\">Settings</a>");
-        html.Append("<span class=\"nav-button\" aria-current=\"page\">Data retention</span></div></header><main><h1>Data retention</h1><p class=\"muted\">")
+        html.Append("<span class=\"nav-button\" aria-current=\"page\">Data retention</span></div></header><main>");
+        DashboardChrome.ProtectionBanner(html, protection);
+        html.Append("<h1>Data retention</h1><p class=\"muted\">")
             .Append(demo ? "Test dashboard · changes reset on restart. No data is deleted." : "Applies to all schools in this reporting deployment. Changes take effect when scheduled cleanup runs.")
             .Append("</p>");
         if (reduction.HasValue)

@@ -1,7 +1,32 @@
 using System.Text;
 using System.Text.Encodings.Web;
+using SpamShield.Policies;
 
 namespace SpamShield.Dashboard;
+
+/// <summary>Host-bound detector and optional scope policy manager, never derived from report filters.
+/// Use the same instances and freshness bound as the registration endpoint.</summary>
+public sealed class DashboardProtectionStatus
+{
+    private readonly SpamDetector _detector;
+    private readonly DetectorPolicyManager? _manager;
+    private readonly TimeSpan _maximumAge;
+
+    public DashboardProtectionStatus(SpamDetector detector, DetectorPolicyManager? manager = null, TimeSpan? maximumAge = null)
+    {
+        _detector = detector ?? throw new ArgumentNullException(nameof(detector));
+        _manager = manager;
+        _maximumAge = maximumAge ?? TimeSpan.FromMinutes(1);
+        if (_maximumAge <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(maximumAge));
+    }
+
+    internal (ShieldMode Mode, bool Stale) Read()
+    {
+        if (_manager == null) return (_detector.Mode, false);
+        bool healthy = _manager.TryGetCurrent(_maximumAge, out var revision);
+        return (_detector.GetEffectiveMode(revision.Policy), !healthy);
+    }
+}
 
 // Shared page width, branding and navigation for the reference dashboard and settings.
 internal static class DashboardChrome
@@ -14,9 +39,29 @@ internal static class DashboardChrome
 .top .nav-button{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:#fff;font-weight:600;text-decoration:none;border:1px solid #ffffff80;border-radius:6px;padding:7px 11px;background:#ffffff16}
 .top a.nav-button:hover{background:#ffffff30}.top .nav-button[aria-current=page]{background:#ffffff30;border-color:transparent}
 .nav-icon{font-size:18px;line-height:1}
+.protection-warning{border:1px solid #b47b24;border-left:4px solid #b47b24;background:#fff4dc;color:#543400;padding:12px 14px;margin:0 0 16px;border-radius:6px;overflow-wrap:anywhere;line-height:1.5}
+html[data-theme=dark] .protection-warning{background:#392d1c;color:#ffe3ad;border-color:#c99543}
+@media(prefers-color-scheme:dark){html[data-theme=auto] .protection-warning{background:#392d1c;color:#ffe3ad;border-color:#c99543}}
 main{max-width:1500px;margin:auto;padding:25px 24px 45px}
 @media(max-width:600px){main{padding:16px 12px}.top{padding:10px 12px}.header-actions{gap:8px}}
 ";
+
+    internal static void ProtectionBanner(StringBuilder html, DashboardProtectionStatus? protection)
+    {
+        if (protection == null) return;
+        var (mode, stale) = protection.Read();
+        ProtectionBanner(html, mode, stale);
+    }
+
+    internal static void ProtectionBanner(StringBuilder html, ShieldMode mode, bool stale = false)
+    {
+        if (stale)
+            html.Append("<aside class=\"protection-warning\" role=\"status\"><strong>Settings may be out of date.</strong> The last known mode is ")
+                .Append(mode == ShieldMode.Monitor ? "Monitor" : "Enforce")
+                .Append(". Confirm settings with your administrator before relying on detection.</aside>");
+        if (mode == ShieldMode.Monitor)
+            html.Append("<aside class=\"protection-warning\" role=\"status\"><strong>Monitor mode: detection is not blocking registrations.</strong> SpamShield records what it would recommend. Verification email limits and other app security checks still apply.</aside>");
+    }
 
     internal static string Theme(string value) => value is "dark" or "light" ? value : "auto";
 

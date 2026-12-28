@@ -224,3 +224,13 @@ public interface IRegistrationReportExportReader : IRegistrationReportReader
     IAsyncEnumerable<RegistrationReportRow> ExportAsync(RegistrationReportQuery query, long? maximum = null,
         CancellationToken cancellationToken = default);
 }
+
+
+// Optional disclosure metadata for staff export audit. A reader without this
+// capability must not be assumed to return unmasked contact values.
+public enum RegistrationContactDisclosure { Unknown, None, Masked, Full }
+
+public interface IRegistrationReportContactDisclosure
+{
+    RegistrationContactDisclosure ContactDisclosure { get; }
+}

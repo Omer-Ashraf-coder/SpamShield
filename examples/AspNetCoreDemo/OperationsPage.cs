@@ -13,7 +13,7 @@ public static class OperationsPage
 {
     public static RouteHandlerBuilder MapProtectedOperationsDashboard(this IEndpointRouteBuilder endpoints,
         string path, string authorizationPolicy, Func<CancellationToken, Task<RegistrationOperationsSnapshot>> read,
-        string? registrationPath = null, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null, VerificationBudgetMonitor? verificationBudgets = null)
+        string? registrationPath = null, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null, VerificationBudgetMonitor? verificationBudgets = null, DashboardProtectionStatus? protection = null)
     {
         if (string.IsNullOrWhiteSpace(authorizationPolicy))
             throw new ArgumentException("An explicit operations authorization policy is required.", nameof(authorizationPolicy));
@@ -22,14 +22,14 @@ public static class OperationsPage
         ArgumentNullException.ThrowIfNull(read);
         if (policyStaleAfter.HasValue && (policyManager == null || policyStaleAfter.Value <= TimeSpan.Zero))
             throw new ArgumentException("A positive policy sync age requires a policy manager.");
-        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, read, path, registrationPath, false, policyManager, policyStaleAfter, verificationBudgets)))
+        return endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http => Handle(http, read, path, registrationPath, false, policyManager, policyStaleAfter, verificationBudgets, protection)))
             .RequireAuthorization(authorizationPolicy);
     }
 
-    internal static void MapDemoOperationsDashboard(this IEndpointRouteBuilder endpoints, string path, RegistrationAudit audit, DetectorPolicyManager? policyManager = null, VerificationBudgetMonitor? verificationBudgets = null)
+    internal static void MapDemoOperationsDashboard(this IEndpointRouteBuilder endpoints, string path, RegistrationAudit audit, DetectorPolicyManager? policyManager = null, VerificationBudgetMonitor? verificationBudgets = null, DashboardProtectionStatus? protection = null)
     {
         endpoints.MapGet(path, (Func<HttpContext, Task<IResult>>)(http =>
-            Handle(http, ct => ReadLocal(audit, ct), path, "/spamshield", true, policyManager, null, verificationBudgets)));
+            Handle(http, ct => ReadLocal(audit, ct), path, "/spamshield", true, policyManager, null, verificationBudgets, protection)));
     }
 
     internal static Task<RegistrationOperationsSnapshot> ReadLocal(RegistrationAudit audit, CancellationToken ct)
@@ -39,7 +39,7 @@ public static class OperationsPage
     }
 
     private static async Task<IResult> Handle(HttpContext http, Func<CancellationToken, Task<RegistrationOperationsSnapshot>> read,
-        string path, string? registrationPath, bool demo, DetectorPolicyManager? policyManager, TimeSpan? policyStaleAfter, VerificationBudgetMonitor? verificationBudgets)
+        string path, string? registrationPath, bool demo, DetectorPolicyManager? policyManager, TimeSpan? policyStaleAfter, VerificationBudgetMonitor? verificationBudgets, DashboardProtectionStatus? protection)
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -52,7 +52,7 @@ public static class OperationsPage
         try
         {
             var snapshot = await read(http.RequestAborted);
-            return Results.Content(Render(snapshot, path, registrationPath, DashboardChrome.Theme(http.Request.Query["theme"].ToString()), demo, policyManager, policyStaleAfter, verificationBudgets),
+            return Results.Content(Render(snapshot, path, registrationPath, DashboardChrome.Theme(http.Request.Query["theme"].ToString()), demo, policyManager, policyStaleAfter, verificationBudgets, protection),
                 "text/html; charset=utf-8");
         }
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
@@ -62,7 +62,7 @@ public static class OperationsPage
         }
     }
 
-    internal static string Render(RegistrationOperationsSnapshot snapshot, string path, string? registrationPath, string theme, bool demo, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null, VerificationBudgetMonitor? verificationBudgets = null)
+    internal static string Render(RegistrationOperationsSnapshot snapshot, string path, string? registrationPath, string theme, bool demo, DetectorPolicyManager? policyManager = null, TimeSpan? policyStaleAfter = null, VerificationBudgetMonitor? verificationBudgets = null, DashboardProtectionStatus? protection = null)
     {
         var html = new StringBuilder("<!doctype html><html lang=\"en\" data-theme=\"").Append(DashboardChrome.Theme(theme)).Append(@"""><head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width,initial-scale=1""><title>SpamShield | Operations</title><style>
 :root{color-scheme:light;--bg:#f4f6f9;--panel:#fff;--text:#26354a;--muted:#4e5d72;--line:#dfe5ed;--soft:#edf2f7;--accent:#23578c;--blue:#235d9c;--alert:#8a5510;--good:#176443}
@@ -71,7 +71,9 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Arial,sans-serif}h1{font-size:25px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}p{margin:5px 0}.muted,small{color:var(--muted)}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.button{display:inline-block;padding:8px 12px;color:var(--text);border:1px solid var(--line);border-radius:6px;background:var(--panel);text-decoration:none;font-weight:600}.panel{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:18px;margin-top:16px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.grid>.panel{margin-top:0}.grid{margin-top:16px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}.metric{border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--soft)}.metric span{display:block;font-size:12px;color:var(--muted)}.metric strong{display:block;font-size:22px;overflow-wrap:anywhere}.state{font-weight:700}.good{color:var(--good)}.warning{color:var(--alert)}.message{border-left:3px solid var(--line);background:var(--soft);padding:10px 12px;border-radius:4px;margin-top:12px}.message.warning{border-left-color:var(--alert)}.scroll:focus-visible{outline:3px solid var(--blue);outline-offset:-3px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;min-width:480px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}th{background:var(--soft);color:var(--muted);font-size:12px}td:not(:first-child),th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}.scope{font-size:12px;color:var(--muted)}.alert-hours{margin-top:12px}.alert-hours summary{cursor:pointer;font-weight:600;color:var(--blue)}.alert-hours ul{margin:8px 0 0;padding-left:20px}.alert-hours li{margin:5px 0}.alert-hours summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}.budget-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-top:12px}.budget{border:1px solid var(--line);border-radius:6px;padding:12px;background:var(--soft)}.budget h3{font-size:14px;margin:0 0 8px}.budget progress{width:100%;height:12px;accent-color:var(--blue)}.budget progress.pressure{accent-color:var(--alert)}@media(max-width:800px){.grid{grid-template-columns:1fr}}
 ").Append(DashboardChrome.Css).Append("</style></head><body>");
         DashboardChrome.OperationsHeader(html, registrationPath, theme);
-        html.Append("<main><div class=\"heading\"><div><h1>Operations</h1><p class=\"muted\">");
+        html.Append("<main>");
+        DashboardChrome.ProtectionBanner(html, protection);
+        html.Append("<div class=\"heading\"><div><h1>Operations</h1><p class=\"muted\">");
         if (demo) html.Append("Test data · ");
         html.Append("Checked ").Append(E(Time(snapshot.CheckedAt))).Append("</p></div><a class=\"button\" href=\"")
             .Append(E(DashboardChrome.WithTheme(path, theme))).Append("\">Refresh</a></div>");
@@ -84,14 +86,13 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
         if (policyManager != null)
         {
             var status = policyManager.SyncStatus;
-            bool stale = status.RefreshFailed || snapshot.CheckedAt - status.LastSuccessfulReadUtc >
-                (policyStaleAfter ?? TimeSpan.FromMinutes(1));
+            bool stale = !policyManager.TryGetCurrent(policyStaleAfter ?? TimeSpan.FromMinutes(1), out _);
             html.Append("<section class=\"panel\"><h2>Settings sync</h2><p class=\"state ")
                 .Append(stale ? "warning" : "good").Append("\">")
                 .Append(stale ? "Settings may be out of date" : "Settings checked")
                 .Append("</p><p>Active in this app: ").Append(policyManager.Current.Version == 0 ? "Host defaults" : "Version " + N(policyManager.Current.Version))
                 .Append("</p><p class=\"muted\">Last successful check: ").Append(E(Time(status.LastSuccessfulReadUtc))).Append("</p>");
-            if (stale) html.Append("<p class=\"message warning\">This app is using its last known settings. Check the policy store before changing protection.</p>");
+            if (stale) html.Append("<p class=\"message warning\">Check the policy store. Registration should pause until settings can be confirmed.</p>");
             html.Append("</section>");
         }
 
@@ -168,12 +169,27 @@ html[data-theme=dark]{color-scheme:dark;--bg:#121a27;--panel:#1c2635;--text:#e7e
                 if (retention.ExpiredReasons) html.Append("<li>Hourly reason counts</li>");
                 html.Append("</ul>");
             }
-            html.Append("<p class=\"muted\">Your scheduled SQL job handles cleanup. Check that job for its last run.</p>");
+            html.Append("<p class=\"muted\">Your scheduled SQL job handles cleanup. Saving settings does not delete data.</p>");
+            if (snapshot.Cleanup == null)
+                html.Append("<p class=\"warning\">Last successful cleanup is unavailable. Check SQL access and the maintenance setup.</p>");
+            else if (snapshot.Cleanup.LastSuccessfulUtc is not { } completed)
+                html.Append("<p class=\"warning\">No successful cleanup recorded. Check that the SQL job is scheduled.</p>");
+            else
+            {
+                html.Append("<p>Last successful cleanup: <strong>").Append(E(Time(completed))).Append("</strong></p>");
+                if (!snapshot.Cleanup.MatchesCurrentSettings)
+                    html.Append("<p class=\"warning\">Settings changed since the last successful cleanup.</p>");
+                if (completed > snapshot.CheckedAt.AddMinutes(1))
+                    html.Append("<p class=\"warning\">Cleanup time appears to be in the future. Check the app and database clocks.</p>");
+                else if (snapshot.CheckedAt - completed > TimeSpan.FromHours(36))
+                    html.Append("<p class=\"warning\">Cleanup may be overdue. Check the scheduled SQL job.</p>");
+                html.Append("<p class=\"muted\">A successful run can still leave old data for the next batch.</p>");
+            }
         }
         else html.Append(snapshot.Connection == ReportingConnectionHealth.LocalMemory
             ? "<p class=\"muted\">SQL cleanup is not used in local memory mode.</p>"
             : "<p class=\"warning\">Cleanup status unavailable. Check SQL settings and access.</p>");
-        html.Append("</section><section class=\"panel\"><h2>Reporting database storage</h2><p class=\"scope\">All reporting tables in this database (SQL)</p>");
+        html.Append("</section><section class=\"panel\"><h2>Reporting database storage</h2><p class=\"scope\">Four registration reporting tables in this database (SQL)</p>");
         if (snapshot.Storage is { } storage)
         {
             html.Append("<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Reporting storage table\"><table><thead><tr><th>Table</th><th>Rows (approx.)</th><th>Used (MiB)</th><th>Reserved (MiB)</th></tr></thead><tbody>");
